@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A Custom server is often whisper or llama.cpp on the same network, served
+     over plain http. The address is typed in by the user, so it cannot be
+     listed here; the hosted providers are all https anyway. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

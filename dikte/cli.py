@@ -15,6 +15,7 @@ a pipe, and the exit code says which of the three things happened: 0 done,
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -37,6 +38,7 @@ from . import ipc
 from . import integrate
 from . import meeting
 from . import paste
+from . import phone
 from . import profiles
 from . import update
 from . import __version__
@@ -696,6 +698,55 @@ def cmd_prompt(opts):
                            for name, text in prompts.items()))
 
 
+def cmd_phone(opts):
+    """These settings as a QR code for the Android app to scan."""
+    conf = cfg.Config()
+    link, trimmed = phone.link(conf)
+    for line in phone.notes(conf):
+        note(opts, line)
+    if trimmed:
+        note(opts, "The dictionary is too long for one code and was left out.")
+    if opts.json or opts.link:
+        return out(opts, {"ok": True, "link": link}, link)
+    qrencode = shutil.which("qrencode")
+    if not qrencode:
+        return fail(opts, "qrencode is not installed. Install it, or use --link.")
+    # The link goes in on stdin rather than as an argument, so the keys in it
+    # are not on a command line that other users of the machine can list.
+    if opts.png:
+        done = subprocess.run([qrencode, "-l", "L", "-s", "8", "-o", "-"],
+                              input=link.encode("utf-8"), capture_output=True)
+        if done.returncode != 0:
+            return fail(opts, "qrencode could not draw the code.")
+        # Readable by this user only, like the config the keys came from.
+        fd = os.open(opts.png, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as png:
+            png.write(done.stdout)
+        os.chmod(opts.png, 0o600)
+        note(opts, f"Wrote {opts.png}. It holds your API keys: delete it once scanned.")
+        return 0
+    # The ANSI form paints its own white background, so the code reads the
+    # same on a dark terminal, where a plain one would come out inverted.
+    done = subprocess.run([qrencode, "-l", "L", "-t", "ansiutf8", "-o", "-"],
+                          input=link.encode("utf-8"), capture_output=True)
+    if done.returncode != 0:
+        return fail(opts, "qrencode could not draw the code.")
+    drawing = done.stdout.decode("utf-8")
+    lines = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in drawing.splitlines()]
+    width = max(len(line) for line in lines)
+    height = len(lines)
+    size = shutil.get_terminal_size((0, 0))
+    # A wrapped or scrolled code is one no camera can read, so it is refused
+    # rather than printed broken.
+    if size.columns and (width > size.columns or height > size.lines):
+        return fail(opts, f"The code needs a {width}x{height} terminal; this one is "
+                          f"{size.columns}x{size.lines}. Enlarge it, or use --png FILE.")
+    print(drawing, end="")
+    note(opts, "The code holds your API keys. Scan it with Scan QR in the Android "
+               "app, and do not share a picture of it.")
+    return 0
+
+
 # --- the machine ------------------------------------------------------------
 
 def cmd_devices(opts):
@@ -1301,6 +1352,12 @@ def build_parser():
     prompt.add_argument("which", nargs="?",
                         choices=("cleanup", "subtitles", "meeting", "agent"))
     prompt.set_defaults(func=cmd_prompt)
+
+    phoned = leaf(subs, "phone", "these settings as a QR code for the Android app")
+    phoned.add_argument("--link", action="store_true",
+                        help="print the import link instead of a code")
+    phoned.add_argument("--png", metavar="FILE", help="write the code to a PNG file")
+    phoned.set_defaults(func=cmd_phone)
 
     # --- the machine ------------------------------------------------------
     leaf(subs, "devices", "microphones and monitors").set_defaults(func=cmd_devices)

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The desktop app's "Classic dark" theme. -->
+    <color name="dikte_base">#FF101010</color>
+    <color name="dikte_text">#FFF5F5F5</color>
+    <!-- The bubble floats over other apps, so its states need colour that
+         reads on light and dark screens alike, not only the neutral palette. -->
+    <color name="bubble_idle">#FF181818</color>
+    <color name="bubble_ring">#FFDDDDDD</color>
+    <color name="bubble_track">#FF474747</color>
+    <color name="bubble_recording">#FFE5484D</color>
+    <color name="bubble_done">#FF3FA35B</color>
+    <color name="bubble_error">#FFE8C170</color>
+</resources>

@@ -1,0 +1,115 @@
+name: android
+
+# The Android app. A pull request that touches it gets its tests, lint and a
+# debug APK to try; release.yml calls this with release set, and then it signs
+# a release APK that goes up next to the desktop downloads.
+#
+# The release key is four repository secrets: ANDROID_KEYSTORE (the .jks file,
+# base64), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD.
+# Every APK a phone already has was signed with that key, and Android installs
+# an update only under the same one, so losing it means every user uninstalls.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: false
+        default: ""
+      version:
+        description: the version name the APK carries
+        type: string
+        required: false
+        default: ""
+      release:
+        description: sign a release APK and leave it for the release to publish
+        type: boolean
+        required: false
+        default: false
+  pull_request:
+    paths:
+      - android/**
+      - dikte/phone.py
+      - dikte/config.py
+      - .github/workflows/android.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # Checks the wrapper jar against Gradle's published checksums, and
+      # caches what the build downloads.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      # The prompts in the APK are copies of the desktop's; this is the same
+      # check tests.yml runs, here so an Android-only pull request sees it.
+      - name: Check the prompts match the desktop's
+        working-directory: .
+        run: python3 -m unittest tests.test_android_prompts
+
+      - name: Test and lint
+        run: ./gradlew --no-daemon testDebugUnitTest lintDebug
+
+      - name: Build a debug APK
+        if: ${{ !inputs.release }}
+        run: ./gradlew --no-daemon assembleDebug
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !inputs.release }}
+        with:
+          name: dikte-android-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      # A release without the key goes out without the APK rather than not at
+      # all, and says so on the run's summary.
+      - name: Sign a release APK
+        if: ${{ inputs.release }}
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          DIKTE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          DIKTE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          DIKTE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          DIKTE_VERSION_NAME: ${{ inputs.version }}
+          # The release workflow's run number only goes up, which is all
+          # Android asks of a version code.
+          DIKTE_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "::warning::ANDROID_KEYSTORE is not set; this release has no APK."
+            exit 0
+          fi
+          export DIKTE_KEYSTORE="$RUNNER_TEMP/release.jks"
+          trap 'rm -f "$DIKTE_KEYSTORE"' EXIT
+          printf '%s' "$KEYSTORE" | base64 -d > "$DIKTE_KEYSTORE"
+          ./gradlew --no-daemon assembleRelease
+          apk=app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME"/build-tools/35.0.1/apksigner verify "$apk"
+          mkdir -p ../android-release
+          cp "$apk" ../android-release/Dikte-android.apk
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ inputs.release }}
+        with:
+          name: dikte-android
+          path: android-release/Dikte-android.apk
+          if-no-files-found: ignore
