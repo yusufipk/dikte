@@ -26,6 +26,15 @@ on:
         type: boolean
         required: false
         default: false
+    secrets:
+      ANDROID_KEYSTORE:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      ANDROID_KEY_ALIAS:
+        required: false
+      ANDROID_KEY_PASSWORD:
+        required: false
   pull_request:
     paths:
       - android/**
@@ -91,7 +100,8 @@ jobs:
           DIKTE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           DIKTE_VERSION_NAME: ${{ inputs.version }}
           # The release workflow's run number only goes up, which is all
-          # Android asks of a version code.
+          # Android asks of a version code. Renaming release.yml resets it,
+          # and then new APKs stop installing over old ones.
           DIKTE_VERSION_CODE: ${{ github.run_number }}
         run: |
           if [ -z "$KEYSTORE" ]; then
@@ -103,6 +113,7 @@ jobs:
           printf '%s' "$KEYSTORE" | base64 -d > "$DIKTE_KEYSTORE"
           ./gradlew --no-daemon assembleRelease
           apk=app/build/outputs/apk/release/app-release.apk
+          # The same build tools as buildToolsVersion in app/build.gradle.kts.
           "$ANDROID_HOME"/build-tools/35.0.1/apksigner verify "$apk"
           mkdir -p ../android-release
           cp "$apk" ../android-release/Dikte-android.apk
