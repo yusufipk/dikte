@@ -97,6 +97,17 @@ class ScreenshotTest {
         home("phone_tr_360", running = true, visible = false)
     }
 
+    /** Both steps on the phone: the model rows, with their sizes and buttons. */
+    @Test
+    @Config(qualifiers = "tr-w360dp-h1700dp-xhdpi")
+    fun phoneOnDevice() {
+        seed(history = false, permissions = true)
+        val settings = Settings(context)
+        settings.setEngine(Role.TRANSCRIBE, Engine.PHONE)
+        settings.setEngine(Role.CLEANUP, Engine.PHONE)
+        home("phone_on_device_tr", running = true, visible = true)
+    }
+
     @Test
     @Config(qualifiers = "w1000dp-h800dp-mdpi")
     fun wide() {

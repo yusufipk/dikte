@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings as AndroidSettings
 import android.text.format.DateUtils
+import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -45,10 +46,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DesktopWindows
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
@@ -59,6 +64,8 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,19 +73,25 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldColors
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +102,8 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role as SemanticsRole
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -101,6 +116,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import kotlinx.coroutines.launch
 
 /** The desktop app's "Classic dark" theme (dikte/theme.py). */
 private object Classic {
@@ -158,6 +174,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        Downloads.sweep(this)
         setContent {
             DikteTheme {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -415,10 +432,18 @@ private fun ImportCard() {
     }
 }
 
+/** Where each step can run; the first is the default. */
+private fun engines(role: Role) = when (role) {
+    Role.TRANSCRIBE -> listOf(Engine.CLOUD, Engine.PHONE)
+    Role.CLEANUP -> listOf(Engine.CLOUD, Engine.NANO, Engine.PHONE)
+}
+
 @Composable
 private fun StepCard(settings: Settings, role: Role) {
     var provider by remember { mutableStateOf(settings.provider(role)) }
     var enabled by remember { mutableStateOf(role == Role.TRANSCRIBE || settings.cleanupEnabled) }
+    val choices = engines(role)
+    var engine by remember { mutableStateOf(settings.engine(role).takeIf { it in choices } ?: Engine.CLOUD) }
 
     Section {
         Heading(
@@ -430,9 +455,47 @@ private fun StepCard(settings: Settings, role: Role) {
             }
         }
         if (!enabled) return@Section
+        val nano by Nano.status.collectAsState()
+        if (Engine.NANO in choices) LaunchedEffect(Unit) { Nano.refresh() }
+        if (choices.size > 1) {
+            val labels = mapOf(
+                Engine.CLOUD to stringResource(R.string.engine_cloud),
+                Engine.NANO to stringResource(R.string.engine_nano),
+                Engine.PHONE to stringResource(R.string.engine_phone),
+            )
+            val unsupported = stringResource(R.string.engine_phone_unsupported)
+            val noNano = stringResource(R.string.nano_unavailable)
+            // Gemini Nano is offered only once the phone says it has it.
+            Segmented(choices, engine, { labels.getValue(it) }, disabled = {
+                when {
+                    it == Engine.PHONE && !Device.nativeSupported -> unsupported
+                    it == Engine.NANO && engine != Engine.NANO &&
+                        (nano == null || nano == NanoStatus.UNAVAILABLE) -> noNano
+                    else -> null
+                }
+            }) {
+                settings.setEngine(role, it); engine = it
+            }
+        }
+        when (engine) {
+            Engine.PHONE -> ModelPicker(settings, if (role == Role.TRANSCRIBE) ModelKind.WHISPER else ModelKind.LLM)
+            Engine.NANO -> NanoRow(nano)
+            else -> CloudFields(settings, role, provider) { provider = it }
+        }
+        if (role == Role.CLEANUP && engine != Engine.CLOUD) {
+            Text(stringResource(R.string.small_model_warning),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun CloudFields(settings: Settings, role: Role, provider: Provider, pick: (Provider) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         val custom = stringResource(R.string.custom)
         Segmented(Provider.entries, provider, { if (it == Provider.CUSTOM) custom else it.label }) {
-            settings.setProvider(role, it); provider = it
+            settings.setProvider(role, it); pick(it)
         }
         // Keyed on the provider so the fields re-read that provider's values.
         key(provider) {
@@ -450,32 +513,184 @@ private fun StepCard(settings: Settings, role: Role) {
     }
 }
 
+/** Gemini Nano's state on this phone, with the system's download when it offers one. */
+@Composable
+private fun NanoRow(status: NanoStatus?) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Classic.base)
+            .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(when (status) {
+                NanoStatus.AVAILABLE -> R.string.nano_ready
+                NanoStatus.DOWNLOADABLE -> R.string.nano_download
+                NanoStatus.DOWNLOADING -> R.string.nano_downloading
+                else -> R.string.nano_unavailable
+            }),
+            Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
+            color = if (status == NanoStatus.UNAVAILABLE) MaterialTheme.colorScheme.error else Classic.text,
+        )
+        InfoTip(stringResource(R.string.nano_foreground_tip))
+        when (status) {
+            NanoStatus.AVAILABLE -> Icon(Icons.Outlined.CheckCircle, null, tint = Classic.accent,
+                modifier = Modifier.padding(12.dp).size(24.dp))
+            NanoStatus.DOWNLOADABLE -> IconButton({ Nano.startDownload() }) {
+                Icon(Icons.Outlined.Download, stringResource(R.string.model_download), tint = Classic.accent)
+            }
+            NanoStatus.DOWNLOADING, null -> CircularProgressIndicator(
+                Modifier.padding(14.dp).size(20.dp), strokeWidth = 2.dp, color = Classic.accent)
+            NanoStatus.UNAVAILABLE -> Unit
+        }
+    }
+}
+
+/** An info icon whose text shows on a tap: the details a control keeps off the screen. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun InfoTip(text: String) {
+    val state = rememberTooltipState(isPersistent = true)
+    val scope = rememberCoroutineScope()
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(text) } },
+        state = state,
+    ) {
+        IconButton({ scope.launch { state.show() } }) {
+            Icon(Icons.Outlined.Info, text, tint = Classic.outline, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+/**
+ * The models a step can run on the phone, one row each: tap a row to use it,
+ * the button at its end downloads or deletes it. The size is on the row, so it
+ * is seen before the download starts.
+ */
+@Composable
+private fun ModelPicker(settings: Settings, kind: ModelKind) {
+    val context = LocalContext.current
+    val store = remember { ModelStore(context) }
+    val downloads by Downloads.state.collectAsState()
+    val changes by Downloads.changes.collectAsState()
+    var selected by remember(changes) { mutableStateOf(settings.localModel(kind)) }
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LocalModel.of(kind).forEach { m ->
+            val has = remember(changes, m) { store.has(m) }
+            ModelRow(m, on = m == selected, has = has, download = downloads[m],
+                select = { settings.setLocalModel(m); selected = m })
+        }
+    }
+}
+
+@Composable
+private fun ModelRow(m: LocalModel, on: Boolean, has: Boolean, download: DownloadState?, select: () -> Unit) {
+    val context = LocalContext.current
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(Classic.base)
+            .border(1.dp, if (on) Classic.accent else Classic.base, shape)
+            .selectable(on, role = SemanticsRole.RadioButton, onClick = select)
+            .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(m.label, style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+            val failed = (download as? DownloadState.Failed)?.failure
+            Text(
+                when (failed) {
+                    null -> Formatter.formatShortFileSize(context, m.bytes)
+                    DownloadFailure.NO_SPACE -> stringResource(R.string.download_no_space)
+                    DownloadFailure.CORRUPT -> stringResource(R.string.download_corrupt)
+                    else -> stringResource(R.string.download_failed)
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (failed != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        // A language model needs a lot of memory while it runs; how much is one tap away.
+        if (m.kind == ModelKind.LLM) {
+            InfoTip(stringResource(R.string.model_needs_memory,
+                Formatter.formatShortFileSize(context, MemoryGuard.need(m))))
+        }
+        when {
+            download is DownloadState.Running -> {
+                CircularProgressIndicator(
+                    progress = { if (download.total > 0) download.done.toFloat() / download.total else 0f },
+                    modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Classic.accent,
+                    trackColor = Classic.border,
+                )
+                IconButton({ Downloads.cancel(m) }) {
+                    Icon(Icons.Outlined.Close, stringResource(R.string.cancel), tint = Classic.muted)
+                }
+            }
+            has -> IconButton({ Downloads.delete(context, m) }) {
+                Icon(Icons.Outlined.DeleteOutline, stringResource(R.string.model_delete), tint = Classic.muted)
+            }
+            else -> IconButton({ Downloads.start(context, m) }) {
+                Icon(Icons.Outlined.Download, stringResource(R.string.model_download), tint = Classic.accent)
+            }
+        }
+    }
+}
+
 /**
  * A one-of-N picker that shows the choice by fill alone. Material's segmented
  * button adds a check mark and fixed padding that cut "OpenRouter" short on a
  * phone; here every segment gets its text's width first and the spare room is
  * shared out evenly, so the labels stay whole.
+ *
+ * An option [disabled] returns a reason for is greyed out; tapping it shows
+ * that reason in a tooltip instead of picking it.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun <T> Segmented(options: List<T>, selected: T, label: (T) -> String, select: (T) -> Unit) {
+private fun <T> Segmented(options: List<T>, selected: T, label: (T) -> String,
+                          disabled: (T) -> String? = { null }, select: (T) -> Unit) {
     val pill = RoundedCornerShape(50)
+    val scope = rememberCoroutineScope()
     Layout(
         modifier = Modifier.fillMaxWidth().clip(pill).background(Classic.base)
             .border(1.dp, Classic.border, pill).padding(3.dp).selectableGroup(),
         content = {
             options.forEach { option ->
                 val on = option == selected
-                Box(
-                    Modifier.clip(pill)
-                        .background(if (on) Classic.accent else Color.Transparent)
-                        .selectable(on, role = SemanticsRole.RadioButton) { select(option) }
-                        .padding(horizontal = 8.dp, vertical = 9.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(label(option), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (on) Classic.accentText else Classic.muted)
+                val reason = disabled(option)
+                val tip = rememberTooltipState(isPersistent = true)
+                val segment = @Composable { modifier: Modifier ->
+                    Box(
+                        modifier.clip(pill)
+                            .background(if (on) Classic.accent else Color.Transparent)
+                            .selectable(on, role = SemanticsRole.RadioButton) {
+                                if (reason == null) select(option) else scope.launch { tip.show() }
+                            }
+                            .semantics { if (reason != null) disabled() }
+                            .padding(horizontal = 8.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(label(option), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                            color = when {
+                                on -> Classic.accentText
+                                reason != null -> Classic.border
+                                else -> Classic.muted
+                            })
+                    }
+                }
+                if (reason == null) {
+                    segment(Modifier)
+                } else {
+                    // The tooltip's own box does not pass the fixed size on;
+                    // the segment fills it so it keeps its full width.
+                    TooltipBox(
+                        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                        tooltip = { PlainTooltip { Text(reason) } },
+                        state = tip,
+                    ) {
+                        segment(Modifier.fillMaxSize())
+                    }
                 }
             }
         },

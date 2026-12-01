@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- No API key and no downloaded model leaves the phone; a model is simply
+     downloaded again. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="."/>
+        <exclude domain="file" path="models"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="."/>
+        <exclude domain="file" path="models"/>
     </device-transfer>
 </data-extraction-rules>

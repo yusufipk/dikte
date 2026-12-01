@@ -144,6 +144,8 @@ class OverlayService : Service() {
         if (::bubble.isInitialized && bubble.isAttachedToWindow) windows.removeView(bubble)
         recording?.delete()
         pending?.delete()
+        LocalWhisper.release()
+        LocalLlm.release()
         _running.value = false
         _visible.value = false
         DikteTile.refresh(this)
@@ -410,10 +412,11 @@ class OverlayService : Service() {
         bubble.state = BubbleState.WORKING
         work = scope.launch {
             try {
-                val text = withContext(Dispatchers.IO) { dictate(s, file, call) }
+                val (text, notice) = withContext(Dispatchers.IO) { dictate(s, file, call) }
                 file.delete()
                 copy(text)
                 History(this@OverlayService).add(text)
+                notice?.let { Toast.makeText(this@OverlayService, notice(it), Toast.LENGTH_LONG).show() }
                 flash(BubbleState.DONE)
             } catch (e: CancellationException) {
                 file.delete()
@@ -424,7 +427,11 @@ class OverlayService : Service() {
                     return@launch
                 }
                 pending = file
-                val reason = if (e is ApiException) describe(e) else getString(R.string.error_server)
+                val reason = when (e) {
+                    is ApiException -> describe(e)
+                    is OnDeviceException -> getString(describe(e.failure))
+                    else -> getString(R.string.error_server)
+                }
                 Toast.makeText(this@OverlayService, "$reason ${getString(R.string.retry_hint)}",
                     Toast.LENGTH_LONG).show()
                 // Stays red until tapped (send again) or held (discard).
@@ -436,19 +443,28 @@ class OverlayService : Service() {
     }
 
     /** Heard, then cleaned up; the raw transcript when the cleanup fails. */
-    private fun dictate(s: DictationSettings, file: File, call: Abort): String {
-        val raw = Api.transcribe(s, file, call)
-        val c = s.cleanup
-        if (!s.cleanupEnabled || c.model.isBlank() && c.provider != Provider.CUSTOM) return raw
-        return try {
-            Api.cleanup(c, raw, Prompts.cleanup(this, s), call)
-        } catch (e: Exception) {
-            // Same rule as on the desktop: a failed cleanup keeps the words
-            // rather than losing the dictation. Only a cancel is let through.
-            if (call.aborted) throw e
-            raw
+    private suspend fun dictate(s: DictationSettings, file: File, call: Abort): Cleaned {
+        val raw = if (s.transcribeEngine == Engine.PHONE) LocalWhisper.transcribe(this, s, file, call)
+                  else Api.transcribe(s, file, call)
+        val context = this
+        val cleaners = object : Cleaners {
+            override suspend fun cloud(e: Endpoint, raw: String) =
+                Api.cleanup(e, raw, Prompts.cleanup(context, s), call)
+            override suspend fun nano(raw: String) = Nano.cleanup(Prompts.compact(context, s), raw)
+            override suspend fun phone(m: LocalModel, raw: String) =
+                LocalLlm.cleanup(context, m, Prompts.compact(context, s), raw, call)
         }
+        return clean(Cleanup.of(s), raw, cleaners) { call.aborted }
     }
+
+    /** Says why an on-phone cleanup did not run; the text was copied as heard. */
+    private fun notice(f: OnDeviceFailure) = getString(when (f) {
+        OnDeviceFailure.FOREGROUND -> R.string.notice_foreground
+        OnDeviceFailure.UNAVAILABLE, OnDeviceFailure.UNSUPPORTED -> R.string.notice_unavailable
+        OnDeviceFailure.NO_MODEL -> R.string.notice_no_model
+        OnDeviceFailure.LOW_MEMORY -> R.string.notice_memory
+        OnDeviceFailure.FAILED -> R.string.notice_failed
+    })
 
     private fun copy(text: String) {
         val clipboard = getSystemService(ClipboardManager::class.java)
@@ -468,6 +484,21 @@ class OverlayService : Service() {
             Failure.EMPTY -> R.string.error_empty
         })
         return if (e.detail.isNotEmpty() && e.failure == Failure.SERVER) "$base ${e.detail}" else base
+    }
+
+    private fun describe(f: OnDeviceFailure) = when (f) {
+        OnDeviceFailure.UNSUPPORTED -> R.string.error_local_unsupported
+        OnDeviceFailure.NO_MODEL -> R.string.error_local_no_model
+        OnDeviceFailure.LOW_MEMORY -> R.string.error_local_memory
+        OnDeviceFailure.FOREGROUND, OnDeviceFailure.UNAVAILABLE, OnDeviceFailure.FAILED ->
+            R.string.error_local_failed
+    }
+
+    // A model left in memory is the first thing to give back when the system asks.
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        LocalWhisper.release()
+        LocalLlm.release()
     }
 
     private fun fail(message: String) {
