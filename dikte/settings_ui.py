@@ -2480,9 +2480,13 @@ class SettingsWindow(QDialog):
         # column, speech to text first.
         # The models on this machine serve both sides, and the other keys are
         # a list of their own, so each takes a full row under the pair.
+        # The phone's one button sits under cleanup, so the right column
+        # ends level with speech to text rather than a card of its own
+        # spanning the page.
+        right = [orr, self.phone_box]
         page.columns = widgets.Columns(
-            [(stt, orr), (self.local_box,), (self.phone_box,), (others_box,)],
-            order=[stt, self.local_box, orr, self.phone_box, others_box])
+            [(stt, right), (self.local_box,), (others_box,)],
+            order=[stt, self.local_box, right, others_box])
         outer.addWidget(page.columns)
         # The keys under Other connections line up with the sections above.
         width = self._align_labels(stt, orr, self.local_box, self.phone_box)
@@ -2505,7 +2509,9 @@ class SettingsWindow(QDialog):
     def _show_phone_code(self):
         """The saved settings as a QR code; an edit not saved yet is said to
         be missing from it rather than saved behind the user's back."""
-        unsaved = bool(getattr(self, "_dirty_pages", set()))
+        # Providers, keys and cleanup on Models, the language on General, the
+        # dictionary on Editing: an edit anywhere else changes nothing in it.
+        unsaved = bool(getattr(self, "_dirty_pages", set()) & {"api", "general", "editing"})
         phone_ui.PhoneDialog(self.conf, unsaved=unsaved, parent=self).exec()
 
     def _refresh_local_box(self):

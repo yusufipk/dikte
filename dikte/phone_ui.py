@@ -5,7 +5,7 @@ qr.matrix so no external tool is needed. The code carries API keys: it is
 only ever painted into this window, never written to a file or the clipboard.
 """
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap
 from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
@@ -54,19 +54,18 @@ class PhoneDialog(QDialog):
         column = QVBoxLayout(self)
         column.setContentsMargins(18, 16, 18, 14)
         column.setSpacing(10)
-        heading = QLabel(t("Transfer to the phone"))
-        heading.setObjectName("editortitle")
-        column.addWidget(heading)
-        self.hint = QLabel(t("In Dikte on the phone, tap Scan QR. The code holds your API "
-                             "keys, so do not share a picture of it."))
+        self.hint = QLabel(t("In Dikte on the phone, tap Scan QR."))
         self.hint.setObjectName("muted")
         self.hint.setWordWrap(True)
         column.addWidget(self.hint)
 
-        link, trimmed = phone.link(conf)
+        self.link, trimmed = phone.link(conf)
         self.code = QLabel()
         self.code.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.code.setPixmap(picture(link, self.devicePixelRatioF()))
+        self.code.setToolTip(t("The code holds your API keys. Do not share a picture of it."))
+        # Drawn for the parent's screen now, and again for the screen the
+        # dialog actually lands on (see showEvent and changeEvent).
+        self._draw(parent.devicePixelRatioF() if parent is not None else 1.0)
         column.addWidget(self.code)
 
         self.status = widgets.StatusLine()
@@ -84,3 +83,20 @@ class PhoneDialog(QDialog):
         buttons.addWidget(close)
         column.addLayout(buttons)
         self.setMinimumWidth(420)
+        # The pixmap holds the keys; it goes with the dialog, not with the
+        # settings window the dialog is parented to.
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+
+    def _draw(self, dpr):
+        if getattr(self, "_dpr", None) != dpr:
+            self._dpr = dpr
+            self.code.setPixmap(picture(self.link, dpr))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._draw(self.devicePixelRatioF())
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.DevicePixelRatioChange:
+            self._draw(self.devicePixelRatioF())

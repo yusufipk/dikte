@@ -1,5 +1,6 @@
 """Structural checks for the desktop QR encoder, with no decoder dependency."""
 
+import hashlib
 import unittest
 from unittest.mock import patch
 
@@ -115,3 +116,23 @@ class Penalty(unittest.TestCase):
         self.assertEqual(qr._line_penalty(line), 80)
         scaled = [bit for bit in line for _ in range(2)]
         self.assertEqual(qr._line_penalty(scaled), 96)
+
+
+class Golden(unittest.TestCase):
+    """Whole grids pinned by hash. Each was identical, module for module, to
+    libqrencode's (`qrencode -8 -m 0 -t ASCII`) when it was recorded, so a
+    change in placement, masking or the tables shows up here."""
+
+    CASES = (
+        ("dikte://import#z" + "Ab0_-" * 120, "L", 85,
+         "33bfed8ac5f474445944e6150396639d133d0a93acfdce1740060ba0b5a92699"),
+        ("dikte://import#z" + "Qx9" * 300, "M", 117,
+         "8971ed37c5e165323cc2d2bf9eda24c526da9001dc5a39790c6b8c8c76bd2f8e"),
+    )
+
+    def test_grids_match_the_recorded_reference(self):
+        for text, level, size, digest in self.CASES:
+            grid = qr.matrix(text, level)
+            bits = "".join("1" if dark else "0" for row in grid for dark in row)
+            self.assertEqual(len(grid), size)
+            self.assertEqual(hashlib.sha256(bits.encode()).hexdigest(), digest)

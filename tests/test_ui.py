@@ -224,7 +224,11 @@ class Settings(DikteTest):
         with mock.patch.object(settings_ui.phone_ui, "PhoneDialog") as dialog:
             window.phone_button.click()
         dialog.assert_called_once_with(window.conf, unsaved=False, parent=window)
-        window._dirty_pages = {"api"}
+        window._dirty_pages = {"shortcuts"}
+        with mock.patch.object(settings_ui.phone_ui, "PhoneDialog") as dialog:
+            window.phone_button.click()
+        self.assertFalse(dialog.call_args.kwargs["unsaved"])
+        window._dirty_pages = {"shortcuts", "api"}
         with mock.patch.object(settings_ui.phone_ui, "PhoneDialog") as dialog:
             window.phone_button.click()
         self.assertTrue(dialog.call_args.kwargs["unsaved"])
