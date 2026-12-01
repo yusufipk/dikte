@@ -227,6 +227,7 @@ TR = {
     "The cleanup model returned an empty reply.": "Temizleme modeli boş yanıt döndü.",
     "Could not connect: {reason}": "Bağlantı kurulamadı: {reason}",
     "Could not parse the response: {error}": "Yanıt çözümlenemedi: {error}",
+    "The response was not in the expected format.": "Yanıt beklenen biçimde değildi.",
 
     "Graphics capability unknown. The active backend is reported after "
     "whisper.cpp starts.":
