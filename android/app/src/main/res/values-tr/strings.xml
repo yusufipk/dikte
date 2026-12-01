@@ -80,5 +80,6 @@
     <string name="notice_no_model">Düzenleme modeli indirilmemiş. Duyulduğu gibi kopyalandı.</string>
     <string name="notice_memory">Düzenlemek için bellek yetmedi. Duyulduğu gibi kopyalandı.</string>
     <string name="notice_failed">Düzenleme yapılamadı. Duyulduğu gibi kopyalandı.</string>
+    <string name="small_model_warning">Cihaz üstü küçük modeller sözcük kaçırabilir ya da değiştirebilir. Bulut daha iyi temizler.</string>
     <string name="model_needs_memory">Çalışırken yaklaşık %s boş bellek ister.</string>
 </resources>

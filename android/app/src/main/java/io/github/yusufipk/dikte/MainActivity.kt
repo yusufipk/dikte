@@ -482,6 +482,11 @@ private fun StepCard(settings: Settings, role: Role) {
             Engine.NANO -> NanoRow(nano)
             else -> CloudFields(settings, role, provider) { provider = it }
         }
+        if (role == Role.CLEANUP && engine != Engine.CLOUD) {
+            Text(stringResource(R.string.small_model_warning),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

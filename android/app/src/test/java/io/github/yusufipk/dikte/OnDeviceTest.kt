@@ -70,21 +70,21 @@ class OnDeviceTest {
         }
         assertEquals(LocalModel.WHISPER_BASE, LocalModel.of(null, ModelKind.WHISPER))
         assertEquals(LocalModel.WHISPER_BASE, LocalModel.of("NOT_A_MODEL", ModelKind.WHISPER))
-        assertEquals(LocalModel.QWEN35_4B, LocalModel.of(null, ModelKind.LLM))
+        assertEquals(LocalModel.QWEN35_2B, LocalModel.of(null, ModelKind.LLM))
         // A stored name of the wrong kind is not taken.
-        assertEquals(LocalModel.QWEN35_4B, LocalModel.of("WHISPER_TINY", ModelKind.LLM))
-        assertEquals(listOf(LocalModel.QWEN35_4B, LocalModel.QWEN35_2B), LocalModel.of(ModelKind.LLM))
+        assertEquals(LocalModel.QWEN35_2B, LocalModel.of("WHISPER_TINY", ModelKind.LLM))
+        assertEquals(listOf(LocalModel.QWEN35_2B, LocalModel.QWEN35_08B), LocalModel.of(ModelKind.LLM))
         // Without a stored choice, a model already downloaded beats the default.
-        assertEquals(LocalModel.QWEN35_2B, LocalModel.of(null, ModelKind.LLM) { it == LocalModel.QWEN35_2B })
-        assertEquals(LocalModel.QWEN35_4B, LocalModel.of("QWEN35_4B", ModelKind.LLM) { it == LocalModel.QWEN35_2B })
+        assertEquals(LocalModel.QWEN35_08B, LocalModel.of(null, ModelKind.LLM) { it == LocalModel.QWEN35_08B })
+        assertEquals(LocalModel.QWEN35_2B, LocalModel.of("QWEN35_2B", ModelKind.LLM) { it == LocalModel.QWEN35_08B })
         assertEquals(LocalModel.WHISPER_BASE, LocalModel.of(null, ModelKind.WHISPER) {
             it == LocalModel.WHISPER_TINY || it == LocalModel.WHISPER_BASE })
         // A dropped model maps to the nearest one still offered.
-        assertEquals(LocalModel.QWEN35_2B, LocalModel.of("QWEN35_08B", ModelKind.LLM))
+        assertEquals(LocalModel.QWEN35_2B, LocalModel.of("QWEN35_4B", ModelKind.LLM))
         // A model dropped from the catalogue leaves no file behind.
-        assertTrue(Downloads.stale("Qwen3.5-0.8B-Q4_0.gguf"))
-        assertTrue(Downloads.stale(LocalModel.QWEN35_4B.fileName + ".part"))
-        assertFalse(Downloads.stale(LocalModel.QWEN35_4B.fileName))
+        assertTrue(Downloads.stale("Qwen3.5-4B-Q4_K_M.gguf"))
+        assertTrue(Downloads.stale(LocalModel.QWEN35_2B.fileName + ".part"))
+        assertFalse(Downloads.stale(LocalModel.QWEN35_08B.fileName))
     }
 
     @Test fun hashIsTheFilesSha256() {
