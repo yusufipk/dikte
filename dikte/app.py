@@ -703,7 +703,8 @@ class Dikte:
             seconds = float(request.get("seconds") or 0)
             if seconds > 0 and self.state == RECORDING:
                 run = self._run_id
-                QTimer.singleShot(int(seconds * 1000), lambda: self._auto_stop(run))
+                QTimer.singleShot(int(seconds * 1000),
+                                  lambda: self._auto_stop(run, seconds))
         # Armed only when the request actually moved this run along: a request
         # that no-opped (the microphone held by the other one, or nothing to
         # stop) must not leave a preference behind for some later, unrelated
@@ -775,10 +776,21 @@ class Dikte:
             window.refresh_results()
             window.refresh()
 
-    def _auto_stop(self, run):
-        """The end of a `record --seconds`, if that recording is still the one."""
-        if self._run_id == run and self.state == RECORDING:
-            self.stop()
+    def _auto_stop(self, run, seconds):
+        """The end of a `record --seconds`, if that recording is still the one.
+
+        Armed at the key press, but the clock starts at the first block of
+        sound (see _on_level), so a recording that started late is given the
+        rest of its seconds. One that never heard anything stops on time.
+        """
+        if self._run_id != run or self.state != RECORDING:
+            return
+        left = seconds - self._recorded_seconds() if self._heard else 0
+        if left > 0.05:
+            QTimer.singleShot(int(left * 1000),
+                              lambda: self._auto_stop(run, seconds))
+            return
+        self.stop()
 
     def status(self):
         return {
@@ -1259,12 +1271,18 @@ class Dikte:
         return self.ask_overlay if self.recorder_owner == ASK else self.overlay
 
     def _on_level(self, level):
-        if not self._heard and self.recording:
+        if (not self._heard and self.recording and not self.paused
+                and getattr(self, "_stop_held_since", None) is None):
             # The first block of sound, which is when the microphone starts
             # hearing: ffmpeg takes about a second to open a Windows device. The
             # cue says to speak, so it waits for this rather than the key press,
             # and the clock starts here so it counts what is being recorded.
             # Nothing was taken in before this, so no pause before it counts.
+            # A block that was already on its way when the recording was
+            # paused or its stop held does not count: the clock would restart
+            # under a pause, and the cue would follow the stop cue.
+            # On a system whose cue comes out of the speakers, the microphone
+            # now hears it; that is the price of a cue that means "speak now".
             self._heard = True
             self.elapsed.restart()
             self._paused_ms = 0
