@@ -120,8 +120,25 @@ jobs:
       ref: ${{ needs.version.outputs.ref }}
       version: ${{ needs.version.outputs.prerelease == 'true' && needs.version.outputs.version || '' }}
 
+  # The Android app, signed, from the same commit.
+  android:
+    needs: version
+    uses: ./.github/workflows/android.yml
+    secrets:
+      ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    with:
+      ref: ${{ needs.version.outputs.ref }}
+      version: ${{ needs.version.outputs.version }}
+      release: true
+
+  # A failed Android build leaves the APK out of the release rather than
+  # holding back the desktop downloads, whose tag may already be pushed.
   publish:
-    needs: [version, build]
+    needs: [version, build, android]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,6 +178,10 @@ jobs:
           Start Menu entry, a `dikte` command and, unless you untick it, a start
           at sign-in. It is not signed either, so SmartScreen offers only "Don't
           run" until you press More info. Add/Remove Programs uninstalls it.
+
+          Android: install Dikte-android.apk, allowing installs from your browser
+          or file manager when asked. `dikte phone` shows your desktop settings
+          as a QR code for its Scan QR button.
           EOF
           )
 
