@@ -50,9 +50,20 @@ enum class LocalModel(
     companion object {
         fun of(kind: ModelKind) = entries.filter { it.kind == kind }
 
-        /** The stored choice, or the default for that kind when there is none. */
-        fun of(name: String?, kind: ModelKind): LocalModel =
-            entries.firstOrNull { it.name == name && it.kind == kind } ?: default(kind)
+        /** Entries an update dropped, mapped to the closest one still offered. */
+        private val replaced = mapOf("QWEN35_08B" to "QWEN35_2B")
+
+        /**
+         * The stored choice. Without one, a model of that kind already on the
+         * phone, so changing the default does not leave an update without a
+         * cleanup model; failing that, the default.
+         */
+        fun of(name: String?, kind: ModelKind, downloaded: (LocalModel) -> Boolean = { false }): LocalModel {
+            val stored = replaced[name] ?: name
+            return entries.firstOrNull { it.name == stored && it.kind == kind }
+                ?: of(kind).firstOrNull(downloaded)
+                ?: default(kind)
+        }
 
         fun default(kind: ModelKind): LocalModel = when (kind) {
             ModelKind.WHISPER -> WHISPER_BASE

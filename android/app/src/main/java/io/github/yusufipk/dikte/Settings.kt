@@ -77,6 +77,7 @@ data class DictationSettings(
  * a provider back and forth does not lose what was typed for the other one.
  */
 class Settings(context: Context) {
+    private val models = ModelStore(context)
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("dikte", Context.MODE_PRIVATE)
 
@@ -103,7 +104,7 @@ class Settings(context: Context) {
     fun setEngine(r: Role, e: Engine) = prefs.edit().putString("${r.key}_engine", e.name).apply()
 
     /** The downloaded model a step uses when it runs on the phone. */
-    fun localModel(kind: ModelKind) = LocalModel.of(prefs.getString("${kind.key}_model", null), kind)
+    fun localModel(kind: ModelKind) = LocalModel.of(prefs.getString("${kind.key}_model", null), kind, models::has)
     fun setLocalModel(m: LocalModel) = prefs.edit().putString("${m.kind.key}_model", m.name).apply()
 
     /** Asked on OpenRouter when the main model is rate limited or down. */

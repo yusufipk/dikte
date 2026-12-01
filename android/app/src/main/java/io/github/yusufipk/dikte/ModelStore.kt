@@ -213,11 +213,16 @@ object Downloads {
         }
     }
 
-    /** What a download killed with the app left behind. */
+    /**
+     * What a download killed with the app left behind, and the files of
+     * models an update dropped from the catalogue.
+     */
     fun sweep(context: Context) {
         scope.launch {
             val busy = synchronized(this@Downloads) { jobs.values.any { !it.isCompleted } }
-            if (!busy) ModelStore(context).dir.listFiles { f -> f.name.endsWith(".part") }?.forEach { it.delete() }
+            if (!busy) ModelStore(context).dir.listFiles { f -> stale(f.name) }?.forEach { it.delete() }
         }
     }
+
+    fun stale(name: String) = name.endsWith(".part") || LocalModel.entries.none { it.fileName == name }
 }

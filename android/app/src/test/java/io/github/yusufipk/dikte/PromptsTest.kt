@@ -25,6 +25,7 @@ class PromptsTest {
         assertEquals("a < b", Prompts.unwrap(" a < b "))
         assertEquals("Cuma günü gelirim.", Prompts.unwrap("Örnek çıktı:\nCuma günü gelirim."))
         assertEquals("Hi.", Prompts.unwrap("Example output: Hi."))
+        assertEquals("Merhaba.", Prompts.unwrap("ÖRNEK ÇIKTI: Merhaba."))
     }
 
     @Test fun controlTokensAreTakenOutOfTheTranscript() {

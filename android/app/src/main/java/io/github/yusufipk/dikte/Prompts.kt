@@ -68,7 +68,7 @@ object Prompts {
         .replace("</transcript>", "")
         .trim()
         // Small models sometimes echo the label of the prompt's example.
-        .replace(Regex("^(Example output|Örnek çıktı)\\s*:\\s*", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("^(Example output|Örnek çıktı)\\s*:\\s*", setOf(RegexOption.IGNORE_CASE, RegexOption.UNICODE_CASE)), "")
 
     private fun asset(context: Context, name: String) =
         context.assets.open("prompts/$name").bufferedReader(Charsets.UTF_8).use { it.readText() }

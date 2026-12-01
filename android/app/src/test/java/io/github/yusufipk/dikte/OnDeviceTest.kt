@@ -74,6 +74,15 @@ class OnDeviceTest {
         // A stored name of the wrong kind is not taken.
         assertEquals(LocalModel.QWEN35_4B, LocalModel.of("WHISPER_TINY", ModelKind.LLM))
         assertEquals(listOf(LocalModel.QWEN35_4B, LocalModel.QWEN35_2B), LocalModel.of(ModelKind.LLM))
+        // Without a stored choice, a model already downloaded beats the default.
+        assertEquals(LocalModel.QWEN35_2B, LocalModel.of(null, ModelKind.LLM) { it == LocalModel.QWEN35_2B })
+        assertEquals(LocalModel.QWEN35_4B, LocalModel.of("QWEN35_4B", ModelKind.LLM) { it == LocalModel.QWEN35_2B })
+        // A dropped model maps to the nearest one still offered.
+        assertEquals(LocalModel.QWEN35_2B, LocalModel.of("QWEN35_08B", ModelKind.LLM))
+        // A model dropped from the catalogue leaves no file behind.
+        assertTrue(Downloads.stale("Qwen3.5-0.8B-Q4_0.gguf"))
+        assertTrue(Downloads.stale(LocalModel.QWEN35_4B.fileName + ".part"))
+        assertFalse(Downloads.stale(LocalModel.QWEN35_4B.fileName))
     }
 
     @Test fun hashIsTheFilesSha256() {
