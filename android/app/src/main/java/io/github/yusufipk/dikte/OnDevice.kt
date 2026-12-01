@@ -3,6 +3,7 @@ package io.github.yusufipk.dikte
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import io.github.yusufipk.dikte.llama.LlamaLib
 import io.github.yusufipk.dikte.whisper.WhisperLib
 import java.io.File
 
@@ -107,5 +108,39 @@ object LocalWhisper {
             }
         }
         return String(text, Charsets.UTF_8).trim().ifEmpty { throw OnDeviceException(OnDeviceFailure.FAILED, "empty") }
+    }
+}
+
+/**
+ * Cleanup with llama.cpp and a downloaded instruction model. The model holds
+ * a gigabyte or more, so it is freed half a minute after its last use.
+ */
+object LocalLlm {
+    private val resident = Resident(30_000, { LlamaLib.load(it.path) }, { LlamaLib.free(it) })
+
+    fun release() = resident.release()
+
+    fun cleanup(context: Context, model: LocalModel, system: String, text: String, abort: Abort): String {
+        if (!Device.nativeSupported || !LlamaLib.loaded) throw OnDeviceException(OnDeviceFailure.UNSUPPORTED)
+        val store = ModelStore(context)
+        val file = store.file(model)
+        if (!store.has(model)) throw OnDeviceException(OnDeviceFailure.NO_MODEL)
+        if (!resident.holds(file)) {
+            val (available, low) = Device.memory(context)
+            if (!MemoryGuard.enough(available, low, model)) throw OnDeviceException(OnDeviceFailure.LOW_MEMORY)
+        }
+        val reply = resident.use(file) { h ->
+            abort.onAbort { resident.whileRunning(h) { LlamaLib.abort(it) } }
+            try {
+                if (abort.aborted) throw OnDeviceException(OnDeviceFailure.FAILED, "aborted")
+                LlamaLib.generate(h, system.toByteArray(Charsets.UTF_8),
+                    Prompts.wrap(text).toByteArray(Charsets.UTF_8), Device.threads)
+            } catch (e: IllegalStateException) {
+                throw OnDeviceException(OnDeviceFailure.FAILED, e.message.orEmpty())
+            } finally {
+                abort.onAbort(null)
+            }
+        }
+        return Prompts.unwrap(String(reply, Charsets.UTF_8))
     }
 }

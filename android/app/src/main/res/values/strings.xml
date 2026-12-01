@@ -84,4 +84,5 @@
     <string name="notice_no_model">Cleanup model not downloaded. Copied as heard.</string>
     <string name="notice_memory">Not enough memory to clean up. Copied as heard.</string>
     <string name="notice_failed">Cleanup failed. Copied as heard.</string>
+    <string name="model_needs_memory">Needs about %s of free memory while it runs.</string>
 </resources>

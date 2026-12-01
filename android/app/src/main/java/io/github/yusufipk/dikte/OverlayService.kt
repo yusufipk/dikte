@@ -145,6 +145,7 @@ class OverlayService : Service() {
         recording?.delete()
         pending?.delete()
         LocalWhisper.release()
+        LocalLlm.release()
         _running.value = false
         _visible.value = false
         DikteTile.refresh(this)
@@ -450,6 +451,8 @@ class OverlayService : Service() {
             override suspend fun cloud(e: Endpoint, raw: String) =
                 Api.cleanup(e, raw, Prompts.cleanup(context, s), call)
             override suspend fun nano(raw: String) = Nano.cleanup(Prompts.compact(context, s), raw)
+            override suspend fun phone(m: LocalModel, raw: String) =
+                LocalLlm.cleanup(context, m, Prompts.compact(context, s), raw, call)
         }
         return clean(Cleanup.of(s), raw, cleaners) { call.aborted }
     }
@@ -495,6 +498,7 @@ class OverlayService : Service() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         LocalWhisper.release()
+        LocalLlm.release()
     }
 
     private fun fail(message: String) {

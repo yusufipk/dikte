@@ -80,4 +80,5 @@
     <string name="notice_no_model">Düzenleme modeli indirilmemiş. Duyulduğu gibi kopyalandı.</string>
     <string name="notice_memory">Düzenlemek için bellek yetmedi. Duyulduğu gibi kopyalandı.</string>
     <string name="notice_failed">Düzenleme yapılamadı. Duyulduğu gibi kopyalandı.</string>
+    <string name="model_needs_memory">Çalışırken yaklaşık %s boş bellek ister.</string>
 </resources>

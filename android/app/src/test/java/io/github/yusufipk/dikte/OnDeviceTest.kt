@@ -54,6 +54,9 @@ class OnDeviceTest {
         assertTrue(MemoryGuard.enough(MemoryGuard.need(m), low = false, model = m))
         assertFalse(MemoryGuard.enough(MemoryGuard.need(m) - 1, low = false, model = m))
         assertFalse(MemoryGuard.enough(Long.MAX_VALUE, low = true, model = m))
+        // The 2B cleanup model wants a couple of gigabytes free; a phone with one is refused.
+        assertFalse(MemoryGuard.enough(1_000_000_000L, low = false, model = LocalModel.QWEN35_2B))
+        assertTrue(MemoryGuard.enough(3_000_000_000L, low = false, model = LocalModel.QWEN35_2B))
     }
 
     @Test fun everyModelHasAPinnedRevisionAndHash() {
@@ -66,6 +69,10 @@ class OnDeviceTest {
         }
         assertEquals(LocalModel.WHISPER_BASE, LocalModel.of(null, ModelKind.WHISPER))
         assertEquals(LocalModel.WHISPER_BASE, LocalModel.of("NOT_A_MODEL", ModelKind.WHISPER))
+        assertEquals(LocalModel.QWEN35_2B, LocalModel.of(null, ModelKind.LLM))
+        // A stored name of the wrong kind is not taken.
+        assertEquals(LocalModel.QWEN35_2B, LocalModel.of("WHISPER_TINY", ModelKind.LLM))
+        assertEquals(listOf(LocalModel.QWEN35_2B, LocalModel.QWEN35_08B), LocalModel.of(ModelKind.LLM))
     }
 
     @Test fun hashIsTheFilesSha256() {

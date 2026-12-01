@@ -74,6 +74,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation(project(":whisper"))
+    implementation(project(":llama"))
     // Gemini Nano through Android's AICore. Beta 5 needs Kotlin 2.3 too but adds
     // nothing used here; beta 4 is the first with system instructions that
     // works on Gemini Nano 4 phones.

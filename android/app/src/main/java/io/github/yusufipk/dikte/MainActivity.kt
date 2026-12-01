@@ -434,7 +434,7 @@ private fun ImportCard() {
 /** Where each step can run; the first is the default. */
 private fun engines(role: Role) = when (role) {
     Role.TRANSCRIBE -> listOf(Engine.CLOUD, Engine.PHONE)
-    Role.CLEANUP -> listOf(Engine.CLOUD, Engine.NANO)
+    Role.CLEANUP -> listOf(Engine.CLOUD, Engine.NANO, Engine.PHONE)
 }
 
 @Composable
@@ -477,7 +477,7 @@ private fun StepCard(settings: Settings, role: Role) {
             }
         }
         when (engine) {
-            Engine.PHONE -> ModelPicker(settings, ModelKind.WHISPER)
+            Engine.PHONE -> ModelPicker(settings, if (role == Role.TRANSCRIBE) ModelKind.WHISPER else ModelKind.LLM)
             Engine.NANO -> NanoRow(nano)
             else -> CloudFields(settings, role, provider) { provider = it }
         }
@@ -603,6 +603,11 @@ private fun ModelRow(m: LocalModel, on: Boolean, has: Boolean, download: Downloa
                 style = MaterialTheme.typography.bodySmall,
                 color = if (failed != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        // A language model needs a lot of memory while it runs; how much is one tap away.
+        if (m.kind == ModelKind.LLM) {
+            InfoTip(stringResource(R.string.model_needs_memory,
+                Formatter.formatShortFileSize(context, MemoryGuard.need(m))))
         }
         when {
             download is DownloadState.Running -> {

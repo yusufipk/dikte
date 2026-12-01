@@ -7,11 +7,13 @@ sealed interface Cleanup {
     data object Off : Cleanup
     data class Cloud(val endpoint: Endpoint) : Cleanup
     data object Nano : Cleanup
+    data class Phone(val model: LocalModel) : Cleanup
 
     companion object {
         fun of(s: DictationSettings): Cleanup = when {
             !s.cleanupEnabled -> Off
             s.cleanupEngine == Engine.NANO -> Nano
+            s.cleanupEngine == Engine.PHONE -> Phone(s.llmModel)
             // A hosted service with no model named has nothing to ask.
             s.cleanup.model.isBlank() && s.cleanup.provider != Provider.CUSTOM -> Off
             else -> Cloud(s.cleanup)
@@ -23,6 +25,7 @@ sealed interface Cleanup {
 interface Cleaners {
     suspend fun cloud(e: Endpoint, raw: String): String
     suspend fun nano(raw: String): String
+    suspend fun phone(m: LocalModel, raw: String): String
 }
 
 /** The text to copy, and why it is the raw transcript when an on-phone cleanup did not run. */
@@ -40,6 +43,8 @@ suspend fun clean(route: Cleanup, raw: String, cleaners: Cleaners, aborted: () -
             Cleanup.Off -> Cleaned(raw)
             is Cleanup.Cloud -> Cleaned(cleaners.cloud(route.endpoint, raw))
             Cleanup.Nano -> Cleaned(cleaners.nano(raw).ifBlank { throw OnDeviceException(OnDeviceFailure.FAILED) })
+            is Cleanup.Phone ->
+                Cleaned(cleaners.phone(route.model, raw).ifBlank { throw OnDeviceException(OnDeviceFailure.FAILED) })
         }
     } catch (e: CancellationException) {
         throw e
