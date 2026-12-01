@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "Dikte"
-include(":app")
+include(":app", ":whisper")
