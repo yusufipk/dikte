@@ -2,7 +2,7 @@
 
 A floating bubble that stays over every app. Tap it, talk, tap again: what you said is written out, cleaned up with the same prompt as the desktop app, and copied to the clipboard. Hold the bubble to cancel a recording, or to hide it when idle; the notification or the Quick Settings tile brings it back.
 
-It uses OpenRouter, OpenAI, Groq or your own OpenAI-compatible server with your own key, or runs on the phone itself with a downloaded whisper.cpp model and, for the cleanup, Gemini Nano or a downloaded Qwen model. `dikte phone` on the desktop shows your settings as a QR code for the app's Scan QR button.
+It uses OpenRouter, OpenAI, Groq or your own OpenAI-compatible server with your own key, or runs on the phone itself with a downloaded whisper.cpp model and, for the cleanup, Gemini Nano or a downloaded Qwen model. Settings > Models > Show QR code on the desktop (or `dikte phone`) shows your settings as a QR code for the app's Scan QR button.
 
 ## Build
 

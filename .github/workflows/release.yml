@@ -181,8 +181,8 @@ jobs:
           The portable zip runs from any folder and keeps its settings beside it.
 
           Android: install Dikte-android.apk, allowing installs from your browser
-          or file manager when asked. `dikte phone` shows your desktop settings
-          as a QR code for its Scan QR button.
+          or file manager when asked. Settings > Models > Show QR code on the
+          desktop shows your settings as a QR code for its Scan QR button.
           EOF
           )
 

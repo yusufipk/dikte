@@ -219,6 +219,20 @@ class Settings(DikteTest):
                            Qt.KeyboardModifier.NoModifier,
                            Qt.ScrollPhase.NoScrollPhase, False)
 
+    def test_the_phone_code_is_the_saved_settings_and_says_what_is_unsaved(self):
+        window = self.window(self.config())
+        with mock.patch.object(settings_ui.phone_ui, "PhoneDialog") as dialog:
+            window.phone_button.click()
+        dialog.assert_called_once_with(window.conf, unsaved=False, parent=window)
+        window._dirty_pages = {"shortcuts"}
+        with mock.patch.object(settings_ui.phone_ui, "PhoneDialog") as dialog:
+            window.phone_button.click()
+        self.assertFalse(dialog.call_args.kwargs["unsaved"])
+        window._dirty_pages = {"shortcuts", "api"}
+        with mock.patch.object(settings_ui.phone_ui, "PhoneDialog") as dialog:
+            window.phone_button.click()
+        self.assertTrue(dialog.call_args.kwargs["unsaved"])
+
     def test_settings_is_not_tied_to_the_home_windows_desktop(self):
         """A parentless dialog is transient for the whole application under
         X11, and KWin then pulls the user to the home window's desktop."""

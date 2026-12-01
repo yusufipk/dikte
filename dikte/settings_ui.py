@@ -37,6 +37,7 @@ from . import i18n
 from . import ipc
 from . import meeting
 from . import paste
+from . import phone_ui
 from . import profiles
 from . import profiles_ui
 from . import update
@@ -2463,6 +2464,15 @@ class SettingsWindow(QDialog):
         self.local_idle_unload.toggled.connect(self.local_idle_minutes.setEnabled)
         local_form.addRow("", self.local_idle_unload)
         local_form.addRow(t("After"), self.local_idle_minutes)
+        # The Android app takes these settings from a QR code (phone.py).
+        self.phone_box, phone_form = self._section(t("Phone"))
+        self.phone_box.setProperty("cell_stretch", 0)
+        self.phone_button = QPushButton(t("Show QR code"))
+        self.phone_button.setToolTip(
+            t("Scan it with Scan QR in the Android app to give the phone these "
+              "providers, keys, models and dictionary."))
+        self.phone_button.clicked.connect(self._show_phone_code)
+        phone_form.addRow(t("Android app"), self._row(self.phone_button))
         others_box = QWidget()
         others_column = QVBoxLayout(others_box)
         others_column.setContentsMargins(0, widgets.SECTION_GAP, 0, 0)
@@ -2471,11 +2481,16 @@ class SettingsWindow(QDialog):
         # column, speech to text first.
         # The models on this machine serve both sides, and the other keys are
         # a list of their own, so each takes a full row under the pair.
-        page.columns = widgets.Columns([(stt, orr), (self.local_box,), (others_box,)],
-                                       order=[stt, self.local_box, orr, others_box])
+        # The phone's one button sits under cleanup, so the right column
+        # ends level with speech to text rather than a card of its own
+        # spanning the page.
+        right = [orr, self.phone_box]
+        page.columns = widgets.Columns(
+            [(stt, right), (self.local_box,), (others_box,)],
+            order=[stt, self.local_box, right, others_box])
         outer.addWidget(page.columns)
         # The keys under Other connections line up with the sections above.
-        width = self._align_labels(stt, orr, self.local_box)
+        width = self._align_labels(stt, orr, self.local_box, self.phone_box)
         for name in self._key_names:
             name.setMinimumWidth(width)
         self.other_keys.setContentsMargins(15, 6, 15, 0)
@@ -2491,6 +2506,14 @@ class SettingsWindow(QDialog):
         """
         self.local_idle_minutes.setSuffix(
             t(" minute") if minutes == 1 else t(" minutes"))
+
+    def _show_phone_code(self):
+        """The saved settings as a QR code; an edit not saved yet is said to
+        be missing from it rather than saved behind the user's back."""
+        # Providers, keys and cleanup on Models, the language on General, the
+        # dictionary on Editing: an edit anywhere else changes nothing in it.
+        unsaved = bool(getattr(self, "_dirty_pages", set()) & {"api", "general", "editing"})
+        phone_ui.PhoneDialog(self.conf, unsaved=unsaved, parent=self).exec()
 
     def _refresh_local_box(self):
         """The idle unload is only on screen when something here runs locally."""
