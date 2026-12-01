@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The API key lives in shared preferences; nothing of the app is backed up. -->
+<!-- The API key lives in shared preferences; nothing of the app is backed up,
+     and the downloaded models least of all. -->
 <full-backup-content>
     <exclude domain="sharedpref" path="."/>
+    <exclude domain="file" path="models"/>
 </full-backup-content>

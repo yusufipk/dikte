@@ -22,6 +22,7 @@ class ApiException(val failure: Failure, val detail: String = "", val status: In
  */
 class Abort {
     @Volatile private var conn: HttpURLConnection? = null
+    @Volatile private var hook: (() -> Unit)? = null
     @Volatile var aborted = false
         private set
 
@@ -30,9 +31,16 @@ class Abort {
         if (aborted) c.disconnect()
     }
 
+    /** What stops an on-phone model mid-run; null once that run is over. */
+    fun onAbort(block: (() -> Unit)?) {
+        hook = block
+        if (aborted) block?.invoke()
+    }
+
     fun abort() {
         aborted = true
         conn?.disconnect()
+        hook?.invoke()
     }
 }
 

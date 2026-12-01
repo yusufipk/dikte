@@ -10,6 +10,9 @@ android {
     namespace = "io.github.yusufipk.dikte"
     compileSdk = 35
     buildToolsVersion = "35.0.1"
+    // The native modules' NDK, which the app needs too: packaging strips their
+    // debug symbols with it, and without it they go in at ten times the size.
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "io.github.yusufipk.dikte"
@@ -47,9 +50,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     buildFeatures {
         compose = true
     }
@@ -73,6 +73,12 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    implementation(project(":whisper"))
+    implementation(project(":llama"))
+    // Gemini Nano through Android's AICore. Beta 5 needs Kotlin 2.3 too but adds
+    // nothing used here; beta 4 is the first with system instructions that
+    // works on Gemini Nano 4 phones.
+    implementation("com.google.mlkit:genai-prompt:1.0.0-beta4")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("org.robolectric:robolectric:4.14.1")
@@ -82,4 +88,10 @@ dependencies {
     testImplementation("androidx.test.ext:junit:1.2.1")
     // The test activity that createComposeRule() starts.
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }

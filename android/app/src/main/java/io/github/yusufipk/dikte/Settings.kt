@@ -29,6 +29,19 @@ enum class Provider(
     }
 }
 
+/**
+ * Where a step runs: a service (with a [Provider]), Gemini Nano through
+ * Android's own model, or a model Dikte downloaded and runs itself.
+ * Transcription has no Nano option.
+ */
+enum class Engine {
+    CLOUD, NANO, PHONE;
+
+    companion object {
+        fun of(name: String?) = entries.firstOrNull { it.name == name } ?: CLOUD
+    }
+}
+
 /** The two steps of a dictation, each of which may go to a different service. */
 enum class Role(val key: String) { TRANSCRIBE("transcribe"), CLEANUP("cleanup") }
 
@@ -42,9 +55,13 @@ data class Endpoint(
 
 /** What one dictation needs to know, read once when it starts. */
 data class DictationSettings(
+    val transcribeEngine: Engine,
+    val whisperModel: LocalModel,
     val transcribe: Endpoint,
     val backupModel: String,
     val cleanupEnabled: Boolean,
+    val cleanupEngine: Engine,
+    val llmModel: LocalModel,
     val cleanup: Endpoint,
     val language: String,
     val dictionary: String,
@@ -60,6 +77,7 @@ data class DictationSettings(
  * a provider back and forth does not lose what was typed for the other one.
  */
 class Settings(context: Context) {
+    private val models = ModelStore(context)
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("dikte", Context.MODE_PRIVATE)
 
@@ -80,6 +98,23 @@ class Settings(context: Context) {
         ?: if (r == Role.TRANSCRIBE) p.transcribeModel else p.cleanupModel
     fun setModel(r: Role, p: Provider, value: String) =
         prefs.edit().putString(name(r, p, "model"), value.trim()).apply()
+
+    /** Cloud unless the user picked otherwise, so an update changes nothing by itself. */
+    fun engine(r: Role) = Engine.of(prefs.getString("${r.key}_engine", null))
+    fun setEngine(r: Role, e: Engine) = prefs.edit().putString("${r.key}_engine", e.name).apply()
+
+    /**
+     * The downloaded model a step uses when it runs on the phone. One found on
+     * the phone in place of a missing choice is stored, so a later download
+     * does not switch the step to another model behind the user's back.
+     */
+    fun localModel(kind: ModelKind): LocalModel {
+        val stored = prefs.getString("${kind.key}_model", null)
+        val m = LocalModel.of(stored, kind, models::has)
+        if (m.name != stored && models.has(m)) setLocalModel(m)
+        return m
+    }
+    fun setLocalModel(m: LocalModel) = prefs.edit().putString("${m.kind.key}_model", m.name).apply()
 
     /** Asked on OpenRouter when the main model is rate limited or down. */
     var backupModel: String
@@ -113,7 +148,9 @@ class Settings(context: Context) {
         return Endpoint(p, baseUrl(r, p), apiKey(r, p), model(r, p))
     }
 
+    /** An endpoint brought over from the desktop, which also moves the step back to it. */
     fun store(r: Role, e: Endpoint) {
+        setEngine(r, Engine.CLOUD)
         setProvider(r, e.provider)
         setBaseUrl(r, e.provider, e.baseUrl)
         setApiKey(r, e.provider, e.apiKey)
@@ -126,9 +163,13 @@ class Settings(context: Context) {
         set(value) = prefs.edit().putInt("imports", value).apply()
 
     fun snapshot() = DictationSettings(
+        transcribeEngine = if (engine(Role.TRANSCRIBE) == Engine.PHONE) Engine.PHONE else Engine.CLOUD,
+        whisperModel = localModel(ModelKind.WHISPER),
         transcribe = endpoint(Role.TRANSCRIBE),
         backupModel = backupModel,
         cleanupEnabled = cleanupEnabled,
+        cleanupEngine = engine(Role.CLEANUP),
+        llmModel = localModel(ModelKind.LLM),
         cleanup = endpoint(Role.CLEANUP),
         language = language,
         dictionary = dictionary,

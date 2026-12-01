@@ -61,4 +61,29 @@
     <string name="hidden_hint">Hidden. Bring it back from the notification or the Dikte tile.</string>
     <string name="busy_hint">Finish the dictation first.</string>
     <string name="overlay_missing">Dikte may no longer show over other apps.</string>
+    <string name="engine_cloud">Cloud</string>
+    <string name="engine_phone">This phone</string>
+    <string name="engine_phone_unsupported">This phone\'s processor is too old for on-device models.</string>
+    <string name="model_download">Download</string>
+    <string name="model_delete">Delete</string>
+    <string name="download_failed">Download failed</string>
+    <string name="download_no_space">Not enough storage</string>
+    <string name="download_corrupt">File did not match</string>
+    <string name="error_local_unsupported">This phone cannot run on-device models.</string>
+    <string name="error_local_no_model">Download the model in Dikte first.</string>
+    <string name="error_local_memory">Not enough free memory for the model.</string>
+    <string name="error_local_failed">The model on the phone failed.</string>
+    <string name="engine_nano" translatable="false">Gemini Nano</string>
+    <string name="nano_unavailable">Gemini Nano is not available on this phone.</string>
+    <string name="nano_ready">Ready on this phone</string>
+    <string name="nano_download">Download Gemini Nano</string>
+    <string name="nano_downloading">Downloading</string>
+    <string name="nano_foreground_tip">Android runs Gemini Nano only while Dikte is on screen. Over other apps the text is copied as heard.</string>
+    <string name="notice_foreground">Gemini Nano runs only while Dikte is open. Copied as heard.</string>
+    <string name="notice_unavailable">On-phone cleanup is not available. Copied as heard.</string>
+    <string name="notice_no_model">Cleanup model not downloaded. Copied as heard.</string>
+    <string name="notice_memory">Not enough memory to clean up. Copied as heard.</string>
+    <string name="notice_failed">Cleanup failed. Copied as heard.</string>
+    <string name="small_model_warning">Small on-device models may miss or change words.</string>
+    <string name="model_needs_memory">Needs about %s of free memory while it runs.</string>
 </resources>
