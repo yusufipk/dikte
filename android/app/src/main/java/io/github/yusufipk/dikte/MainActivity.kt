@@ -568,7 +568,7 @@ private fun ModelPicker(settings: Settings, kind: ModelKind) {
     val store = remember { ModelStore(context) }
     val downloads by Downloads.state.collectAsState()
     val changes by Downloads.changes.collectAsState()
-    var selected by remember { mutableStateOf(settings.localModel(kind)) }
+    var selected by remember(changes) { mutableStateOf(settings.localModel(kind)) }
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         LocalModel.of(kind).forEach { m ->
             val has = remember(changes, m) { store.has(m) }

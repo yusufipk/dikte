@@ -77,6 +77,8 @@ class OnDeviceTest {
         // Without a stored choice, a model already downloaded beats the default.
         assertEquals(LocalModel.QWEN35_2B, LocalModel.of(null, ModelKind.LLM) { it == LocalModel.QWEN35_2B })
         assertEquals(LocalModel.QWEN35_4B, LocalModel.of("QWEN35_4B", ModelKind.LLM) { it == LocalModel.QWEN35_2B })
+        assertEquals(LocalModel.WHISPER_BASE, LocalModel.of(null, ModelKind.WHISPER) {
+            it == LocalModel.WHISPER_TINY || it == LocalModel.WHISPER_BASE })
         // A dropped model maps to the nearest one still offered.
         assertEquals(LocalModel.QWEN35_2B, LocalModel.of("QWEN35_08B", ModelKind.LLM))
         // A model dropped from the catalogue leaves no file behind.

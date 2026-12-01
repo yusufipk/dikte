@@ -68,7 +68,8 @@ object Prompts {
         .replace("</transcript>", "")
         .trim()
         // Small models sometimes echo the label of the prompt's example.
-        .replace(Regex("^(Example output|Örnek çıktı)\\s*:\\s*", setOf(RegexOption.IGNORE_CASE, RegexOption.UNICODE_CASE)), "")
+        // The Turkish letters are spelled out: Android's ICU regex does not fold ı and I.
+        .replace(Regex("^(Example output|[Öö]rnek [Çç][ıIi]kt[ıIi])\\s*:\\s*", RegexOption.IGNORE_CASE), "")
 
     private fun asset(context: Context, name: String) =
         context.assets.open("prompts/$name").bufferedReader(Charsets.UTF_8).use { it.readText() }

@@ -61,6 +61,7 @@ enum class LocalModel(
         fun of(name: String?, kind: ModelKind, downloaded: (LocalModel) -> Boolean = { false }): LocalModel {
             val stored = replaced[name] ?: name
             return entries.firstOrNull { it.name == stored && it.kind == kind }
+                ?: default(kind).takeIf(downloaded)
                 ?: of(kind).firstOrNull(downloaded)
                 ?: default(kind)
         }

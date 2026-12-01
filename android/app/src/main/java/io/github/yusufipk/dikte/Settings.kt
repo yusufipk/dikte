@@ -103,8 +103,17 @@ class Settings(context: Context) {
     fun engine(r: Role) = Engine.of(prefs.getString("${r.key}_engine", null))
     fun setEngine(r: Role, e: Engine) = prefs.edit().putString("${r.key}_engine", e.name).apply()
 
-    /** The downloaded model a step uses when it runs on the phone. */
-    fun localModel(kind: ModelKind) = LocalModel.of(prefs.getString("${kind.key}_model", null), kind, models::has)
+    /**
+     * The downloaded model a step uses when it runs on the phone. One found on
+     * the phone in place of a missing choice is stored, so a later download
+     * does not switch the step to another model behind the user's back.
+     */
+    fun localModel(kind: ModelKind): LocalModel {
+        val stored = prefs.getString("${kind.key}_model", null)
+        val m = LocalModel.of(stored, kind, models::has)
+        if (m.name != stored && models.has(m)) setLocalModel(m)
+        return m
+    }
     fun setLocalModel(m: LocalModel) = prefs.edit().putString("${m.kind.key}_model", m.name).apply()
 
     /** Asked on OpenRouter when the main model is rate limited or down. */
