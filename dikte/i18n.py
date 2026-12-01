@@ -648,10 +648,8 @@ TR = {
     "The model returned an empty reply.": "Model boş cevap döndürdü.",
 
     # --- cleanup, when a CLI does it ----------------------------------------
-    "{binary} not found. Install it, or have OpenRouter clean up instead, "
-    "under Settings → API and models.":
-        "{binary} bulunamadı. Kur ya da Ayarlar → API ve modeller sekmesinden "
-        "temizliği OpenRouter'a bırak.",
+    "{binary} not found. Install it, or select another provider in Settings.":
+        "{binary} bulunamadı. Kur ya da Ayarlar'dan başka bir sağlayıcı seç.",
     "{service} did not finish within {seconds} seconds.":
         "{service} {seconds} saniye içinde bitmedi.",
 
@@ -804,6 +802,8 @@ TR = {
     "the others": "karşı taraf",
     "Cleaning up {index}/{count}…": "Temizleniyor {index}/{count}…",
     "Writing the minutes…": "Tutanak yazılıyor…",
+    "Choose a supported minutes provider in Settings.":
+        "Ayarlar'dan desteklenen bir tutanak sağlayıcısı seç.",
     "Neither side of the recording had any speech in it.":
         "Kaydın iki tarafında da konuşma yok.",
     "This recording is not a two-channel meeting.":
@@ -816,6 +816,9 @@ TR = {
 
     # --- settings: meeting --------------------------------------------------
     "Minutes": "Tutanaklar",
+    "Custom server and local models use the targets set under Models.":
+        "Özel sunucu ve yerel modeller, Modeller sekmesinde seçilen hedefleri kullanır.",
+    "Thinking (this machine)": "Düşünme (bu bilgisayar)",
     "Sound": "Ses",
     "Same as dictation": "Diktedekiyle aynı",
     "Current output": "Geçerli çıkış",
@@ -863,14 +866,18 @@ TR = {
         "toplantıyı aklında tutup neyin gerçekten karara bağlandığını çıkarmak "
         "zorunda.",
     "Clean the transcript up first": "Önce transkripti temizle",
-    "Runs the cleanup model over the transcript before the minutes are written, "
-    "keeping the timestamps and the speaker labels.":
+    "Runs the cleanup model over the transcript before the minutes are "
+    "written, keeping the timestamps and the speaker labels. Skipped when "
+    "cleanup runs through Antigravity, which cannot be kept from using tools.":
         "Tutanak yazılmadan önce transkripti temizleme modelinden geçirir; zaman "
-        "damgaları ve konuşmacı etiketleri korunur.",
+        "damgaları ve konuşmacı etiketleri korunur. Temizlik Antigravity ile "
+        "yapılıyorsa atlanır, çünkü onun araç kullanması engellenemiyor.",
     "Recording": "Kayıt",
     "Opening the microphone…": "Mikrofon açılıyor…",
     " min": " dk",
     "Longest meeting": "En uzun toplantı",
+    "Cleanup skipped, Antigravity cannot be kept from using tools.":
+        "Temizlik atlandı, Antigravity'nin araç kullanması engellenemiyor.",
     "Keep the recording after the minutes are written":
         "Tutanak çıktıktan sonra ses kaydını sakla",
     "A run that fails keeps its recording either way, so it can be tried again "

@@ -171,6 +171,17 @@ def model_name(model, provider=""):
     return name
 
 
+def _rewrite_location(conf, local, *, role="cleanup"):
+    provider = cleanup.provider(conf, role=role)
+    model = cleanup.model(conf, role=role)
+    if provider in ("codex", "agy") and not conf[f"{role}_{provider}_model"].strip():
+        model = t("{name} default model", name="Codex" if provider == "codex" else "Antigravity")
+    elif provider == "custom" and not conf.custom_target("cleanup").model:
+        model = (t("{name} default model", name=t("Custom server"))
+                 if conf.custom_preset("cleanup") == "other" else t("Model not selected"))
+    return _model_location(model, provider, local)
+
+
 def processing_parts(conf, mode="dictation", file_cleanup=None, file_timestamps=None):
     """Each model a mode uses, as "model (where)"; keyed by its job."""
     target, sound_model = speech_model(conf, mode, file_timestamps)
@@ -185,18 +196,10 @@ def processing_parts(conf, mode="dictation", file_cleanup=None, file_timestamps=
         enabled = conf["meeting_cleanup"]
     elif mode == "ask":
         enabled = conf["assistant_cleanup"]
-    provider = cleanup.provider(conf)
-    model = cleanup.model(conf)
-    if provider in ("codex", "agy") and not conf[f"cleanup_{provider}_model"].strip():
-        model = t("{name} default model", name="Codex" if provider == "codex" else "Antigravity")
-    elif provider == "custom" and conf.custom_preset("cleanup") == "other" and not conf.custom_target("cleanup").model:
-        model = t("{name} default model", name=t("Custom server"))
-    elif provider == "custom" and not conf.custom_target("cleanup").model:
-        model = t("Model not selected")
-    text = _model_location(model, provider, local.get("llama")) if enabled else t("Editing off")
+    text = _rewrite_location(conf, local.get("llama")) if enabled else t("Editing off")
     parts = {"sound": sound, "text": text}
     if mode == "meeting":
-        parts["minutes"] = _model_location(conf["meeting_model"], "openrouter")
+        parts["minutes"] = _rewrite_location(conf, local.get("llama"), role="meeting")
     elif mode == "ask":
         provider = assistant.provider(conf)
         parts["assistant"] = _model_location(assistant_model(conf), provider)

@@ -18,7 +18,7 @@ from tests.support import DikteTest, fake_urlopen, sent_json, url_error
 from tests.test_api import FakeServer, chat_reply
 
 
-def fake_cli(stdout="", code=0, stderr="", last_message=""):
+def fake_cli(stdout="", code=0, stderr="", last_message="", inputs=None):
     """Stand in for subprocess.Popen.
 
     _output hands the process a temporary file for each stream, so the fake
@@ -28,6 +28,8 @@ def fake_cli(stdout="", code=0, stderr="", last_message=""):
 
     def popen(cmd, **kwargs):
         calls.append(cmd)
+        if inputs is not None:
+            inputs.append(kwargs["stdin"].read().decode("utf-8"))
         kwargs["stdout"].write(stdout.encode("utf-8"))
         kwargs["stderr"].write(stderr.encode("utf-8"))
         if last_message and "-o" in cmd:
@@ -112,6 +114,87 @@ class OpenRouter(DikteTest):
         with patcher, mock.patch.object(api, "cleanup", return_value="Done."):
             cleanup.run("uh, done", conf, "the rules")
         self.assertEqual(calls, [])
+
+
+class Minutes(DikteTest):
+    def test_cli_minutes_pass_long_transcripts_over_stdin(self):
+        self.patch_attr(cleanup.shutil, "which", lambda name: f"/usr/bin/{name}")
+        transcript = "Toplantı transkripti. " * 10000
+        fence = f"<transcript>\n{transcript}\n</transcript>"
+        conf = self.config(cleanup_provider="agy", cleanup_reasoning="low",
+                           meeting_claude_model="opus", meeting_codex_model="gpt-5.4",
+                           meeting_reasoning="high")
+        for provider, flag, model in (("claude", "--model", "opus"),
+                                      ("codex", "-m", "gpt-5.4")):
+            with self.subTest(provider=provider):
+                conf["meeting_provider"] = provider
+                inputs = []
+                patcher, calls = fake_cli(stdout="Agreed.", last_message="Agreed.",
+                                          inputs=inputs)
+                with patcher, mock.patch.object(cleanup, "_output",
+                                                wraps=cleanup._output) as output:
+                    answer = cleanup.run(transcript, conf, "the rules", timeout=600,
+                                         role="meeting")
+                self.assertEqual(answer, "Agreed.")
+                self.assertEqual(output.call_args.args[1], 600)
+                cmd, = calls
+                self.assertEqual(cmd[0], provider)
+                self.assertEqual(cmd[cmd.index(flag) + 1], model)
+                self.assertFalse(any(arg.startswith("<transcript>") for arg in cmd))
+                if provider == "claude":
+                    self.assertEqual(inputs, [fence])
+                    self.assertEqual(cmd[cmd.index("--system-prompt") + 1], "the rules")
+                    self.assertEqual(cmd[cmd.index("--effort") + 1], "high")
+                    self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+                else:
+                    self.assertEqual(inputs, [f"the rules\n\n---\n\n{fence}"])
+                    self.assertEqual(cmd[-1], "-")
+                    self.assertEqual(cmd[cmd.index("--sandbox") + 1], "read-only")
+                    self.assertIn('model_reasoning_effort="high"', cmd)
+
+    def test_custom_minutes_use_the_cleanup_target(self):
+        conf = self.config(meeting_provider="custom", meeting_reasoning="high",
+                           custom_base_url="https://example.test/v1",
+                           cleanup_custom_model="minutes-capable")
+        with mock.patch.object(api, "cleanup", return_value="Agreed.") as call:
+            cleanup.run("hello", conf, "the rules", timeout=600, role="meeting")
+        self.assertEqual(call.call_args.args[2], "minutes-capable")
+        self.assertEqual(call.call_args.kwargs["base_url"], "https://example.test/v1")
+        self.assertEqual(call.call_args.kwargs["provider"], "custom")
+        self.assertEqual(call.call_args.kwargs["reasoning"], "high")
+        self.assertEqual(call.call_args.kwargs["timeout"], 600)
+        self.assertEqual(cleanup.model(conf, role="meeting"), "minutes-capable")
+
+    def test_local_minutes_keep_the_local_model_settings_and_its_long_timeout(self):
+        conf = self.config(meeting_provider="local", meeting_reasoning="high",
+                           local_llm_model="local.gguf", local_llm_reasoning="none")
+        with mock.patch.object(api, "serving", return_value="http://localhost/v1"), \
+                mock.patch.object(api, "cleanup", return_value="Agreed.") as call:
+            cleanup.run("hello", conf, "the rules", timeout=600, role="meeting")
+        self.assertEqual(call.call_args.args[2], "local.gguf")
+        self.assertEqual(call.call_args.kwargs["provider"], "local-llm")
+        self.assertEqual(call.call_args.kwargs["reasoning"], "none")
+        self.assertEqual(call.call_args.kwargs["timeout"], api.LOCAL_TIMEOUT)
+        self.assertEqual(cleanup.model(conf, role="meeting"), "local.gguf")
+
+    def test_unsupported_minutes_provider_never_receives_the_transcript(self):
+        conf = self.config(meeting_provider="agy")
+        with mock.patch.object(cleanup, "_agy") as agy, \
+                mock.patch.object(api, "cleanup") as http:
+            with self.assertRaises(cleanup.CleanupError):
+                cleanup.run("hello", conf, "the rules", timeout=600, role="meeting")
+        agy.assert_not_called()
+        http.assert_not_called()
+
+    def test_cli_defaults_for_minutes_are_independent_of_cleanup(self):
+        conf = self.config(meeting_provider="codex", cleanup_codex_model="gpt-5.4",
+                           cleanup_claude_model="haiku")
+        self.assertEqual(cleanup.model(conf, role="meeting"), "codex")
+        with mock.patch.object(cleanup, "_codex") as run:
+            cleanup.run("hello", conf, "the rules", timeout=600, role="meeting")
+        self.assertEqual(run.call_args.args[1], "")
+        conf["meeting_provider"] = "claude"
+        self.assertEqual(cleanup.model(conf, role="meeting"), "sonnet")
 
 
 class DeepSeek(DikteTest):

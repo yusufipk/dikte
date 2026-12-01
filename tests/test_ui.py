@@ -137,7 +137,10 @@ CHANGED = {
     "meeting_self_name": "Yusuf",
     "meeting_other_name": "Ayşe",
     "meeting_participants": "Mehmet",
+    "meeting_provider": "codex",
     "meeting_model": "some/meeting-model",
+    "meeting_claude_model": "claude-sonnet-5",
+    "meeting_codex_model": "gpt-5.4",
     "meeting_reasoning": "medium",
     "meeting_language": "tr",
     "meeting_cleanup": False,
@@ -510,6 +513,8 @@ class Settings(DikteTest):
             window.assistant_codex_model,
             window.assistant_openrouter_model,
             window.meeting_model,
+            window.meeting_claude_model,
+            window.meeting_codex_model,
             window._preset_model("cleanup"),
             window._preset_model("assistant"),
             *(box for box, _status, _missing in
@@ -530,24 +535,52 @@ class Settings(DikteTest):
             settings_ui.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow,
         )
 
-    def test_codex_answering_refills_both_of_its_boxes(self):
-        """The list Codex gave replaces the built-in one, in both places, and
-        neither loses what was already picked."""
+    def test_codex_answering_refills_its_model_boxes(self):
+        """The live model list preserves each box's selection."""
         conf = self.config(cleanup_codex_model="my-own-model")
         window = self.window(conf)
         window._on_codex_models_loaded(["gpt-6", "gpt-6-mini"])
-        for combo in (window.cleanup_codex_model, window.assistant_codex_model):
+        for combo in (window.cleanup_codex_model, window.assistant_codex_model,
+                      window.meeting_codex_model):
             with self.subTest(combo=combo.objectName() or "combo"):
                 offered = [combo.itemText(i) for i in range(combo.count())]
                 self.assertEqual(offered[1:], ["gpt-6", "gpt-6-mini"])
         self.assertEqual(window.cleanup_codex_model.currentText(),
                          "my-own-model")
 
+    def test_minutes_provider_switches_model_fields_and_preserves_their_values(self):
+        conf = self.config(cleanup_provider="agy", ui_language="tr")
+        window = self.window(conf)
+        providers = [window.meeting_provider.itemData(index)
+                     for index in range(window.meeting_provider.count())]
+        self.assertEqual(providers, ["openrouter", "custom", "local", "claude", "codex"])
+        for provider in providers:
+            with self.subTest(provider=provider):
+                window._select_data(window.meeting_provider, provider)
+                shown = [name for name, box in window._meeting_models.items()
+                         if not box.isHidden()]
+                self.assertEqual(shown, [provider] if provider in window._meeting_models else [])
+                self.assertEqual(window.meeting_advanced.isHidden(), provider == "local")
+        window.meeting_claude_model.setCurrentText("opus")
+        self.assertEqual(window.meeting_codex_model.currentText(), t("Codex's own default"))
+        window._save()
+        saved = cfg.Config()
+        self.assertEqual(saved["meeting_provider"], "codex")
+        self.assertEqual(saved["meeting_codex_model"], "")
+        self.assertEqual(saved["meeting_claude_model"], "opus")
+        self.assertEqual(saved["cleanup_provider"], "agy")
 
-
-
-
-
+    def test_minutes_on_this_machine_show_the_local_model_rows(self):
+        """Cleanup elsewhere, minutes on this machine: the model they run on
+        still has to be choosable."""
+        window = self.window(self.config(cleanup_provider="claude"))
+        self.assertFalse(window.cleanup_form.isRowVisible(window.local_llm))
+        window._select_data(window.meeting_provider, "local")
+        self.assertTrue(window.cleanup_form.isRowVisible(window.local_llm))
+        self.assertTrue(window.cleanup_advanced_form.isRowVisible(window.local_llm_reasoning))
+        window._select_data(window.meeting_provider, "custom")
+        self.assertTrue(window.cleanup_form.isRowVisible(window.cleanup_custom_box))
+        self.assertFalse(window.cleanup_form.isRowVisible(window.local_llm))
 
     def test_custom_presets_keep_their_models_and_share_keys(self):
         window = self.window(self.config())
