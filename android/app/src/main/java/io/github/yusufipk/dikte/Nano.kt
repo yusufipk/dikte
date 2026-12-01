@@ -9,7 +9,11 @@ import com.google.mlkit.genai.prompt.SystemInstruction
 import com.google.mlkit.genai.prompt.TextPart
 import com.google.mlkit.genai.prompt.generateContentRequest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
 
 /** Gemini Nano as the phone reports it. */
@@ -56,8 +60,15 @@ object Nano {
         return status
     }
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** Has the system fetch the model, on past the settings screen being left. */
+    fun startDownload() {
+        scope.launch { download() }
+    }
+
     /** Has the system fetch the model, then reads the status again. */
-    suspend fun download() {
+    private suspend fun download() {
         _status.value = NanoStatus.DOWNLOADING
         try {
             val model = client()

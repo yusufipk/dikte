@@ -174,6 +174,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        Downloads.sweep(this)
         setContent {
             DikteTheme {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -510,7 +511,6 @@ private fun CloudFields(settings: Settings, role: Role, provider: Provider, pick
 /** Gemini Nano's state on this phone, with the system's download when it offers one. */
 @Composable
 private fun NanoRow(status: NanoStatus?) {
-    val scope = rememberCoroutineScope()
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Classic.base)
             .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
@@ -530,7 +530,7 @@ private fun NanoRow(status: NanoStatus?) {
         when (status) {
             NanoStatus.AVAILABLE -> Icon(Icons.Outlined.CheckCircle, null, tint = Classic.accent,
                 modifier = Modifier.padding(12.dp).size(24.dp))
-            NanoStatus.DOWNLOADABLE -> IconButton({ scope.launch { Nano.download() } }) {
+            NanoStatus.DOWNLOADABLE -> IconButton({ Nano.startDownload() }) {
                 Icon(Icons.Outlined.Download, stringResource(R.string.model_download), tint = Classic.accent)
             }
             NanoStatus.DOWNLOADING, null -> CircularProgressIndicator(
@@ -653,14 +653,9 @@ private fun <T> Segmented(options: List<T>, selected: T, label: (T) -> String,
                 val on = option == selected
                 val reason = disabled(option)
                 val tip = rememberTooltipState(isPersistent = true)
-                TooltipBox(
-                    positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-                    tooltip = { if (reason != null) PlainTooltip { Text(reason) } },
-                    state = tip,
-                    enableUserInput = reason != null,
-                ) {
+                val segment = @Composable { modifier: Modifier ->
                     Box(
-                        Modifier.clip(pill)
+                        modifier.clip(pill)
                             .background(if (on) Classic.accent else Color.Transparent)
                             .selectable(on, role = SemanticsRole.RadioButton) {
                                 if (reason == null) select(option) else scope.launch { tip.show() }
@@ -677,6 +672,19 @@ private fun <T> Segmented(options: List<T>, selected: T, label: (T) -> String,
                                 reason != null -> Classic.border
                                 else -> Classic.muted
                             })
+                    }
+                }
+                if (reason == null) {
+                    segment(Modifier)
+                } else {
+                    // The tooltip's own box does not pass the fixed size on;
+                    // the segment fills it so it keeps its full width.
+                    TooltipBox(
+                        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                        tooltip = { PlainTooltip { Text(reason) } },
+                        state = tip,
+                    ) {
+                        segment(Modifier.fillMaxSize())
                     }
                 }
             }

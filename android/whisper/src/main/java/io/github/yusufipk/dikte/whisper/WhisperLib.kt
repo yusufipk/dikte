@@ -31,6 +31,9 @@ object WhisperLib {
     external fun transcribe(handle: Long, samples: FloatBuffer, count: Int, language: String,
                             prompt: String, threads: Int): ByteArray
 
+    /** Clears an earlier abort; called before every run. */
+    external fun reset(handle: Long)
+
     external fun abort(handle: Long)
 
     external fun free(handle: Long)

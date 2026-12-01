@@ -72,6 +72,11 @@ class DictationTest {
         }
     }
 
+    @Test fun aLibrarysOwnCancelIsAFailedCleanup() = runBlocking {
+        val f = Fake(nano = { throw kotlinx.coroutines.CancellationException("AICore task cancelled") })
+        assertEquals(Cleaned("raw", OnDeviceFailure.FAILED), clean(Cleanup.Nano, "raw", f) { false })
+    }
+
     @Test fun aCancelGetsThrough() = runBlocking {
         try {
             clean(Cleanup.Nano, "raw", Fake(nano = { throw OnDeviceException(OnDeviceFailure.FAILED) })) { true }

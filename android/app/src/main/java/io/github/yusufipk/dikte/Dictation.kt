@@ -1,6 +1,8 @@
 package io.github.yusufipk.dikte
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 
 /** How the text of one dictation gets cleaned up. */
 sealed interface Cleanup {
@@ -46,10 +48,11 @@ suspend fun clean(route: Cleanup, raw: String, cleaners: Cleaners, aborted: () -
             is Cleanup.Phone ->
                 Cleaned(cleaners.phone(route.model, raw).ifBlank { throw OnDeviceException(OnDeviceFailure.FAILED) })
         }
-    } catch (e: CancellationException) {
-        throw e
     } catch (e: Exception) {
-        if (aborted()) throw e
+        // A cancel of this dictation gets through. A CancellationException
+        // from inside a library (AICore cancelling its own task) does not:
+        // it is a failed cleanup, and the transcript is already there.
+        if (aborted() || e is CancellationException && !currentCoroutineContext().isActive) throw e
         when {
             route is Cleanup.Cloud -> Cleaned(raw)
             e is OnDeviceException -> Cleaned(raw, e.failure)

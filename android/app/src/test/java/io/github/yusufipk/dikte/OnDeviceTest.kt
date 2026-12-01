@@ -44,6 +44,7 @@ class OnDeviceTest {
         // A big.LITTLE phone whose small cores lack dot product.
         assertFalse(Device.cpuSupports(modern + "processor: 2\nFeatures\t: fp asimd evtstrm aes\n"))
         assertFalse(Device.cpuSupports("processor: 0\nFeatures\t: fp asimd evtstrm aes crc32\n"))
+        assertFalse(Device.cpuSupports("processor: 0\nFeatures\t: fp asimd asimdhp asimddp\n"))
         // x86 lists "flags", not "Features".
         assertFalse(Device.cpuSupports("flags\t\t: fpu vme sse sse2 avx2\n"))
         assertFalse(Device.cpuSupports(""))

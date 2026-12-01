@@ -130,7 +130,6 @@ Java_io_github_yusufipk_dikte_llama_LlamaLib_generate(
         fail(env, "no model");
         return nullptr;
     }
-    h->abort.store(false);
     const llama_vocab * vocab = llama_model_get_vocab(h->model);
     std::string user = bytes_of(env, juser);
     std::string prompt = format(h->model, bytes_of(env, jsystem), user);
@@ -235,6 +234,14 @@ Java_io_github_yusufipk_dikte_llama_LlamaLib_generate(
                                 reinterpret_cast<const jbyte *>(out.data()));
     }
     return result;
+}
+
+// Clears an abort left over from an earlier run; called before each run
+// starts, so an abort that arrives while it starts up is not lost.
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_yusufipk_dikte_llama_LlamaLib_reset(JNIEnv *, jobject, jlong handle) {
+    auto * h = reinterpret_cast<Handle *>(handle);
+    if (h != nullptr) h->abort.store(false);
 }
 
 extern "C" JNIEXPORT void JNICALL

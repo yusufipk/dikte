@@ -73,7 +73,10 @@ Java_io_github_yusufipk_dikte_whisper_WhisperLib_transcribe(
     whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     params.n_threads = threads > 0 ? threads : 4;
     params.translate = false;
-    params.no_timestamps = true;
+    // Timestamps stay on: with them whisper.cpp moves on from each 30 s
+    // window at the last word it heard rather than at the window's edge, so a
+    // word across the edge is neither cut nor heard twice. Only the text is read.
+    params.no_timestamps = false;
     params.print_progress = false;
     params.print_realtime = false;
     params.print_special = false;
@@ -82,7 +85,6 @@ Java_io_github_yusufipk_dikte_whisper_WhisperLib_transcribe(
     params.language = lang.empty() ? "auto" : lang.c_str();
     params.detect_language = false;
     params.initial_prompt = hint.empty() ? nullptr : hint.c_str();
-    h->abort.store(false);
     params.abort_callback = [](void * data) {
         return static_cast<Handle *>(data)->abort.load();
     };
@@ -109,6 +111,14 @@ Java_io_github_yusufipk_dikte_whisper_WhisperLib_transcribe(
                                 reinterpret_cast<const jbyte *>(text.data()));
     }
     return out;
+}
+
+// Clears an abort left over from an earlier run; called before each run
+// starts, so an abort that arrives while it starts up is not lost.
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_yusufipk_dikte_whisper_WhisperLib_reset(JNIEnv *, jobject, jlong handle) {
+    auto * h = reinterpret_cast<Handle *>(handle);
+    if (h != nullptr) h->abort.store(false);
 }
 
 extern "C" JNIEXPORT void JNICALL

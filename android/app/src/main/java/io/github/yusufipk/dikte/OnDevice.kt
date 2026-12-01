@@ -6,6 +6,8 @@ import android.os.Looper
 import io.github.yusufipk.dikte.llama.LlamaLib
 import io.github.yusufipk.dikte.whisper.WhisperLib
 import java.io.File
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /** Why a step that runs on the phone could not. */
 enum class OnDeviceFailure { UNSUPPORTED, NO_MODEL, LOW_MEMORY, FOREGROUND, UNAVAILABLE, FAILED }
@@ -17,58 +19,74 @@ class OnDeviceException(val failure: OnDeviceFailure, detail: String = "") : Exc
  * freed once it has sat unused for [idleMs]: a model in memory is memory the
  * rest of the phone does not have.
  *
- * Loading, freeing and aborting all take the same lock, so a model is never
- * freed while it runs and an abort never reaches a freed handle.
+ * One run at a time: a second one while the first is still going (a run the
+ * user gave up on keeps going until the abort reaches it) is refused rather
+ * than allowed onto the same native context. Loading, freeing and aborting
+ * share one lock, so a model is never freed while it runs and an abort never
+ * reaches a freed handle. The calls from the main thread (the idle timer,
+ * the system asking for memory, an abort) only try the lock, so a model
+ * being loaded never holds the main thread up; an abort that misses is
+ * caught by the run's own check of [Abort.aborted].
  */
 class Resident(
     private val idleMs: Long,
     private val load: (File) -> Long,
     private val free: (Long) -> Unit,
+    private val reset: (Long) -> Unit,
 ) {
+    private val lock = ReentrantLock()
     private val timer = Handler(Looper.getMainLooper())
     private var file: File? = null
     private var handle = 0L
-    private var users = 0
+    private var busy = false
     private val idle = Runnable { release() }
 
     /** Whether [f] is the model in memory right now, so no memory check is needed. */
-    @Synchronized
-    fun holds(f: File) = handle != 0L && file == f
+    fun holds(f: File) = lock.withLock { handle != 0L && file == f }
 
     fun <R> use(f: File, block: (Long) -> R): R {
-        val h = synchronized(this) {
+        val h = lock.withLock {
+            if (busy) throw OnDeviceException(OnDeviceFailure.FAILED, "busy")
             timer.removeCallbacks(idle)
             if (handle == 0L || file != f) {
-                if (users > 0) throw OnDeviceException(OnDeviceFailure.FAILED, "busy")
                 drop()
                 val loaded = load(f)
                 if (loaded == 0L) throw OnDeviceException(OnDeviceFailure.FAILED, "load")
                 handle = loaded
                 file = f
             }
-            users++
+            reset(handle)
+            busy = true
             handle
         }
         try {
             return block(h)
         } finally {
-            synchronized(this) {
-                users--
-                if (users == 0) timer.postDelayed(idle, idleMs)
+            lock.withLock {
+                busy = false
+                timer.postDelayed(idle, idleMs)
             }
         }
     }
 
     /** Runs [action] on [h] only while that handle is loaded and in use. */
-    @Synchronized
     fun whileRunning(h: Long, action: (Long) -> Unit) {
-        if (handle == h && users > 0) action(h)
+        if (!lock.tryLock()) return
+        try {
+            if (handle == h && busy) action(h)
+        } finally {
+            lock.unlock()
+        }
     }
 
-    /** Frees the model now, unless a run is using it. */
-    @Synchronized
+    /** Frees the model now, unless a run is using it or it is being loaded. */
     fun release() {
-        if (users == 0) drop()
+        if (!lock.tryLock()) return
+        try {
+            if (!busy) drop()
+        } finally {
+            lock.unlock()
+        }
     }
 
     private fun drop() {
@@ -80,7 +98,7 @@ class Resident(
 
 /** Transcription with whisper.cpp and a downloaded model. */
 object LocalWhisper {
-    private val resident = Resident(60_000, { WhisperLib.init(it.path) }, { WhisperLib.free(it) })
+    private val resident = Resident(60_000, { WhisperLib.init(it.path) }, { WhisperLib.free(it) }, { WhisperLib.reset(it) })
 
     fun release() = resident.release()
 
@@ -116,7 +134,7 @@ object LocalWhisper {
  * a gigabyte or more, so it is freed half a minute after its last use.
  */
 object LocalLlm {
-    private val resident = Resident(30_000, { LlamaLib.load(it.path) }, { LlamaLib.free(it) })
+    private val resident = Resident(30_000, { LlamaLib.load(it.path) }, { LlamaLib.free(it) }, { LlamaLib.reset(it) })
 
     fun release() = resident.release()
 
@@ -126,6 +144,8 @@ object LocalLlm {
         val file = store.file(model)
         if (!store.has(model)) throw OnDeviceException(OnDeviceFailure.NO_MODEL)
         if (!resident.holds(file)) {
+            // The transcription is done by now; its model gives way to this one.
+            LocalWhisper.release()
             val (available, low) = Device.memory(context)
             if (!MemoryGuard.enough(available, low, model)) throw OnDeviceException(OnDeviceFailure.LOW_MEMORY)
         }
@@ -134,7 +154,7 @@ object LocalLlm {
             try {
                 if (abort.aborted) throw OnDeviceException(OnDeviceFailure.FAILED, "aborted")
                 LlamaLib.generate(h, system.toByteArray(Charsets.UTF_8),
-                    Prompts.wrap(text).toByteArray(Charsets.UTF_8), Device.threads)
+                    Prompts.wrap(Prompts.withoutControlTokens(text)).toByteArray(Charsets.UTF_8), Device.threads)
             } catch (e: IllegalStateException) {
                 throw OnDeviceException(OnDeviceFailure.FAILED, e.message.orEmpty())
             } finally {

@@ -27,6 +27,9 @@ object LlamaLib {
      */
     external fun generate(handle: Long, system: ByteArray, user: ByteArray, threads: Int): ByteArray
 
+    /** Clears an earlier abort; called before every run. */
+    external fun reset(handle: Long)
+
     external fun abort(handle: Long)
 
     external fun free(handle: Long)

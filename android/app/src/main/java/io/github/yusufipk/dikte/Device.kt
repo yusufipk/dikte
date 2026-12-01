@@ -10,15 +10,15 @@ object Device {
     /**
      * The native libraries are built for arm64 with ARMv8.2 dot product and
      * half-float arithmetic; on a CPU without them they would die on the
-     * first instruction they lack. /proc/cpuinfo lists them as "asimddp" and
-     * "asimdhp" (or "fphp") on every core.
+     * first instruction they lack. /proc/cpuinfo lists them as "asimddp",
+     * "asimdhp" and "fphp" on every core.
      */
     fun cpuSupports(cpuinfo: String): Boolean {
         val lines = cpuinfo.lineSequence().filter { it.trimStart().startsWith("Features") }.toList()
         if (lines.isEmpty()) return false
         return lines.all { line ->
             val flags = line.substringAfter(':').trim().split(Regex("\\s+")).toSet()
-            "asimddp" in flags && ("asimdhp" in flags || "fphp" in flags)
+            "asimddp" in flags && "asimdhp" in flags && "fphp" in flags
         }
     }
 

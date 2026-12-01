@@ -47,6 +47,14 @@ object Prompts {
         return base.trimEnd() + "\n" + glossaryRule.replace("{glossary}", terms.joinToString(", "))
     }
 
+    /**
+     * The text without anything shaped like a chat control token
+     * ("<|im_end|>" and the like). llama.cpp reads those in the prompt as the
+     * real tokens, so one in a transcript could end the user's turn and
+     * start a new system one. Nobody dictates them.
+     */
+    fun withoutControlTokens(text: String) = text.replace(Regex("<\\|[^|<>\\s]{1,40}\\|>"), "")
+
     /** What the model is handed: the transcript, marked off from any instruction. */
     fun wrap(text: String) = "<transcript>\n$text\n</transcript>"
 

@@ -2,6 +2,7 @@ package io.github.yusufipk.dikte
 
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -30,7 +31,8 @@ sealed interface DownloadState {
 
 /**
  * The downloaded models, in the app's private files directory: nothing else
- * on the phone can read them, and the manifest keeps them out of backups.
+ * on the phone can read them, and the backup rules keep them out of backups
+ * and device transfers (they can be downloaded again).
  */
 class ModelStore(val dir: File) {
     constructor(context: Context) : this(File(context.applicationContext.filesDir, "models"))
@@ -84,6 +86,8 @@ class ModelStore(val dir: File) {
             if (part.length() != m.bytes || !hash.equals(m.sha256, ignoreCase = true)) {
                 throw DownloadException(DownloadFailure.CORRUPT)
             }
+            // A cancel (or a delete) that came in while the hash was checked wins.
+            if (cancelled()) throw DownloadException(DownloadFailure.CANCELLED)
             if (!part.renameTo(file(m))) throw DownloadException(DownloadFailure.NO_SPACE)
         } catch (e: DownloadException) {
             part.delete()
@@ -143,7 +147,9 @@ class ModelStore(val dir: File) {
 
 /**
  * Downloads that outlive the settings screen: leaving it and coming back shows
- * the same progress. One download per model at a time.
+ * the same progress. One download per model at a time: a new one, or a
+ * delete, waits for a cancelled one to have stopped, since both use the same
+ * files.
  */
 object Downloads {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -157,35 +163,61 @@ object Downloads {
 
     @Synchronized
     fun start(context: Context, m: LocalModel) {
-        if (jobs[m]?.isActive == true) return
+        val before = jobs[m]
+        if (before != null && before.isActive && !before.isCancelled) return
         val store = ModelStore(context)
         _state.update { it + (m to DownloadState.Running(0, m.bytes)) }
-        jobs[m] = scope.launch {
+        // Started only once it is in the map, so even an instant failure is
+        // reported as this attempt's.
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            before?.join()
+            val self = coroutineContext[Job]
+            // Only the newest attempt may write the state a model shows.
+            fun report(change: (Map<LocalModel, DownloadState>) -> Map<LocalModel, DownloadState>) {
+                synchronized(this@Downloads) { if (jobs[m] === self) _state.update(change) }
+            }
             try {
                 store.download(m,
-                    progress = { done -> _state.update { it + (m to DownloadState.Running(done, m.bytes)) } },
+                    progress = { done -> report { it + (m to DownloadState.Running(done, m.bytes)) } },
                     cancelled = { !isActive })
-                _state.update { it - m }
+                report { it - m }
             } catch (e: DownloadException) {
-                _state.update {
+                report {
                     if (e.failure == DownloadFailure.CANCELLED) it - m
                     else it + (m to DownloadState.Failed(e.failure))
                 }
             } finally {
+                synchronized(this@Downloads) { if (jobs[m] === self) jobs.remove(m) }
                 _changes.update { it + 1 }
             }
         }
+        jobs[m] = job
+        job.start()
     }
 
     @Synchronized
     fun cancel(m: LocalModel) {
-        jobs.remove(m)?.cancel()
+        jobs[m]?.cancel()
         _state.update { it - m }
     }
 
     fun delete(context: Context, m: LocalModel) {
-        cancel(m)
-        ModelStore(context).delete(m)
-        _changes.update { it + 1 }
+        val running = synchronized(this) {
+            cancel(m)
+            jobs[m]
+        }
+        scope.launch {
+            running?.join()
+            ModelStore(context).delete(m)
+            _changes.update { it + 1 }
+        }
+    }
+
+    /** What a download killed with the app left behind. */
+    fun sweep(context: Context) {
+        scope.launch {
+            val busy = synchronized(this@Downloads) { jobs.values.any { !it.isCompleted } }
+            if (!busy) ModelStore(context).dir.listFiles { f -> f.name.endsWith(".part") }?.forEach { it.delete() }
+        }
     }
 }
