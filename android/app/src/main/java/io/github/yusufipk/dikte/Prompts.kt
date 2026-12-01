@@ -60,13 +60,15 @@ object Prompts {
 
     /**
      * A small model's reply without what is not the text: an empty or leftover
-     * thinking block, or the transcript tags echoed back.
+     * thinking block, or the transcript tags or the example label echoed back.
      */
     fun unwrap(reply: String): String = reply
         .replace(Regex("(?s)<think>.*?</think>"), "")
         .replace("<transcript>", "")
         .replace("</transcript>", "")
         .trim()
+        // Small models sometimes echo the label of the prompt's example.
+        .replace(Regex("^(Example output|Örnek çıktı)\\s*:\\s*", RegexOption.IGNORE_CASE), "")
 
     private fun asset(context: Context, name: String) =
         context.assets.open("prompts/$name").bufferedReader(Charsets.UTF_8).use { it.readText() }

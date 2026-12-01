@@ -49,7 +49,7 @@ class DictationTest {
         assertEquals(Cleaned("cloud"), clean(Cleanup.Cloud(cloud), "raw", Fake()) { false })
         assertEquals(Cleaned("nano"), clean(Cleanup.Nano, "raw", Fake()) { false })
         assertEquals(Cleaned("raw"), clean(Cleanup.Off, "raw", Fake()) { false })
-        assertEquals(Cleaned("phone"), clean(Cleanup.Phone(LocalModel.QWEN35_08B), "raw", Fake()) { false })
+        assertEquals(Cleaned("phone"), clean(Cleanup.Phone(LocalModel.QWEN35_4B), "raw", Fake()) { false })
     }
 
     @Test fun failedCloudCleanupKeepsTheRawTextQuietly() = runBlocking {

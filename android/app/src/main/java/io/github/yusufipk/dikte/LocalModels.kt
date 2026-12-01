@@ -35,15 +35,16 @@ enum class LocalModel(
         "$WHISPER_REPO/ggml-small-q5_1.bin", 190_085_487,
         "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb", 500 * MB),
 
-    // Instruction models for the cleanup, Q4 GGUF. Qwen3.5 2B from Unsloth's
-    // conversion at revision f6d5376b; the 0.8B for phones short on memory
-    // from llama.cpp's own ggml-org conversion at revision 1c0b5292.
+    // Instruction models for the cleanup, Q4_K_M GGUF from Unsloth's
+    // conversions: Qwen3.5 4B (revision e87f1764) by default, the 2B
+    // (revision f6d5376b) for phones short on memory. The 0.8B is not
+    // offered: on Turkish dictation it rarely produced a usable cleanup.
+    QWEN35_4B(ModelKind.LLM, "Qwen3.5 4B", "Qwen3.5-4B-Q4_K_M.gguf",
+        "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf",
+        2_740_937_888, "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4", 900 * MB),
     QWEN35_2B(ModelKind.LLM, "Qwen3.5 2B", "Qwen3.5-2B-Q4_K_M.gguf",
         "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf",
         1_280_835_840, "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223", 600 * MB),
-    QWEN35_08B(ModelKind.LLM, "Qwen3.5 0.8B", "Qwen3.5-0.8B-Q4_0.gguf",
-        "https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/1c0b5292de5ccd62235595d1557c0d70d46c3d9d/Qwen3.5-0.8B-Q4_0.gguf",
-        563_036_064, "57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf", 400 * MB),
     ;
 
     companion object {

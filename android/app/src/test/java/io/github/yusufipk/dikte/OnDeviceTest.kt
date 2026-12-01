@@ -70,10 +70,10 @@ class OnDeviceTest {
         }
         assertEquals(LocalModel.WHISPER_BASE, LocalModel.of(null, ModelKind.WHISPER))
         assertEquals(LocalModel.WHISPER_BASE, LocalModel.of("NOT_A_MODEL", ModelKind.WHISPER))
-        assertEquals(LocalModel.QWEN35_2B, LocalModel.of(null, ModelKind.LLM))
+        assertEquals(LocalModel.QWEN35_4B, LocalModel.of(null, ModelKind.LLM))
         // A stored name of the wrong kind is not taken.
-        assertEquals(LocalModel.QWEN35_2B, LocalModel.of("WHISPER_TINY", ModelKind.LLM))
-        assertEquals(listOf(LocalModel.QWEN35_2B, LocalModel.QWEN35_08B), LocalModel.of(ModelKind.LLM))
+        assertEquals(LocalModel.QWEN35_4B, LocalModel.of("WHISPER_TINY", ModelKind.LLM))
+        assertEquals(listOf(LocalModel.QWEN35_4B, LocalModel.QWEN35_2B), LocalModel.of(ModelKind.LLM))
     }
 
     @Test fun hashIsTheFilesSha256() {

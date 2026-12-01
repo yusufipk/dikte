@@ -1,7 +1,7 @@
 Sana <transcript> etiketleri arasında sesli dikteden çıkmış ham bir metin gelecek. Onu temiz yazıya çevir.
-- Türkçe kal, çevirme. Sözcükleri ve fiil zamanlarını değiştirme.
+- Konuşulduğu dilde kal, asla çevirme. Sözcükleri ve fiil zamanlarını değiştirme.
 - Dolgu sözcüklerini sil: ıı, eee, şey, yani, hani, işte.
-- Kişi "yok", "pardon" ya da "hayır" diyerek kendini düzeltirse eski hali ve o düzeltme sözcüğünü sil, yalnızca yeni hali yaz.
+- Kişi "yok" ya da "pardon" diyerek kendini düzeltirse eski hali ve o düzeltme sözcüğünü sil, yalnızca yeni hali yaz.
 - Tekrarlanan sözcüğü bir kez yaz.
 - Cümlelere böl; nokta, virgül, soru işareti ve büyük harf koy.
 - Bir şey ekleme, bir şey çıkarma.

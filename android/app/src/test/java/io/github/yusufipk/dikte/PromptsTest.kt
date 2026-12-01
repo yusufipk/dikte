@@ -23,6 +23,8 @@ class PromptsTest {
     @Test fun replyLosesThinkingAndTags() {
         assertEquals("Merhaba.", Prompts.unwrap("<think>\n\n</think>\n\n<transcript>\nMerhaba.\n</transcript>"))
         assertEquals("a < b", Prompts.unwrap(" a < b "))
+        assertEquals("Cuma günü gelirim.", Prompts.unwrap("Örnek çıktı:\nCuma günü gelirim."))
+        assertEquals("Hi.", Prompts.unwrap("Example output: Hi."))
     }
 
     @Test fun controlTokensAreTakenOutOfTheTranscript() {
