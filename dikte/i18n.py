@@ -1370,9 +1370,9 @@ TR = {
         "Android uygulamasında QR tara ile okutunca telefon bu sağlayıcıları, "
         "anahtarları, modelleri ve sözlüğü alır.",
     "Transfer to the phone": "Telefona aktar",
-    "In Dikte on the phone, tap Scan QR.": "Telefonda Dikte'de QR tara'ya dokun.",
-    "The code holds your API keys. Do not share a picture of it.":
-        "Kod API anahtarlarını taşır. Fotoğrafını paylaşma.",
+    "In Dikte on the phone, tap Scan QR. The code holds your API keys.":
+        "Telefonda Dikte'de QR tara'ya dokun. Kod API anahtarlarını taşır.",
+    "Do not share a picture of it.": "Fotoğrafını paylaşma.",
     "The dictionary is too long for one code and was left out.":
         "Sözlük tek koda sığmadığı için dışarıda kaldı.",
     "Unsaved changes are not in the code.": "Kaydedilmemiş değişiklikler koda girmez.",

@@ -730,7 +730,9 @@ class Columns(_Responsive):
     cards stretch to the taller one's height, so no column ends ragged. A
     single `(cell,)` spans the whole width. A cell is a widget or a list of
     widgets stacked in it (the ones shown take the cell's height between
-    them, for a set of boxes of which one is visible at a time).
+    them, for a set of boxes of which one is visible at a time). A widget
+    whose "cell_stretch" property is 0 keeps its own height there, so a
+    small box stacked under a big one leaves the slack to the big one.
 
     Two columns only when the room is past `threshold` and both columns fit
     at their minimum width; a longer translation stacks rather than running
@@ -775,7 +777,8 @@ class Columns(_Responsive):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
         for widget in item:
-            column.addWidget(widget, 1)
+            stretch = widget.property("cell_stretch")
+            column.addWidget(widget, 1 if stretch is None else int(stretch))
         return cell
 
     def _fits(self, width):

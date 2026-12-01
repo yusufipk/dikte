@@ -14,6 +14,8 @@ from .i18n import t
 
 QUIET = 4  # modules of white around the code, as the standard asks
 SIZE = 360  # logical pixels the code aims for; the module size is whole
+# Qt 6.6 and later; older ones still redraw for the screen in showEvent.
+DPR_CHANGE = getattr(QEvent.Type, "DevicePixelRatioChange", None)
 
 
 def picture(text, dpr=1.0):
@@ -54,7 +56,9 @@ class PhoneDialog(QDialog):
         column = QVBoxLayout(self)
         column.setContentsMargins(18, 16, 18, 14)
         column.setSpacing(10)
-        self.hint = QLabel(t("In Dikte on the phone, tap Scan QR."))
+        # Said on screen, not only in a tooltip: a photo of this window is
+        # the way the keys would leak, and nobody hovers before taking one.
+        self.hint = QLabel(t("In Dikte on the phone, tap Scan QR. The code holds your API keys."))
         self.hint.setObjectName("muted")
         self.hint.setWordWrap(True)
         column.addWidget(self.hint)
@@ -62,7 +66,7 @@ class PhoneDialog(QDialog):
         self.link, trimmed = phone.link(conf)
         self.code = QLabel()
         self.code.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.code.setToolTip(t("The code holds your API keys. Do not share a picture of it."))
+        self.code.setToolTip(t("Do not share a picture of it."))
         # Drawn for the parent's screen now, and again for the screen the
         # dialog actually lands on (see showEvent and changeEvent).
         self._draw(parent.devicePixelRatioF() if parent is not None else 1.0)
@@ -98,5 +102,5 @@ class PhoneDialog(QDialog):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event.type() == QEvent.Type.DevicePixelRatioChange:
+        if DPR_CHANGE is not None and event.type() == DPR_CHANGE:
             self._draw(self.devicePixelRatioF())

@@ -2466,6 +2466,7 @@ class SettingsWindow(QDialog):
         local_form.addRow(t("After"), self.local_idle_minutes)
         # The Android app takes these settings from a QR code (phone.py).
         self.phone_box, phone_form = self._section(t("Phone"))
+        self.phone_box.setProperty("cell_stretch", 0)
         self.phone_button = QPushButton(t("Show QR code"))
         self.phone_button.setToolTip(
             t("Scan it with Scan QR in the Android app to give the phone these "
