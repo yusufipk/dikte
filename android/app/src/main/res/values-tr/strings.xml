@@ -58,4 +58,16 @@
     <string name="hidden_hint">Gizlendi. Bildirimden ya da Dikte kutucuğundan geri açabilirsin.</string>
     <string name="busy_hint">Önce dikteyi bitir.</string>
     <string name="overlay_missing">Dikte\'nin diğer uygulamaların üzerinde görünme izni kalkmış.</string>
+    <string name="engine_cloud">Bulut</string>
+    <string name="engine_phone">Bu telefon</string>
+    <string name="engine_phone_unsupported">Bu telefonun işlemcisi cihaz üstü modeller için eski.</string>
+    <string name="model_download">İndir</string>
+    <string name="model_delete">Sil</string>
+    <string name="download_failed">İndirilemedi</string>
+    <string name="download_no_space">Yeterli depolama yok</string>
+    <string name="download_corrupt">Dosya doğrulanamadı</string>
+    <string name="error_local_unsupported">Bu telefon cihaz üstü modelleri çalıştıramıyor.</string>
+    <string name="error_local_no_model">Önce modeli Dikte\'de indir.</string>
+    <string name="error_local_memory">Model için yeterli boş bellek yok.</string>
+    <string name="error_local_failed">Telefondaki model çalışmadı.</string>
 </resources>

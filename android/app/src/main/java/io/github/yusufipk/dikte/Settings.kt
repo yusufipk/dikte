@@ -29,6 +29,19 @@ enum class Provider(
     }
 }
 
+/**
+ * Where a step runs: a service (with a [Provider]), Gemini Nano through
+ * Android's own model, or a model Dikte downloaded and runs itself.
+ * Transcription has no Nano option.
+ */
+enum class Engine {
+    CLOUD, NANO, PHONE;
+
+    companion object {
+        fun of(name: String?) = entries.firstOrNull { it.name == name } ?: CLOUD
+    }
+}
+
 /** The two steps of a dictation, each of which may go to a different service. */
 enum class Role(val key: String) { TRANSCRIBE("transcribe"), CLEANUP("cleanup") }
 
@@ -42,6 +55,8 @@ data class Endpoint(
 
 /** What one dictation needs to know, read once when it starts. */
 data class DictationSettings(
+    val transcribeEngine: Engine,
+    val whisperModel: LocalModel,
     val transcribe: Endpoint,
     val backupModel: String,
     val cleanupEnabled: Boolean,
@@ -81,6 +96,14 @@ class Settings(context: Context) {
     fun setModel(r: Role, p: Provider, value: String) =
         prefs.edit().putString(name(r, p, "model"), value.trim()).apply()
 
+    /** Cloud unless the user picked otherwise, so an update changes nothing by itself. */
+    fun engine(r: Role) = Engine.of(prefs.getString("${r.key}_engine", null))
+    fun setEngine(r: Role, e: Engine) = prefs.edit().putString("${r.key}_engine", e.name).apply()
+
+    /** The downloaded model a step uses when it runs on the phone. */
+    fun localModel(kind: ModelKind) = LocalModel.of(prefs.getString("${kind.key}_model", null), kind)
+    fun setLocalModel(m: LocalModel) = prefs.edit().putString("${m.kind.key}_model", m.name).apply()
+
     /** Asked on OpenRouter when the main model is rate limited or down. */
     var backupModel: String
         get() = prefs.getString("backup_model", "") ?: ""
@@ -113,7 +136,9 @@ class Settings(context: Context) {
         return Endpoint(p, baseUrl(r, p), apiKey(r, p), model(r, p))
     }
 
+    /** An endpoint brought over from the desktop, which also moves the step back to it. */
     fun store(r: Role, e: Endpoint) {
+        setEngine(r, Engine.CLOUD)
         setProvider(r, e.provider)
         setBaseUrl(r, e.provider, e.baseUrl)
         setApiKey(r, e.provider, e.apiKey)
@@ -126,6 +151,8 @@ class Settings(context: Context) {
         set(value) = prefs.edit().putInt("imports", value).apply()
 
     fun snapshot() = DictationSettings(
+        transcribeEngine = if (engine(Role.TRANSCRIBE) == Engine.PHONE) Engine.PHONE else Engine.CLOUD,
+        whisperModel = localModel(ModelKind.WHISPER),
         transcribe = endpoint(Role.TRANSCRIBE),
         backupModel = backupModel,
         cleanupEnabled = cleanupEnabled,

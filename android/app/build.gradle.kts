@@ -10,6 +10,9 @@ android {
     namespace = "io.github.yusufipk.dikte"
     compileSdk = 35
     buildToolsVersion = "35.0.1"
+    // The native modules' NDK, which the app needs too: packaging strips their
+    // debug symbols with it, and without it they go in at ten times the size.
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "io.github.yusufipk.dikte"
@@ -73,6 +76,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    implementation(project(":whisper"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("org.robolectric:robolectric:4.14.1")

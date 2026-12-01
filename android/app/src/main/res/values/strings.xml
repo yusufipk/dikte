@@ -61,4 +61,16 @@
     <string name="hidden_hint">Hidden. Bring it back from the notification or the Dikte tile.</string>
     <string name="busy_hint">Finish the dictation first.</string>
     <string name="overlay_missing">Dikte may no longer show over other apps.</string>
+    <string name="engine_cloud">Cloud</string>
+    <string name="engine_phone">This phone</string>
+    <string name="engine_phone_unsupported">This phone\'s processor is too old for on-device models.</string>
+    <string name="model_download">Download</string>
+    <string name="model_delete">Delete</string>
+    <string name="download_failed">Download failed</string>
+    <string name="download_no_space">Not enough storage</string>
+    <string name="download_corrupt">File did not match</string>
+    <string name="error_local_unsupported">This phone cannot run on-device models.</string>
+    <string name="error_local_no_model">Download the model in Dikte first.</string>
+    <string name="error_local_memory">Not enough free memory for the model.</string>
+    <string name="error_local_failed">The model on the phone failed.</string>
 </resources>

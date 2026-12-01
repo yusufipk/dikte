@@ -144,6 +144,7 @@ class OverlayService : Service() {
         if (::bubble.isInitialized && bubble.isAttachedToWindow) windows.removeView(bubble)
         recording?.delete()
         pending?.delete()
+        LocalWhisper.release()
         _running.value = false
         _visible.value = false
         DikteTile.refresh(this)
@@ -424,7 +425,11 @@ class OverlayService : Service() {
                     return@launch
                 }
                 pending = file
-                val reason = if (e is ApiException) describe(e) else getString(R.string.error_server)
+                val reason = when (e) {
+                    is ApiException -> describe(e)
+                    is OnDeviceException -> getString(describe(e.failure))
+                    else -> getString(R.string.error_server)
+                }
                 Toast.makeText(this@OverlayService, "$reason ${getString(R.string.retry_hint)}",
                     Toast.LENGTH_LONG).show()
                 // Stays red until tapped (send again) or held (discard).
@@ -437,7 +442,8 @@ class OverlayService : Service() {
 
     /** Heard, then cleaned up; the raw transcript when the cleanup fails. */
     private fun dictate(s: DictationSettings, file: File, call: Abort): String {
-        val raw = Api.transcribe(s, file, call)
+        val raw = if (s.transcribeEngine == Engine.PHONE) LocalWhisper.transcribe(this, s, file, call)
+                  else Api.transcribe(s, file, call)
         val c = s.cleanup
         if (!s.cleanupEnabled || c.model.isBlank() && c.provider != Provider.CUSTOM) return raw
         return try {
@@ -468,6 +474,20 @@ class OverlayService : Service() {
             Failure.EMPTY -> R.string.error_empty
         })
         return if (e.detail.isNotEmpty() && e.failure == Failure.SERVER) "$base ${e.detail}" else base
+    }
+
+    private fun describe(f: OnDeviceFailure) = when (f) {
+        OnDeviceFailure.UNSUPPORTED -> R.string.error_local_unsupported
+        OnDeviceFailure.NO_MODEL -> R.string.error_local_no_model
+        OnDeviceFailure.LOW_MEMORY -> R.string.error_local_memory
+        OnDeviceFailure.FOREGROUND, OnDeviceFailure.UNAVAILABLE, OnDeviceFailure.FAILED ->
+            R.string.error_local_failed
+    }
+
+    // A model left in memory is the first thing to give back when the system asks.
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        LocalWhisper.release()
     }
 
     private fun fail(message: String) {
