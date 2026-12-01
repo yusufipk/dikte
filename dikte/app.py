@@ -200,6 +200,10 @@ class _ProfileLookup:
             return self._choice
 
 
+# How long `record --seconds` waits past its seconds for a microphone that
+# has not delivered any sound yet before it gives up on the recording.
+MIC_OPEN_GRACE = 5.0
+
 class Dikte:
     def __init__(self, app):
         self.app = app
@@ -781,11 +785,24 @@ class Dikte:
 
         Armed at the key press, but the clock starts at the first block of
         sound (see _on_level), so a recording that started late is given the
-        rest of its seconds. One that never heard anything stops on time.
+        rest of its seconds, and one shorter than the microphone takes to open
+        waits for it. A microphone that never opens is given up on
+        MIC_OPEN_GRACE seconds later. A paused recording stops on time, as it
+        always has: a script waiting on the reply is not held by the pause.
         """
         if self._run_id != run or self.state != RECORDING:
             return
-        left = seconds - self._recorded_seconds() if self._heard else 0
+        if self.paused:
+            self.stop()
+            return
+        if not self._heard:
+            # Before the first block self.elapsed still counts from the key press.
+            if self.elapsed.elapsed() / 1000.0 < seconds + MIC_OPEN_GRACE:
+                QTimer.singleShot(100, lambda: self._auto_stop(run, seconds))
+                return
+            self.stop()
+            return
+        left = seconds - self._recorded_seconds()
         if left > 0.05:
             QTimer.singleShot(int(left * 1000),
                               lambda: self._auto_stop(run, seconds))

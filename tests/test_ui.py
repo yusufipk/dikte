@@ -1528,6 +1528,7 @@ class TheStartCueWaitsForSound(DikteTest):
         dikte.recording, dikte.paused = True, True
         self.dikte.Dikte._on_level(dikte, 0.2)
         dikte.cues.play.assert_not_called()
+        self.assertFalse(dikte._heard)
         dikte.paused = False
         self.dikte.Dikte._on_level(dikte, 0.2)
         dikte.cues.play.assert_called_once_with("start")
@@ -1554,8 +1555,39 @@ class TheStartCueWaitsForSound(DikteTest):
         self.dikte.Dikte._auto_stop(dikte, 3, 5.0)
         dikte.stop.assert_called_once_with()
 
-    def test_record_seconds_stops_on_time_when_nothing_was_heard(self):
+    def test_record_seconds_waits_for_a_microphone_still_opening(self):
+        """`--seconds 1` on a device that takes two seconds to open."""
         dikte = self.app(state=self.dikte.RECORDING, _heard=False)
+        dikte.elapsed.elapsed.return_value = 1000
+        with mock.patch.object(self.dikte.QTimer, "singleShot") as later:
+            self.dikte.Dikte._auto_stop(dikte, 0, 1.0)
+        dikte.stop.assert_not_called()
+        # The re-armed call is for the same run.
+        later.call_args[0][1]()
+        dikte._auto_stop.assert_called_once_with(0, 1.0)
+        dikte._heard, dikte._recorded_seconds.return_value = True, 1.0
+        self.dikte.Dikte._auto_stop(dikte, 0, 1.0)
+        dikte.stop.assert_called_once_with()
+
+    def test_record_seconds_gives_up_on_a_microphone_that_never_opens(self):
+        dikte = self.app(state=self.dikte.RECORDING, _heard=False)
+        dikte.elapsed.elapsed.return_value = int(
+            (1.0 + self.dikte.MIC_OPEN_GRACE) * 1000)
+        self.dikte.Dikte._auto_stop(dikte, 0, 1.0)
+        dikte.stop.assert_called_once_with()
+
+    def test_record_seconds_leaves_a_later_run_alone(self):
+        dikte = self.app(state=self.dikte.RECORDING, _heard=True)
+        dikte._run_id = 3
+        with mock.patch.object(self.dikte.QTimer, "singleShot") as later:
+            self.dikte.Dikte._auto_stop(dikte, 2, 5.0)
+        dikte.stop.assert_not_called()
+        later.assert_not_called()
+
+    def test_record_seconds_stops_a_paused_recording_on_time(self):
+        dikte = self.app(state=self.dikte.RECORDING, _heard=True)
+        dikte.paused = True
+        dikte._recorded_seconds.return_value = 1.0
         self.dikte.Dikte._auto_stop(dikte, 0, 5.0)
         dikte.stop.assert_called_once_with()
 
