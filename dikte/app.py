@@ -926,24 +926,22 @@ class Dikte:
         """
         return _ProfileLookup(self.conf, front)
 
-    def start(self):
+    def start(self, *, again=None):
+        """Record a dictation for the window in front, or with `again`, for
+        the (front, profile) of the recording a start over replaced."""
         # Only a held microphone blocks: a previous dictation still being
         # transcribed or cleaned up is the pipeline's business, not the
         # recorder's.
         if self.state == RECORDING or self.recording:
             return
-        front = self._the_front()
-        self._start_dictation(front, self._the_profile(front))
-
-    def _start_dictation(self, front, profile):
-        """Record a dictation meant for `front`, with `profile` looked up for
-        it: the window in front now, or for a start over, the one the
-        recording it replaces was meant for."""
         if isinstance(getattr(self, "home_messages", None), dict):
             self.home_messages[DICTATION] = ""
             self.home_messages.pop("dictation_stage", None)
-        self.front_before = front
-        self.profile_before = profile
+        if again is None:
+            self.front_before = self._the_front()
+            self.profile_before = self._the_profile(self.front_before)
+        else:
+            self.front_before, self.profile_before = again
         self.overlay.show_recording()
         self._begin_recording(DICTATION)
         # A recorder that could not start has already said so, synchronously,
@@ -1297,7 +1295,7 @@ class Dikte:
             return
         if paste is not None:
             self.paste_override[DICTATION] = paste
-        self._start_dictation(front, profile)
+        self.start(again=(front, profile))
         if self.state != RECORDING:
             self.paste_override.pop(DICTATION, None)
 
