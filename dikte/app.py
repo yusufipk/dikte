@@ -614,6 +614,9 @@ class Dikte:
     def cancel(self):
         self._external("cancel", self._cancel)
 
+    def start_over(self):
+        self._external("start-over", self._start_over)
+
     def _external(self, name, handler):
         # The built-in listener sees the key press the instant it happens, so a
         # toggle arriving right behind one is the desktop's own shortcut catching
@@ -674,6 +677,7 @@ class Dikte:
         else:
             handler = {
                 "cancel": self.cancel,
+                "start-over": self.start_over,
                 "pause": self.toggle_pause,
                 "ask-cancel": self.cancel_ask,
                 "ask-reset": self.reset_conversation,
@@ -928,11 +932,18 @@ class Dikte:
         # recorder's.
         if self.state == RECORDING or self.recording:
             return
+        front = self._the_front()
+        self._start_dictation(front, self._the_profile(front))
+
+    def _start_dictation(self, front, profile):
+        """Record a dictation meant for `front`, with `profile` looked up for
+        it: the window in front now, or for a start over, the one the
+        recording it replaces was meant for."""
         if isinstance(getattr(self, "home_messages", None), dict):
             self.home_messages[DICTATION] = ""
             self.home_messages.pop("dictation_stage", None)
-        self.front_before = self._the_front()
-        self.profile_before = self._the_profile(self.front_before)
+        self.front_before = front
+        self.profile_before = profile
         self.overlay.show_recording()
         self._begin_recording(DICTATION)
         # A recorder that could not start has already said so, synchronously,
@@ -1237,7 +1248,7 @@ class Dikte:
         now = self._paused_at if self.paused else self.elapsed.elapsed()
         return max(0.0, (now - self._paused_ms) / 1000.0)
 
-    def _cancel(self):
+    def _cancel(self, cue=True):
         """Throw away whichever recording is running."""
         if not self.recording:
             return
@@ -1246,7 +1257,8 @@ class Dikte:
         self.ticker.stop()
         self._clear_pause()
         self.recorder.cancel()
-        self.cues.play("failed")
+        if cue:
+            self.cues.play("failed")
         # The preference dies with the run it was given for.
         self.paste_override.pop(ASK if asking else DICTATION, None)
         if asking:
@@ -1266,6 +1278,28 @@ class Dikte:
             # recording was thrown away.
             self._set_state(BUSY if self._transcripts_pending else IDLE)
             self._settle(DICTATION, dropped)
+
+    def _start_over(self):
+        """Throw the dictation being recorded away, as a cancel does, and
+        record a new one at once for the same window, profile and paste.
+
+        The cancel is silent: its two beeps followed by the start beep, which
+        waits for the microphone to open, would read as a failure and then
+        a start, or with a quick microphone run into one pattern. The start
+        beep alone says what it always says: speak now.
+        """
+        if self.state != RECORDING:
+            return
+        front, profile = self.front_before, self.profile_before
+        paste = self.paste_override.get(DICTATION)
+        self._cancel(cue=False)
+        if self.recording:
+            return
+        if paste is not None:
+            self.paste_override[DICTATION] = paste
+        self._start_dictation(front, profile)
+        if self.state != RECORDING:
+            self.paste_override.pop(DICTATION, None)
 
     def cancel_ask(self):
         """Call off the agent, whether it is still recording or already working."""

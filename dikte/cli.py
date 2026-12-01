@@ -52,7 +52,7 @@ GUI_VERBS = {"", "home", "settings", "toggle", "ask", "meeting", "assist"}
 
 # Asking a process that is not there to stop, cancel or quit is not a failure;
 # it is already in the state that was asked for.
-IDEMPOTENT_VERBS = {"cancel", "stop", "quit", "restart", "ask-cancel",
+IDEMPOTENT_VERBS = {"cancel", "start-over", "stop", "quit", "restart", "ask-cancel",
                     "ask-reset", "meeting-cancel", "pause"}
 
 _app = None
@@ -183,7 +183,7 @@ def _dictation_result(opts, reply):
 
 
 def cmd_cancel(opts):
-    reply = _ask_instance(opts, "cancel")
+    reply = _ask_instance(opts, opts.verb)
     return 0 if reply is not None else _not_running(opts)
 
 
@@ -1223,6 +1223,8 @@ def build_parser():
     leaf(subs, "pause", "hold the recording, or take it up again"
          ).set_defaults(func=cmd_plain)
     leaf(subs, "cancel", "throw away the recording").set_defaults(func=cmd_cancel)
+    leaf(subs, "start-over", "throw away the recording and record again"
+         ).set_defaults(func=cmd_cancel)
 
     # --- the agent --------------------------------------------------------
     ask = leaf(subs, "ask", "put a command to the agent")

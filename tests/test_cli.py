@@ -172,7 +172,7 @@ class Parser(unittest.TestCase):
                                  name)
 
     def test_every_verb_is_wired_to_something(self):
-        for verb in ("record", "toggle", "start", "stop", "pause", "cancel", "ask",
+        for verb in ("record", "toggle", "start", "stop", "pause", "cancel", "start-over", "ask",
                      "session", "transcribe", "meeting", "meetings", "history",
                      "config", "prompt", "devices", "models", "test-key",
                      "doctor", "shortcut", "status", "settings", "restart",
@@ -923,10 +923,11 @@ class WithoutAnInstance(DikteTest):
         launch.assert_not_called()
 
     def test_asking_it_to_stop_when_it_is_not_going_is_not_a_failure(self):
-        for verb in ("cancel", "quit", "restart", "ask-reset"):
+        for verb in ("cancel", "start-over", "quit", "restart", "ask-reset"):
             with self.subTest(verb=verb):
-                code, _, _, _ = self.run_verb([verb])
+                code, _, _, launch = self.run_verb([verb])
                 self.assertEqual(code, 0)
+                launch.assert_not_called()
 
     def test_anything_else_says_nothing_is_running(self):
         for argv in (["record"], ["start"]):
@@ -1000,6 +1001,11 @@ class Replies(DikteTest):
         code, out, _ = self.run_verb(["restart"], {"ok": True})
         self.assertEqual(code, 0)
         self.assertEqual(out, "")
+
+    def test_start_over_goes_to_the_instance_by_its_own_name(self):
+        with mock.patch.object(ipc, "send", return_value={"ok": True}) as send, captured():
+            self.assertEqual(cli.run(["start-over"]), 0)
+        self.assertEqual(send.call_args.args[0], "start-over")
 
     def test_cancelling_something_that_is_not_running_is_not_a_failure(self):
         with mock.patch.object(ipc, "send", return_value={"ok": True, "legacy": True}), \

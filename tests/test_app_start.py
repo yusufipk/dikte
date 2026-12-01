@@ -124,5 +124,77 @@ class Present(unittest.TestCase):
         hide.assert_not_called()
 
 
+class StartOver(unittest.TestCase):
+    """A dictation thrown away and recorded again, for the same window."""
+
+    def setUp(self):
+        target = self.target = app.Dikte.__new__(app.Dikte)
+        target.conf = {"mic_target": "", "max_seconds": 300}
+        target.state, target.ask_state = app.RECORDING, app.IDLE
+        target.paused, target._paused_ms, target._paused_at = False, 0, 0
+        target._stop_held_since = None
+        target._transcripts_pending = 0
+        target._run_id, target._heard = 3, True
+        target.recorder_owner = app.DICTATION
+        target.paste_override = {app.DICTATION: False}
+        target.front_before, target.profile_before = "editor", "profile lookup"
+        target.home_messages, target._waiters = {}, {}
+        target.last_evdev, target._registry_shortcuts = {}, False
+        for name in ("ticker", "elapsed", "recorder", "cues", "overlay", "ask_overlay"):
+            setattr(target, name, mock.Mock())
+        target.recorder.active = True
+        target._refresh_tray = mock.Mock()
+        target._give_the_front_back = mock.Mock()
+        target._the_front = mock.Mock(side_effect=AssertionError("asked the front again"))
+
+    def test_the_recording_is_thrown_away_and_a_new_one_starts(self):
+        waiting = []
+        self.target._waiters[app.DICTATION] = [waiting.append]
+        self.target._start_over()
+        self.target.recorder.cancel.assert_called_once_with()
+        self.target.recorder.stop.assert_not_called()
+        self.target.recorder.start.assert_called_once_with("", 300)
+        self.assertEqual(self.target.state, app.RECORDING)
+        self.assertEqual(self.target._run_id, 4)
+        # Whoever waited on the old run hears that it was cancelled.
+        self.assertTrue(waiting[0]["cancelled"])
+        # Meant for the same window, profile and paste as the one it replaced.
+        self.assertEqual(self.target.front_before, "editor")
+        self.assertEqual(self.target.profile_before, "profile lookup")
+        self.assertIs(self.target.paste_override[app.DICTATION], False)
+        self.assertEqual(self.target.home_messages[app.DICTATION], "")
+
+    def test_no_cancel_cue_in_front_of_the_start_cue(self):
+        """The start cue comes with the microphone's first sound, as always;
+        the cancel's two beeps before it would read as a failure."""
+        self.target._start_over()
+        self.target.cues.play.assert_not_called()
+
+    def test_nothing_to_start_over(self):
+        self.target.state = app.IDLE
+        self.target._start_over()
+        self.target.recorder.cancel.assert_not_called()
+        self.target.recorder.start.assert_not_called()
+
+    def test_a_question_to_the_agent_is_not_a_dictation(self):
+        self.target.state, self.target.ask_state = app.IDLE, app.RECORDING
+        self.target._start_over()
+        self.target.recorder.cancel.assert_not_called()
+
+    def test_a_microphone_that_does_not_open_again_leaves_it_idle(self):
+        self.target.recorder.active = False
+        self.target._start_over()
+        self.assertEqual(self.target.state, app.IDLE)
+        self.assertNotIn(app.DICTATION, self.target.paste_override)
+
+    def test_the_socket_verb_sits_beside_cancel(self):
+        replies = []
+        self.target.app = mock.Mock()
+        with mock.patch.object(app.Dikte, "_start_over") as start_over:
+            self.target.handle({"cmd": "start-over"}, replies.append)
+        start_over.assert_called_once_with()
+        self.assertEqual(replies, [{"ok": True}])
+
+
 if __name__ == "__main__":
     unittest.main()
