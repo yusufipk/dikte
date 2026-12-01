@@ -520,9 +520,6 @@ DEFAULTS = {
     "cleanup_reasoning": "",        # empty -> whatever the model does by default
 
     # --- llama.cpp, on this machine -----------------------------------------
-    # Kept apart from the meeting settings on purpose. Cleanup is punctuation
-    # and filler words, which a small model does in a moment; the minutes are a
-    # summary of an hour, which it does not.
     "local_llm_model": "",          # a file name, e.g. gemma-3-4b-it-Q4_K_M.gguf
     # Where the model list is read from; the settings window offers the
     # publishers ggml.py knows of and takes any other one that is typed in.
@@ -608,7 +605,10 @@ DEFAULTS = {
     "meeting_language": "",         # empty -> the dictation speech language
     "meeting_max_seconds": 14400,   # 4 hours
     "meeting_cleanup": True,
+    "meeting_provider": "openrouter",
     "meeting_model": "google/gemini-3.5-flash",
+    "meeting_claude_model": "sonnet",
+    "meeting_codex_model": "",      # empty -> whatever Codex is set to
     "meeting_reasoning": "",
     "meeting_prompt": "",           # empty -> language-specific default
     "meeting_self_name": "",        # empty -> "Me" in the interface language
@@ -706,9 +706,8 @@ def _replace_with_retry(tmp, target):
             time.sleep(0.05)
 
 
-# The settings added with profiles and the dictionary, and the type each must
-# have. A value of another type (an edit by hand, a fork) falls back to the
-# default rather than reaching code that would trip over it.
+# A value of another type (an edit by hand, a fork) falls back to the default
+# rather than reaching code that would trip over it.
 _SHAPES = {
     "dictionary_learning": bool,
     "profile_style": bool,
@@ -718,6 +717,8 @@ _SHAPES = {
     "profile_override": str,
     "profile_default": dict,
     "profiles": list,
+    "meeting_claude_model": str,
+    "meeting_codex_model": str,
 }
 
 
@@ -951,8 +952,8 @@ class Config:
         return max(1, int(self["local_idle_minutes"])) * 60
 
     def uses_local_llm(self):
-        """Whether anything is set to run the local cleanup model."""
-        return self["cleanup_provider"] == "local"
+        """Whether cleanup or meeting minutes are set to run the local model."""
+        return "local" in (self["cleanup_provider"], self["meeting_provider"])
 
     def cleanup_prompt(self, with_timestamps=False, with_speakers=False,
                        subtitles=False, speech="", participants=True,

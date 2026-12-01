@@ -412,6 +412,19 @@ class Participants(DikteTest):
 
 
 class MeetingSettings(DikteTest):
+    def test_an_old_config_keeps_its_openrouter_minutes_model(self):
+        self.write_config({"meeting_model": "some/meeting-model",
+                           "cleanup_provider": "claude"})
+        conf = cfg.Config()
+        self.assertEqual(conf["meeting_provider"], "openrouter")
+        self.assertEqual(conf["meeting_model"], "some/meeting-model")
+        self.assertEqual(conf["meeting_claude_model"], "sonnet")
+        self.assertEqual(conf["meeting_codex_model"], "")
+
+    def test_local_minutes_count_as_using_the_local_model(self):
+        conf = self.config(meeting_provider="local", cleanup_provider="claude")
+        self.assertTrue(conf.uses_local_llm())
+
     def test_the_hint_carries_the_glossary_and_the_names(self):
         conf = self.config(transcribe_prompt="OpenFrame", meeting_self_name="Yusuf")
         self.assertEqual(conf.meeting_hint(), "OpenFrame\nYusuf")

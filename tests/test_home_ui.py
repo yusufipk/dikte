@@ -329,6 +329,15 @@ class Home(HomeFixture):
         self.assertIn("openai/whisper-1 (API)", text)
         self.assertNotIn("google/gemini-audio", text)
 
+    def test_meeting_summary_shows_the_minutes_provider_and_its_model(self):
+        self.conf["meeting_provider"] = "claude"
+        self.conf["meeting_claude_model"] = "opus"
+        parts = home_ui.processing_parts(self.conf, "meeting")
+        self.assertEqual(parts["minutes"], "opus (CLI)")
+        self.conf["meeting_provider"] = "codex"
+        parts = home_ui.processing_parts(self.conf, "meeting")
+        self.assertEqual(parts["minutes"], "Codex default model (CLI)")
+
     def test_meeting_summary_uses_segment_model_even_without_file_timestamps(self):
         self.conf["transcribe_provider"] = "openai"
         self.conf["transcribe_model"] = "gpt-4o-transcribe"

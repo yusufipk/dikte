@@ -22,6 +22,7 @@ import threading
 import time
 import traceback
 import wave
+from copy import copy
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
@@ -127,18 +128,17 @@ class MeetingPipeline(QObject):
 
             self._check()
             self._say(t("Writing the minutes…"))
-            minutes = api.cleanup(
-                transcript,
-                self.conf.openrouter_key(),
-                self.conf["meeting_model"],
-                self.conf.meeting_prompt(),
-                reasoning=self.conf["meeting_reasoning"],
-                base_url=self.conf["openrouter_base_url"],
-                timeout=600,
+            # Saving Settings while a request is running must not change its
+            # provider, prompt or the model that will be written to history.
+            conf = copy(self.conf)
+            conf.data = dict(conf.data)
+            model = cleanup.model(conf, role="meeting")
+            minutes = cleanup.run(
+                transcript, conf, conf.meeting_prompt(), timeout=600, role="meeting",
             )
             title = self._write(doc_path, minutes, transcript, entry)
             cfg.update_meeting(base, status="done", error="", title=title,
-                               model=self.conf["meeting_model"])
+                               model=model)
             self._discard_audio(wav_path)
             self.finished.emit(base, title)
 

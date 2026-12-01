@@ -12,6 +12,7 @@ import wave
 from unittest import mock
 
 from dikte import api
+from dikte import cleanup
 from dikte import config as cfg
 from dikte import meeting
 from tests.support import DikteTest, make_wav, silence, speech, stereo, tone
@@ -258,6 +259,54 @@ class Pipeline(DikteTest):
         row = cfg.read_meetings()[0]
         self.assertEqual(row["status"], "done")
         self.assertEqual(row["title"], "Kickoff")
+
+    def test_minutes_still_default_to_openrouter(self):
+        self.conf["meeting_cleanup"] = False
+        self.conf["meeting_model"] = "some/meeting-model"
+        self.conf["meeting_reasoning"] = "high"
+        self.conf["cleanup_provider"] = "claude"
+        with mock.patch.object(api, "transcribe_segments",
+                               return_value=[(0.0, 1.0, "hello")]), \
+                mock.patch.object(api, "cleanup", return_value="# Kickoff") as call:
+            meeting.MeetingPipeline(self.conf)._work(cfg.read_meetings()[0])
+        self.assertEqual(call.call_args.args[1:], (
+            "sk-or-test", "some/meeting-model", self.conf.meeting_prompt()))
+        self.assertEqual(call.call_args.kwargs["timeout"], 600)
+        self.assertEqual(call.call_args.kwargs["reasoning"], "high")
+
+    def test_cli_minutes_record_the_selected_model(self):
+        self.conf["meeting_cleanup"] = False
+        self.conf["meeting_provider"] = "claude"
+        self.conf["meeting_claude_model"] = "sonnet"
+
+        def answer(*args, **kwargs):
+            self.conf["meeting_claude_model"] = "opus"
+            return "# Kickoff"
+
+        with mock.patch.object(api, "transcribe_segments",
+                               return_value=[(0.0, 1.0, "hello")]), \
+                mock.patch.object(cleanup, "_claude", side_effect=answer) as run, \
+                mock.patch.object(api, "cleanup") as http:
+            meeting.MeetingPipeline(self.conf)._work(cfg.read_meetings()[0])
+        http.assert_not_called()
+        self.assertEqual(run.call_args.args[1:4], (
+            "sonnet", self.conf.meeting_prompt(), 600))
+        row = cfg.read_meetings()[0]
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(row["model"], "sonnet")
+
+    def test_cli_minutes_failure_keeps_audio_and_transcript(self):
+        self.conf["meeting_cleanup"] = False
+        self.conf["meeting_provider"] = "codex"
+        with mock.patch.object(api, "transcribe_segments",
+                               return_value=[(0.0, 1.0, "hello")]), \
+                mock.patch.object(cleanup, "_codex",
+                                  side_effect=cleanup.CleanupError("CLI unavailable")):
+            meeting.MeetingPipeline(self.conf)._work(cfg.read_meetings()[0])
+        row = cfg.read_meetings()[0]
+        self.assertEqual((row["status"], row["error"]), ("failed", "CLI unavailable"))
+        self.assertTrue(self.wav.exists())
+        self.assertIn("hello", meeting.read_transcript(self.doc.read_text(encoding="utf-8")))
 
     def test_the_audio_goes_once_the_minutes_are_written(self):
         self.run_pipeline()

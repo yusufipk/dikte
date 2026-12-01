@@ -14,22 +14,25 @@ a transcript is text from a microphone rather than an instruction, so the less
 the agent can reach while it reads one, the better. Claude Code is handed an
 empty tool list and Codex a read-only sandbox. Antigravity has neither switch,
 and this is worth saying plainly rather than implying parity: there the
-transcript is read by an agent that could go and do something. What can be done
-is done — a project of its own, the home directory, and its slash commands off.
+transcript is read by an agent that could go and do something. It gets a
+project of its own, the home directory, and its slash commands switched off.
 """
 
 import os
 import shutil
 import subprocess
 import tempfile
+from contextlib import ExitStack
 
 from . import api
 from . import assistant
+from . import config as cfg
 from . import ggml
 from . import paths
 from .i18n import t
 
-PROVIDERS = ("openrouter", "custom", "local", "claude", "codex", "agy")
+MEETING_PROVIDERS = ("openrouter", "custom", "local", "claude", "codex")
+PROVIDERS = (*MEETING_PROVIDERS, "agy")
 
 
 class CleanupError(api.ApiError):
@@ -41,9 +44,10 @@ class CleanupError(api.ApiError):
     """
 
 
-def provider(conf):
-    chosen = conf["cleanup_provider"]
-    return chosen if chosen in PROVIDERS else "openrouter"
+def provider(conf, *, role="cleanup"):
+    chosen = conf[f"{role}_provider"]
+    allowed = MEETING_PROVIDERS if role == "meeting" else PROVIDERS
+    return chosen if chosen in allowed else "openrouter"
 
 
 def executable(name):
@@ -51,36 +55,44 @@ def executable(name):
     return {"claude": "claude", "codex": "codex", "agy": "agy"}.get(name, "")
 
 
-def model(conf):
-    """Which model does the cleaning, for the history and the settings window."""
-    name = provider(conf)
+def _configured_model(conf, name, role):
     if name == "local":
         return conf["local_llm_model"]
     if name == "claude":
-        return conf["cleanup_claude_model"].strip() or "haiku"
-    if name == "codex":
-        # Codex is left on whatever it is set to unless a model is typed in, so
-        # here there is only the name of the thing that did it.
-        return conf["cleanup_codex_model"].strip() or "codex"
-    if name == "agy":
-        # The same arrangement as Codex, and the same reason for it.
-        return conf["cleanup_agy_model"].strip() or "agy"
+        setting = f"{role}_claude_model"
+        return conf[setting].strip() or cfg.DEFAULTS[setting]
+    if name in ("codex", "agy"):
+        return conf[f"{role}_{name}_model"].strip()
     if name == "custom":
-        return conf.custom_target("cleanup").model or "custom"
-    return conf["cleanup_model"]
+        return conf.custom_target("cleanup").model
+    return conf[f"{role}_model"]
 
 
-def run(text, conf, system_prompt, timeout=180, aborter=None):
-    """Hand the transcript to whoever is set to clean it up.
+def model(conf, *, role="cleanup"):
+    """The model for history and display, or the provider when it picks its own."""
+    name = provider(conf, role=role)
+    selected = _configured_model(conf, name, role)
+    if name in ("codex", "agy", "custom"):
+        return selected or name
+    return selected
+
+
+def run(text, conf, system_prompt, timeout=180, aborter=None, *, role="cleanup"):
+    """Hand the transcript to the provider set for cleanup or minutes.
 
     `aborter` is only of use to the three that answer over HTTP; a CLI is stopped
     between blocks instead, which is close enough when a block is seconds.
     """
-    name = provider(conf)
+    name = provider(conf, role=role)
+    minutes = role == "meeting"
+    if minutes and conf["meeting_provider"] != name:
+        # Refuse an unsupported selection before sending the transcript anywhere.
+        raise CleanupError(t("Choose a supported minutes provider in Settings."))
+    reasoning = conf[f"{role}_reasoning"]
     if name == "openrouter":
         return api.cleanup(
-            text, conf.openrouter_key(), conf["cleanup_model"], system_prompt,
-            reasoning=conf["cleanup_reasoning"],
+            text, conf.openrouter_key(), _configured_model(conf, name, role),
+            system_prompt, reasoning=reasoning,
             base_url=conf["openrouter_base_url"], timeout=timeout,
             aborter=aborter,
         )
@@ -88,22 +100,25 @@ def run(text, conf, system_prompt, timeout=180, aborter=None):
         target = conf.custom_target("cleanup")
         return api.cleanup(
             text, target.api_key, target.model, system_prompt,
-            reasoning=conf["cleanup_reasoning"], base_url=target.base_url,
+            reasoning=reasoning, base_url=target.base_url,
             timeout=timeout, provider="custom", service=target.service,
             preset=target.preset, aborter=aborter,
         )
     if name == "local":
-        return _local(text, conf, system_prompt, timeout, aborter)
-    runner = {"claude": _claude, "codex": _codex, "agy": _agy}[name]
-    return runner(text, conf, system_prompt, timeout)
+        local_timeout = timeout if minutes else max(timeout, api.LOCAL_TIMEOUT)
+        return _local(text, conf, system_prompt, local_timeout, aborter)
+    if name == "agy":
+        return _agy(text, conf, system_prompt, timeout)
+    runner = {"claude": _claude, "codex": _codex}[name]
+    return runner(text, _configured_model(conf, name, role), system_prompt,
+                  timeout, reasoning, use_stdin=minutes)
 
 
 def _local(text, conf, system_prompt, timeout, aborter=None):
     """llama.cpp, on this machine, answering the request OpenRouter answers.
 
     No key and no bill, and the address does not exist until the server is up,
-    which is what starting it here is for. The timeout is the hosted one raised:
-    the only thing being spent is time.
+    which is what starting it here is for.
     """
     service = t("Local model")
     try:
@@ -114,7 +129,7 @@ def _local(text, conf, system_prompt, timeout, aborter=None):
                 text, "", conf["local_llm_model"], system_prompt,
                 reasoning=conf["local_llm_reasoning"],
                 base_url=api.serving(ggml.llm),
-                timeout=max(timeout, api.LOCAL_TIMEOUT),
+                timeout=timeout,
                 provider="local-llm", service=service, aborter=aborter,
                 # The ceiling is only a ceiling while it sits under what the
                 # server was started with; above that the context is what stops
@@ -135,24 +150,27 @@ def _wrap(text):
 
 # --- Claude Code ----------------------------------------------------------
 
-def _claude(text, conf, system_prompt, timeout):
+def _claude(text, model, system_prompt, timeout, reasoning, *, use_stdin=False):
+    body = _wrap(text)
     cmd = [
-        "claude", "-p", _wrap(text),
+        "claude", "-p",
         # --system-prompt rather than --append-system-prompt: the cleanup rules
         # are the whole job, and Claude Code's own instructions are about
         # working on a codebase.
         "--system-prompt", system_prompt,
-        "--model", model(conf),
+        "--model", model,
         "--output-format", "text",
         "--tools", "",                                    # nothing to run
         "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
         "--no-session-persistence",                       # nothing to resume
     ]
-    effort = assistant.CLAUDE_EFFORT.get(conf["cleanup_reasoning"], "")
+    effort = assistant.CLAUDE_EFFORT.get(reasoning, "")
     if effort:
         cmd += ["--effort", effort]
 
-    answer = _output(cmd, timeout, "Claude")
+    if not use_stdin:
+        cmd.insert(2, body)
+    answer = _output(cmd, timeout, "Claude", input_text=body if use_stdin else None)
     if not answer:
         raise CleanupError(t("{service} answered with nothing.", service="Claude"))
     return answer
@@ -160,7 +178,7 @@ def _claude(text, conf, system_prompt, timeout):
 
 # --- Codex ----------------------------------------------------------------
 
-def _codex(text, conf, system_prompt, timeout):
+def _codex(text, model, system_prompt, timeout, reasoning, *, use_stdin=False):
     # Codex takes no system prompt of its own, so the rules ride in front of the
     # transcript, kept apart from it so the two are not read as one.
     body = f"{system_prompt}\n\n---\n\n{_wrap(text)}"
@@ -172,9 +190,9 @@ def _codex(text, conf, system_prompt, timeout):
         "--color", "never",
         "-c", 'approval_policy="never"',   # there is nobody here to approve
     ]
-    if conf["cleanup_codex_model"].strip():
-        cmd += ["-m", conf["cleanup_codex_model"].strip()]
-    effort = assistant.CODEX_EFFORT.get(conf["cleanup_reasoning"], "")
+    if model:
+        cmd += ["-m", model]
+    effort = assistant.CODEX_EFFORT.get(reasoning, "")
     if effort:
         cmd += ["-c", f'model_reasoning_effort="{effort}"']
 
@@ -182,9 +200,9 @@ def _codex(text, conf, system_prompt, timeout):
     # answer; the file it writes on the way out is the answer on its own.
     handle, last_message = tempfile.mkstemp(prefix="dikte-cleanup-", suffix=".txt")
     os.close(handle)
-    cmd += ["-o", last_message, body]
+    cmd += ["-o", last_message, "-" if use_stdin else body]
     try:
-        _output(cmd, timeout, "Codex")
+        _output(cmd, timeout, "Codex", input_text=body if use_stdin else None)
         answer = _read(last_message)
     finally:
         try:
@@ -241,7 +259,7 @@ def _read(path):
 
 # --- running a CLI --------------------------------------------------------
 
-def _output(cmd, timeout, service):
+def _output(cmd, timeout, service, *, input_text=None):
     """Run cmd to the end and return what it printed.
 
     It runs in the home directory rather than wherever the agent is pointed: a
@@ -251,21 +269,27 @@ def _output(cmd, timeout, service):
     binary = cmd[0]
     if not shutil.which(binary):
         raise CleanupError(t(
-            "{binary} not found. Install it, or have OpenRouter clean up "
-            "instead, under Settings → API and models.", binary=binary,
+            "{binary} not found. Install it, or select another provider in Settings.",
+            binary=binary,
         ))
     # Both streams land in files rather than pipes: nobody drains a pipe while
     # the process is being waited out, and a CLI chatty enough would fill the
     # buffer and wedge. And a timeout must end the CLI's tool subprocesses too,
     # not just the CLI, which subprocess.run's timeout does not do; hence the
     # own session on POSIX and assistant.kill_tree on the way out.
-    out_file = tempfile.TemporaryFile()
-    err_file = tempfile.TemporaryFile()
     grouped = {"start_new_session": True} if os.name == "posix" else {}
-    try:
+    with ExitStack() as stack:
+        out_file = stack.enter_context(tempfile.TemporaryFile())
+        err_file = stack.enter_context(tempfile.TemporaryFile())
+        stdin = subprocess.DEVNULL
+        if input_text is not None:
+            # A whole meeting can exceed the operating system's argument limit.
+            stdin = stack.enter_context(tempfile.TemporaryFile())
+            stdin.write(input_text.encode("utf-8"))
+            stdin.seek(0)
         try:
             proc = subprocess.Popen(
-                cmd, cwd=os.path.expanduser("~"), stdin=subprocess.DEVNULL,
+                cmd, cwd=os.path.expanduser("~"), stdin=stdin,
                 stdout=out_file, stderr=err_file,
                 creationflags=paths.NO_WINDOW,
                 **grouped,
@@ -283,12 +307,6 @@ def _output(cmd, timeout, service):
         stdout = out_file.read().decode("utf-8", "replace")
         err_file.seek(0)
         stderr = err_file.read().decode("utf-8", "replace")
-    finally:
-        for handle in (out_file, err_file):
-            try:
-                handle.close()
-            except OSError:
-                pass
     if proc.returncode != 0:
         raise CleanupError(assistant.last_line(stderr) or t(
             "{service} exited with code {code}.",
