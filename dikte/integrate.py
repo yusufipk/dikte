@@ -32,6 +32,7 @@ import os
 import pathlib
 import plistlib
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -281,11 +282,55 @@ def _write(path, text):
     login, and rewriting an unchanged autostart entry on every start is a
     modification time that backup tools and the desktop both notice.
     """
-    if path.exists() and path.read_text(encoding="utf-8") == text:
-        return False
+    try:
+        if path.exists() and path.read_text(encoding="utf-8") == text:
+            return False
+    except UnicodeDecodeError:
+        pass
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return True
+
+
+def _still_launches(path):
+    """Whether an entry already there names a file that still exists.
+
+    Such an entry is left as it is on a plain start. Somebody made it that
+    way: an earlier start of this build, or the user, or a manager such as
+    Gear Lever, which writes its own dikte.desktop with a TryExec and an icon
+    of its own, and loses track of the AppImage when those are taken out. Only
+    an entry whose file is gone, which is what moving the AppImage leaves
+    behind, is ours to repair. An entry that cannot be read is left alone too,
+    since nothing says it is broken.
+    """
+    try:
+        entry = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeDecodeError):
+        return True
+    program = _program(_exec_targets(entry))
+    return program is not None and os.path.exists(program)
+
+
+def _program(words):
+    """The file an Exec= line runs, or None.
+
+    The first word, past an `env` and the NAME=value settings it is given,
+    because /usr/bin/env always exists and would make any entry look alive.
+    A bare name is looked up on PATH rather than in the directory Dikte
+    happens to have been started from.
+    """
+    words = list(words)
+    if words and os.path.basename(words[0]) == "env":
+        words = words[1:]
+        while words and "=" in words[0] and not words[0].startswith("/"):
+            words = words[1:]
+    if not words:
+        return None
+    if os.sep not in words[0]:
+        return shutil.which(words[0])
+    return words[0]
 
 
 def _exec_field(*args):
@@ -366,13 +411,21 @@ def _linux_install(appimage, force=False):
         if other is not None:
             return []
 
+    # The first start finds no menu entry, and is the one start that also
+    # adds the login entry. After that a missing login entry is one somebody
+    # deleted to stop Dikte starting at login, and it stays deleted.
+    first = not paths["menu"].exists()
     command = _exec_field(str(appimage))
-    if _write(paths["menu"], _desktop_entry(command)):
+    if (force or not _still_launches(paths["menu"])) and \
+            _write(paths["menu"], _desktop_entry(command)):
         written.append(paths["menu"])
     # --autostart is what tells a login start from a click on the menu entry,
     # and so what lets the setting keep the window closed at login.
     login = f"{command} --autostart"
-    if _write(paths["autostart"], _desktop_entry(login, autostart=True)):
+    there = paths["autostart"].exists()
+    wanted = force or (first if not there
+                       else not _still_launches(paths["autostart"]))
+    if wanted and _write(paths["autostart"], _desktop_entry(login, autostart=True)):
         written.append(paths["autostart"])
     if _icon(paths["icons"]):
         written.append(paths["icons"] / "hicolor")
@@ -527,8 +580,14 @@ def _macos_install(app, force=False):
         if theirs is not None and theirs != str(app):
             return []
 
+    # As on Linux, only the first start adds a login item that is not there:
+    # the one that also finds no `dikte` command. Later, a missing login item
+    # is one somebody removed, and putting it back on every start would make
+    # removing it pointless.
+    first = not _macos_command_path().exists()
     plist = _agent_plist(app)
-    if not agent.exists() or agent.read_bytes() != plist:
+    if (agent.exists() and agent.read_bytes() != plist
+            or not agent.exists() and (first or force)):
         agent.parent.mkdir(parents=True, exist_ok=True)
         agent.write_bytes(plist)
         written.append(agent)

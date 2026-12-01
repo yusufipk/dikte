@@ -314,6 +314,65 @@ class Linux(Home):
                       (self.applications / "dikte.desktop").read_text())
         self.assertEqual(os.readlink(self.home / ".local/bin/dikte"), str(second))
 
+    def test_a_login_entry_somebody_deleted_stays_deleted(self):
+        appimage = self.home / "Dikte.AppImage"
+        appimage.touch()
+        self.install(appimage)
+        (self.autostart / "dikte.desktop").unlink()
+
+        self.assertEqual(self.install(appimage), [])
+        self.assertFalse((self.autostart / "dikte.desktop").exists())
+
+    def test_asking_outright_puts_the_login_entry_back(self):
+        appimage = self.home / "Dikte.AppImage"
+        appimage.touch()
+        self.install(appimage)
+        (self.autostart / "dikte.desktop").unlink()
+
+        self.install(appimage, force=True)
+        self.assertTrue((self.autostart / "dikte.desktop").exists())
+
+    def test_an_entry_somebody_else_rewrote_for_this_file_is_kept(self):
+        """Gear Lever writes its own dikte.desktop for the AppImage it manages,
+        with a TryExec and an icon of its own, and loses track of the file when
+        those are taken out again."""
+        appimage = self.home / "AppImages" / "dikte.appimage"
+        appimage.parent.mkdir(parents=True)
+        appimage.touch()
+        self.install(appimage)
+        menu = self.applications / "dikte.desktop"
+        theirs = (f"[Desktop Entry]\nType=Application\nName=Dikte\n"
+                  f"Exec={appimage}\nTryExec={appimage}\nIcon=/elsewhere.png\n")
+        menu.write_text(theirs, encoding="utf-8")
+        login = self.autostart / "dikte.desktop"
+        edited = login.read_text(encoding="utf-8") + "X-KDE-autostart-after=panel\n"
+        login.write_text(edited, encoding="utf-8")
+
+        self.assertEqual(self.install(appimage), [])
+        self.assertEqual(menu.read_text(encoding="utf-8"), theirs)
+        self.assertEqual(login.read_text(encoding="utf-8"), edited)
+
+    def test_moving_the_appimage_repairs_the_login_entry_too(self):
+        first, second = self.home / "a.AppImage", self.home / "b.AppImage"
+        first.touch()
+        self.install(first)
+        first.rename(second)
+        self.install(second)
+        self.assertIn(f"Exec={second} --autostart",
+                      (self.autostart / "dikte.desktop").read_text())
+
+    def test_an_entry_is_judged_by_the_program_it_runs(self):
+        alive = self.home / "Dikte.AppImage"
+        alive.touch()
+        program = integrate._program
+        self.assertEqual(program([str(alive), "--autostart"]), str(alive))
+        self.assertEqual(program(["/usr/bin/env", "A=1", "/gone/Dikte.AppImage"]),
+                         "/gone/Dikte.AppImage")
+        self.assertEqual(program(["env", "/gone/x"]), "/gone/x")
+        self.assertIsNone(program([]))
+        with mock.patch("shutil.which", return_value=str(alive)):
+            self.assertEqual(program(["dikte", "%U"]), str(alive))
+
     def test_it_stands_aside_for_a_checkout_that_install_sh_set_up(self):
         checkout = self.home / "src" / "dikte" / "__main__.py"
         checkout.parent.mkdir(parents=True)
@@ -451,6 +510,17 @@ class MacOS(Home):
         (app / "Contents/MacOS").mkdir(parents=True)
         self.install(app)
         self.assertEqual(self.install(app), [])
+
+    def test_a_login_item_somebody_removed_stays_removed(self):
+        app = self.home / "Applications" / "Dikte.app"
+        (app / "Contents/MacOS").mkdir(parents=True)
+        self.install(app)
+        self.agent().unlink()
+
+        self.assertEqual(self.install(app), [])
+        self.assertFalse(self.agent().exists())
+        self.install(app, force=True)
+        self.assertTrue(self.agent().exists())
 
     def test_it_stands_aside_for_a_bundle_install_mac_sh_built(self):
         """That one goes under ~/Applications, a disk image is dragged to
