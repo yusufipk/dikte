@@ -2,7 +2,7 @@
 
 `Ctrl+Space`'e bas, konuş, tekrar bas. Söylediğin yazıya çevrilir, temizlenir
 ve o an yazdığın pencereye yapıştırılır. Linux'ta, macOS'ta ve
-[Windows](README.windows.md)'ta çalışır, varsayılan olarak bu makinede.
+[Windows](README.windows.md)'ta çalışır, varsayılan olarak bu makinede. [Android](android/)'de ekranda yüzen bir baloncuk metni panoya kopyalar.
 
 *[English README](README.md)*
 

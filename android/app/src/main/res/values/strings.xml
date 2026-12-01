@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Dikte</string>
+    <string name="bubble_on">Bubble is on</string>
+    <string name="bubble_off">Bubble is off</string>
+    <string name="bubble_hint">Tap to talk, tap again to copy. Hold to cancel or hide.</string>
+    <string name="perm_mic">Microphone</string>
+    <string name="perm_overlay">Show over other apps</string>
+    <string name="perm_notify">Notifications</string>
+    <string name="grant">Allow</string>
+    <string name="custom">Custom</string>
+    <string name="base_url">Server address</string>
+    <string name="api_key">API key</string>
+    <string name="cleanup">Clean up the text</string>
+    <string name="language">Language</string>
+    <string name="lang_auto">Auto</string>
+    <string name="lang_tr" translatable="false">Türkçe</string>
+    <string name="lang_en" translatable="false">English</string>
+    <string name="dictionary">Names and terms</string>
+    <string name="history_empty">No dictations yet</string>
+    <string name="history_count">%d recent dictations</string>
+    <string name="clear">Clear</string>
+    <string name="channel_bubble">Floating bubble</string>
+    <string name="close_bubble">Close</string>
+    <string name="bubble_start">Start dictating</string>
+    <string name="bubble_stop">Stop and copy</string>
+    <string name="bubble_working">Writing it out</string>
+    <string name="copied">Copied</string>
+    <string name="discarded">Recording discarded</string>
+    <string name="no_speech">Nothing was heard</string>
+    <string name="error_microphone">The microphone is in use by another app.</string>
+    <string name="error_no_key">Add your API key in Dikte.</string>
+    <string name="error_no_address">Add the server address in Dikte.</string>
+    <string name="error_bad_key">The API key was rejected.</string>
+    <string name="error_rate_limited">Too many requests. Try again in a moment.</string>
+    <string name="error_network">No connection to the service.</string>
+    <string name="error_server">The service returned an error.</string>
+    <string name="error_empty">The service returned no text.</string>
+    <string name="error_storage">The phone has no room for the recording.</string>
+    <string name="retry_hint">Tap to send again, hold to discard.</string>
+    <string name="step_transcribe">Transcription</string>
+    <string name="model">Model</string>
+    <string name="backup_model">Backup model</string>
+    <string name="import_title">Settings from the desktop</string>
+    <string name="scan">Scan QR</string>
+    <string name="import_apply">Import</string>
+    <string name="import_done">Settings imported</string>
+    <string name="import_invalid">This is not a Dikte settings code.</string>
+    <string name="scanner_missing">The QR scanner needs Google Play services.</string>
+    <string name="cancel">Cancel</string>
+    <string name="off">Off</string>
+    <string name="import_other_host">Not this service\'s own address</string>
+    <string name="import_new_key">API key will be replaced</string>
+    <string name="notification_shown">Bubble is on screen</string>
+    <string name="notification_shown_text">Tap to hide it</string>
+    <string name="notification_hidden">Bubble is hidden</string>
+    <string name="notification_hidden_text">Tap to bring it back</string>
+    <string name="show_bubble">Show</string>
+    <string name="hide_bubble">Hide</string>
+    <string name="bubble_hidden">Bubble is hidden</string>
+    <string name="hidden_hint">Hidden. Bring it back from the notification or the Dikte tile.</string>
+    <string name="busy_hint">Finish the dictation first.</string>
+    <string name="overlay_missing">Dikte may no longer show over other apps.</string>
+</resources>

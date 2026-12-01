@@ -16,8 +16,9 @@ from unittest import mock
 
 from PyQt6.QtCore import QPoint, QPointF, QRect, Qt
 from PyQt6.QtGui import QHideEvent, QShowEvent, QWheelEvent
-from PyQt6.QtWidgets import (QApplication, QComboBox, QLineEdit, QMessageBox, QScrollArea,
-                             QSpinBox, QWidget)
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QLabel,
+                             QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+                             QSpinBox, QVBoxLayout, QWidget)
 
 from dikte import audio
 from dikte import cleanup
@@ -499,6 +500,7 @@ class Settings(DikteTest):
             window.paste_shortcut,
             window.transcribe_model,
             window.file_model,
+            window.backup_model,
             window.cleanup_model,
             window.cleanup_agy_model,
             window.cleanup_claude_model,
@@ -809,6 +811,23 @@ class Settings(DikteTest):
         window.transcribe_provider.setCurrentIndex(
             window.transcribe_provider.findData("openai"))
         self.assertFalse(window.stt_form.isRowVisible(window.file_model_row))
+
+    def test_the_backup_model_is_saved_and_only_shown_for_openrouter(self):
+        self.write_config({"transcribe_provider": "openrouter",
+                           "openrouter_backup_model": "deepgram/nova-3"})
+        conf = cfg.Config()
+        window = self.window(conf)
+        self.assertEqual(window.backup_model.currentText(), "deepgram/nova-3")
+        self.assertTrue(window.stt_form.isRowVisible(window.backup_model_row))
+        window.backup_model.setCurrentText(" openai/whisper-1 ")
+        window._save()
+        self.assertEqual(conf["openrouter_backup_model"], "openai/whisper-1")
+        window.backup_model.setCurrentText(window.backup_model_none)
+        window._save()
+        self.assertEqual(conf["openrouter_backup_model"], "")
+        window.transcribe_provider.setCurrentIndex(
+            window.transcribe_provider.findData("openai"))
+        self.assertFalse(window.stt_form.isRowVisible(window.backup_model_row))
 
     def test_custom_speech_presets_offer_fetch_and_only_audio_endpoints(self):
         window = self.window(cfg.Config())
@@ -3227,3 +3246,69 @@ class ColumnsGrid(DikteTest):
         tops = [box.y() for box in (a, c, b, d)]
         self.assertEqual(tops, sorted(tops))
         self.assertEqual(len({box.x() for box in (a, b, c, d)}), 1)
+
+
+class SpanUnlabelled(DikteTest):
+    """A row moved to span the form is measured again when it grows."""
+
+    def test_moved_row_is_remeasured_when_it_grows(self):
+        window = QWidget()
+        self.addCleanup(window.deleteLater)
+        form = QFormLayout(window)
+        holder = QWidget()
+        column = QVBoxLayout(holder)
+        column.setContentsMargins(0, 0, 0, 0)
+        note = QLabel("Using the built-in instructions.")
+        note.setWordWrap(True)
+        column.addWidget(note)
+        editor = QWidget()
+        editor.setMinimumHeight(200)
+        editor.hide()
+        column.addWidget(editor)
+        form.addRow("", holder)
+        widgets.align_form([form])
+        window.resize(400, 100)
+        window.show()
+        self.addCleanup(window.hide)
+        for _ in range(5):
+            QApplication.processEvents()
+        # Measured once while closed, the way a page is laid out before anyone
+        # opens an "Edit instructions" disclosure in it.
+        before = form.heightForWidth(holder.width())
+        editor.show()
+        for _ in range(5):
+            QApplication.processEvents()
+        self.assertGreaterEqual(holder.height(), 200)
+        self.assertGreater(form.heightForWidth(holder.width()), before)
+
+
+class SplitFitFirst(DikteTest):
+    """Stacked, a fitted first pane grows with what is shown in it later."""
+
+    def test_rows_shown_later_get_room_instead_of_squeezing_the_rest(self):
+        first = QWidget()
+        column = QVBoxLayout(first)
+        zone = widgets.DropZone("Kendi Animemi Yaptım - 1.1 v2.mov", QPushButton("Choose"))
+        column.addWidget(zone)
+        late = [QCheckBox(f"Option {index}") for index in range(3)]
+        for box in late:
+            box.hide()
+            column.addWidget(box)
+        column.addStretch(1)
+        split = widgets.Split(first, QPlainTextEdit(), side=330, threshold=820,
+                              fit_first=True)
+        self.addCleanup(split.deleteLater)
+        split.resize(760, 700)
+        split.show()
+        self.addCleanup(split.hide)
+        for _ in range(5):
+            QApplication.processEvents()
+        self.assertFalse(split.wide)
+        wanted = zone.sizeHint().height()
+        self.assertEqual(zone.height(), wanted)
+        for box in late:
+            box.show()
+        for _ in range(5):
+            QApplication.processEvents()
+        self.assertEqual(zone.height(), wanted)
+        self.assertGreaterEqual(first.height(), first.sizeHint().height())

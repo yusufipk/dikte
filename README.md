@@ -2,7 +2,7 @@
 
 Press `Ctrl+Space`, talk, press again. What you said is written out, cleaned
 up and pasted into the window you were typing in. It runs on Linux, macOS and
-[Windows](README.windows.md), on this machine by default.
+[Windows](README.windows.md), on this machine by default. On [Android](android/) a floating bubble copies it to the clipboard instead.
 
 *[Türkçe README](README.tr.md)*
 
