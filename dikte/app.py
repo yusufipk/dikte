@@ -1293,6 +1293,16 @@ class Dikte:
         self._cancel(cue=False)
         if self.recording:
             return
+        # On the next turn of the event loop rather than here: level blocks the
+        # old recording queued before it was cancelled are delivered first,
+        # while nothing is recording, instead of reading as the new run's first
+        # sound and playing its cue before the microphone is open.
+        QTimer.singleShot(0, lambda: self._record_again(front, profile, paste))
+
+    def _record_again(self, front, profile, paste):
+        """The second half of _start_over, unless something started meanwhile."""
+        if self.recording or self.state != IDLE:
+            return
         if paste is not None:
             self.paste_override[DICTATION] = paste
         self.start(again=(front, profile))

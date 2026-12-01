@@ -146,6 +146,12 @@ class StartOver(unittest.TestCase):
         target._refresh_tray = mock.Mock()
         target._give_the_front_back = mock.Mock()
         target._the_front = mock.Mock(side_effect=AssertionError("asked the front again"))
+        # The new recording starts on the next turn of the event loop; here,
+        # at once, unless a test holds it back.
+        patch = mock.patch.object(app.QTimer, "singleShot",
+                                  side_effect=lambda ms, fn: fn())
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def test_the_recording_is_thrown_away_and_a_new_one_starts(self):
         waiting = []
@@ -186,6 +192,27 @@ class StartOver(unittest.TestCase):
         self.target._start_over()
         self.assertEqual(self.target.state, app.IDLE)
         self.assertNotIn(app.DICTATION, self.target.paste_override)
+
+    def test_the_new_recording_waits_for_the_old_ones_sound_to_drain(self):
+        """Level blocks the old run queued must land while nothing records,
+        not as the new run's first sound."""
+        later = []
+        with mock.patch.object(app.QTimer, "singleShot",
+                               side_effect=lambda ms, fn: later.append(fn)):
+            self.target._start_over()
+        self.target.recorder.start.assert_not_called()
+        self.assertEqual(self.target.state, app.IDLE)
+        later[0]()
+        self.target.recorder.start.assert_called_once_with("", 300)
+
+    def test_a_recording_started_in_between_is_left_alone(self):
+        later = []
+        with mock.patch.object(app.QTimer, "singleShot",
+                               side_effect=lambda ms, fn: later.append(fn)):
+            self.target._start_over()
+        self.target.state = app.RECORDING
+        later[0]()
+        self.target.recorder.start.assert_not_called()
 
     def test_the_socket_verb_sits_beside_cancel(self):
         replies = []

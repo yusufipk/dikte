@@ -1215,7 +1215,8 @@ class HomeWindow(QWidget):
         self.refresh()
 
     def _copy_original(self):
-        QApplication.clipboard().setText(self._last_result.get("raw", ""))
+        # The entry on screen, not one waiting behind the New text pill.
+        QApplication.clipboard().setText((self._shown_result or {}).get("raw", ""))
 
     def _open_selected(self, *_):
         rows = self.settings._selected_rows()
@@ -1433,8 +1434,10 @@ class HomeWindow(QWidget):
             if result == self._shown_result:
                 self.latest_pending.hide()
             elif self._latest_dirty():
-                # Never over the user's edits: the new text waits for Show.
-                self.latest_pending.show()
+                # Never over the user's edits: newer text waits for Show. An
+                # older entry (the newest one deleted) is not new text at all.
+                if result.get("ts", "") > (self._shown_result or {}).get("ts", ""):
+                    self.latest_pending.show()
             else:
                 self._show_result(result)
         if answer != self._last_answer:

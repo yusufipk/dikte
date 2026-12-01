@@ -1007,6 +1007,12 @@ class Replies(DikteTest):
             self.assertEqual(cli.run(["start-over"]), 0)
         self.assertEqual(send.call_args.args[0], "start-over")
 
+    def test_start_over_on_an_instance_that_does_not_know_it_fails(self):
+        """An instance started before the update answers "unknown command"."""
+        reply = {"ok": False, "error": "unknown command: start-over"}
+        with mock.patch.object(ipc, "send", return_value=reply), captured():
+            self.assertNotEqual(cli.run(["start-over"]), 0)
+
     def test_cancelling_something_that_is_not_running_is_not_a_failure(self):
         with mock.patch.object(ipc, "send", return_value={"ok": True, "legacy": True}), \
                 captured():

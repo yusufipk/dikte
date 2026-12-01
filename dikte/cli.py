@@ -184,7 +184,13 @@ def _dictation_result(opts, reply):
 
 def cmd_cancel(opts):
     reply = _ask_instance(opts, opts.verb)
-    return 0 if reply is not None else _not_running(opts)
+    if reply is None:
+        return _not_running(opts)
+    # An instance from before start-over existed answers that it does not know
+    # the command; that is a failure, not something done.
+    if not reply.get("ok") and reply.get("running", True) and not reply.get("cancelled"):
+        return fail(opts, reply.get("error") or opts.verb)
+    return 0
 
 
 def cmd_plain(opts):
