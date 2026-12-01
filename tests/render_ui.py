@@ -94,7 +94,7 @@ def capture_theme(name, output):
             paste_override={}, meeting_elapsed=SimpleNamespace(elapsed=lambda: 12000),
             _recorded_seconds=lambda: 12, open_settings=settings.show,
         )
-        for method in ("reset_conversation", "_toggle_pause", "_cancel", "cancel_ask",
+        for method in ("reset_conversation", "_toggle_pause", "_cancel", "_start_over", "cancel_ask",
                        "cancel_meeting", "_toggle_meeting", "start", "stop", "start_ask", "stop_ask"):
             setattr(controller, method, mock.Mock())
         home = HomeWindow(controller, settings)
@@ -103,7 +103,6 @@ def capture_theme(name, output):
         home._timer.stop()
         settings.file_label.setText("örnek-kayıt.wav")
         settings.file_output.setPlainText(SAMPLE)
-        home.ask_output.setPlainText("Örnek yanıt: Önce arayüzü doğrulayalım, ardından sürümü hazırlayalım.")
         indicator = overlay.Overlay(theme_name=name)
         harness.addCleanup(indicator.deleteLater)
         harness.addCleanup(indicator.close)

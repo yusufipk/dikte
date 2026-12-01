@@ -262,6 +262,11 @@ QFrame#card QPlainTextEdit:focus, QFrame#card QTextBrowser:focus,
 QFrame#result QPlainTextEdit[readOnly="true"]:focus {
     border: 2px solid @accent; border-radius: 8px;
 }
+QFrame#result QPlainTextEdit#latest {
+    background: transparent; border: 2px solid transparent; border-radius: 8px; padding: 6px;
+}
+QFrame#result QPlainTextEdit#latest:hover { border-color: @border; }
+QFrame#result QPlainTextEdit#latest:focus { border-color: @accent; }
 QPlainTextEdit[dim="true"] { color: @muted; }
 QPlainTextEdit#original { background: @base; color: @muted; border-color: @border; }
 QFrame#notice { background: @warn_tint; border: 1px solid @warn; border-radius: 8px; }

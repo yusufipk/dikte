@@ -88,6 +88,8 @@ def relative_time(stamp, now=None):
 WIDE_DICTATION = 1100
 # How many of them are read; the column shows as many as it has room for.
 RECENT_ROWS = 30
+# The history list's width when the reading pane sits beside it.
+HISTORY_LIST = 440
 
 
 def settings_icon(color="#B2C1D1"):
@@ -535,6 +537,8 @@ class HomeWindow(QWidget):
         self.mode = "dictation"
         self._last_result = None
         self._last_answer = None
+        # The entry whose text the Latest text box was last given.
+        self._shown_result = None
         self._busy_since = None
         self._ask_since = None
         self._failure_row = None
@@ -740,6 +744,12 @@ class HomeWindow(QWidget):
         # pause or discard; hidden, they keep their room so it never jumps.
         self.pause_button = _round("pause", t("Pause"), self._pause)
         self.cancel_button = _round("trash", t("Discard"), self._cancel_capture, danger=True)
+        # Beside Pause: both keep the recording going, one of them afresh.
+        self.restart_button = _round("retry", t("Start over"), self._start_over)
+        self.restart_button.setToolTip(t("Discard this recording and record again"))
+        # Its twin on the right, empty, so the record button stays centred.
+        self._restart_twin = QWidget()
+        self._restart_twin.setFixedSize(40, 40)
         self.capture_row = QWidget()
         capture_column = self._capture_column = QVBoxLayout(self.capture_row)
         capture_column.setContentsMargins(0, 8, 0, 0)
@@ -748,8 +758,9 @@ class HomeWindow(QWidget):
         # the row has room on both sides of the button, or on a line of its
         # own above it when not (_place_profile_chip).
         self._capture_buttons = QWidget()
-        self._capture_buttons.setLayout(self._centered(self.pause_button, self.capture_button,
-                                                       self.cancel_button))
+        self._capture_buttons.setLayout(self._centered(
+            self.restart_button, self.pause_button, self.capture_button,
+            self.cancel_button, self._restart_twin))
         self._capture_top = QGridLayout()
         self._capture_top.setContentsMargins(0, 0, 0, 0)
         self._capture_top.setVerticalSpacing(widgets.GROUP_GAP)
@@ -810,10 +821,30 @@ class HomeWindow(QWidget):
         top = QHBoxLayout()
         top.addWidget(_label(t("Latest text"), "section"))
         top.addStretch(1)
+        # A dictation that finished while the box held edits: said here, in
+        # the title row, and shown only when asked for (_set_result).
+        self.latest_pending = QFrame()
+        self.latest_pending.setObjectName("bubble")
+        pending = QHBoxLayout(self.latest_pending)
+        pending.setContentsMargins(6, 2, 8, 2)
+        pending.setSpacing(6)
+        pending.addWidget(widgets.Badge("mic", "accent", 20), 0, Qt.AlignmentFlag.AlignVCenter)
+        self.latest_pending_label = _label(t("New text ready"))
+        self.latest_pending_label.setWordWrap(False)
+        pending.addWidget(self.latest_pending_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.latest_pending_show = _button(t("Show"), self._show_pending, "link")
+        self.latest_pending_show.setToolTip(t("Replace your edits with the new text"))
+        pending.addWidget(self.latest_pending_show, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.latest_pending.hide()
+        top.addWidget(self.latest_pending)
+        # Editable for this session: a misheard word is put right here before
+        # copying. The history keeps the transcript as it came.
         self.latest_text = QPlainTextEdit()
+        self.latest_text.setObjectName("latest")
         widgets.cap_reading(self.latest_text)
         self.latest_text.setReadOnly(True)
         self.latest_text.setAccessibleName(t("Latest text"))
+        self.latest_text.setToolTip(t("Edit before copying. Enter copies; Shift+Enter starts a new line."))
         self.latest_text.setPlaceholderText(t("Your first transcript will appear here."))
         # As tall as its text, up to a cap (_fit_latest): no reserved empty
         # lines above the actions.
@@ -825,9 +856,17 @@ class HomeWindow(QWidget):
         actions = QHBoxLayout()
         self.latest_time = _label("", "meta")
         actions.addWidget(self.latest_time, 1)
-        self.copy_button = _button(t("Copy"), lambda: QApplication.clipboard().setText(self.latest_text.toPlainText()))
+        self.copy_button = _button(t("Copy"), self._copy_latest)
+        # "Copied" for a moment after a copy, without the button changing width.
+        self._copied_timer = QTimer(self)
+        self._copied_timer.setSingleShot(True)
+        self._copied_timer.setInterval(1500)
+        self._copied_timer.timeout.connect(lambda: self.copy_button.setText(t("Copy")))
         self.open_button = _button(t("Open"), lambda: self._open_text(self.latest_text.toPlainText()))
         self.open_button.setToolTip(t("Open text"))
+        self.revert_button = _button(t("Revert"), self._revert_latest)
+        self.revert_button.setToolTip(t("Put the transcript back"))
+        self.revert_button.hide()
         # Shown only under a translation: the text above is not what was said.
         self.original_button = _button(t("Copy original"), self._copy_original)
         self.original_button.setToolTip(t(
@@ -836,13 +875,20 @@ class HomeWindow(QWidget):
         # The order every result card uses: Copy, then the rest.
         actions.addWidget(self.copy_button)
         actions.addWidget(self.open_button)
+        actions.addWidget(self.revert_button)
         actions.addWidget(self.original_button)
         # The stretch only counts once the card is taller than its rows: wide,
         # the card reaches down to the Recent column's bottom
         # (_stretch_latest) and its actions stay at its foot.
         self.latest_card = self._card(top, self.latest_text, self.latest_warning, actions)
         self.latest_card.layout().insertStretch(3, 1)
-        widgets.roomy(self.copy_button, self.open_button, self.original_button)
+        # Only now: the card setting the box's margin is a change of text too.
+        self.latest_text.textChanged.connect(self._latest_edited)
+        widgets.roomy(self.copy_button, self.open_button, self.revert_button, self.original_button)
+        self.copy_button.setMinimumWidth(max(self.copy_button.sizeHint().width(),
+                                             self.copy_button.fontMetrics().horizontalAdvance(t("Copied"))
+                                             + self.copy_button.sizeHint().width()
+                                             - self.copy_button.fontMetrics().horizontalAdvance(t("Copy"))))
         actions.setSpacing(widgets.BUTTON_GAP)
         main, layout = self._template(None, self.setup_tile, self.capture_row,
                                       self.capture_hint, self.capture_error, self.latest_card)
@@ -1036,13 +1082,94 @@ class HomeWindow(QWidget):
         return page
 
     def _history_page(self):
-        # No title and no reader: the list is the page, its search over its
-        # whole width, and each row copies itself.
+        # No title: the list is the page, its search over it, and each row
+        # copies itself. A wide window reads the selected entry beside it,
+        # selectable a word at a time; narrow, Open does that in a window.
         history = self.settings.task_pages["history"]
         history.show()
         self.settings.history_action.connect(self._history_action)
-        page, _layout = self._template(None, (history, 1), fit=True)
+        self.history_text = QPlainTextEdit()
+        self.history_text.setReadOnly(True)
+        self.history_text.setAccessibleName(t("Selected entry"))
+        self.history_text.setPlaceholderText(t("Select an entry to read it."))
+        widgets.cap_reading(self.history_text)
+        reader_actions = QHBoxLayout()
+        reader_actions.setSpacing(widgets.BUTTON_GAP)
+        self.history_meta = _label("", "meta")
+        reader_actions.addWidget(self.history_meta, 1)
+        self.history_reader_copy = _button(t("Copy"), self._copy_reader)
+        self.history_reader_copy.setToolTip(t("Copy the whole entry"))
+        widgets.roomy(self.history_reader_copy)
+        reader_actions.addWidget(self.history_reader_copy)
+        self.history_reader = self._card((self.history_text, 1), reader_actions)
+        self.history_reader.hide()
+        self.settings.history.itemSelectionChanged.connect(self._fill_reader)
+        page, layout = self._template(None, fit=True)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(widgets.GROUP_GAP)
+        row.addWidget(history, 1)
+        row.addWidget(self.history_reader, 0)
+        layout.addLayout(row, 1)
         return page
+
+    def _reader_rows(self):
+        return [row for row in self.settings._selected_rows() if not row.get("failed")]
+
+    def _fill_reader(self):
+        """The selected entries in the reading pane, newest first, as Open
+        would show them."""
+        try:
+            rows = self._reader_rows()
+            self.history_text.setPlainText("\n\n".join(row.get("text", "") for row in rows))
+            self.history_meta.setText(
+                history_brief(rows[0]) if len(rows) == 1
+                else t("{count} entries", count=len(rows)) if rows else "")
+            self.history_reader_copy.setEnabled(bool(rows))
+        except RuntimeError:
+            pass  # the window went while the list reloaded
+
+    def _copy_reader(self):
+        text = self.history_text.toPlainText()
+        if text:
+            QApplication.clipboard().setText(text)
+
+    def _arrange_history(self):
+        """The reading pane beside the list once the window is wide; the
+        list keeps a row's width and the pane takes the rest."""
+        wide = self.width() >= WIDE_DICTATION
+        if wide == self.history_reader.isVisibleTo(self.mode_pages["history"].widget()):
+            return
+        self.history_reader.setVisible(wide)
+        history = self.settings.task_pages["history"]
+        if wide:
+            history.setFixedWidth(HISTORY_LIST)
+            if self.mode == "history":
+                self._select_first_entry()
+        else:
+            history.setMinimumWidth(0)
+            history.setMaximumWidth(16777215)
+
+    def _follow_newest(self):
+        if self.mode == "history" and self.history_reader.isVisibleTo(
+                self.mode_pages["history"].widget()):
+            self._select_first_entry()
+
+    def _select_first_entry(self):
+        """Wide, the pane reads the newest entry until another is picked,
+        rather than standing empty beside the list. A row picked this way
+        rather than by hand gives way to a newer one on the next visit."""
+        history = self.settings.history
+        picked = {cfg._row_key(row) for row in self.settings._selected_rows()}
+        if picked and picked != {getattr(self, "_auto_pick", None)}:
+            return
+        for number in range(history.count()):
+            item = history.item(number)
+            if not item.isHidden():
+                history.clearSelection()
+                history.setCurrentRow(number)
+                self._auto_pick = cfg._row_key(item.data(Qt.ItemDataRole.UserRole) or {})
+                break
 
     def _history_action(self, action):
         """What a history row asks of the window: its text in a window of its
@@ -1088,7 +1215,8 @@ class HomeWindow(QWidget):
         self.refresh()
 
     def _copy_original(self):
-        QApplication.clipboard().setText(self._last_result.get("raw", ""))
+        # The entry on screen, not one waiting behind the New text pill.
+        QApplication.clipboard().setText((self._shown_result or {}).get("raw", ""))
 
     def _open_selected(self, *_):
         rows = self.settings._selected_rows()
@@ -1136,6 +1264,7 @@ class HomeWindow(QWidget):
         # Read again on the way in, so the lists need no Reload button.
         if mode == "history":
             self.settings._load_history()
+            self._follow_newest()
         elif mode == "meeting":
             self.settings._load_minutes()
         self.refresh()
@@ -1170,6 +1299,7 @@ class HomeWindow(QWidget):
         self._set_result(result, answer)
         self._fill_recent(list(reversed(rows))[:RECENT_ROWS])
         self._show_thread()
+        self._follow_newest()
 
     def _fill_recent(self, rows):
         keys = [cfg._row_key(row) for row in rows]
@@ -1252,34 +1382,86 @@ class HomeWindow(QWidget):
         super().resizeEvent(event)
         self._center_navigation()
         self._arrange_dictation()
+        self._arrange_history()
 
     def eventFilter(self, watched, event):
-        if watched is getattr(self, "latest_text", None) and event.type() == QEvent.Type.Resize:
+        if watched is getattr(self, "latest_text", None) and event.type() == QEvent.Type.KeyPress:
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not watched.isReadOnly():
+                if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                    # A real newline, not the line separator Qt would insert.
+                    watched.insertPlainText("\n")
+                else:
+                    self._copy_latest()
+                return True
+        elif watched is getattr(self, "latest_text", None) and event.type() == QEvent.Type.Resize:
             if event.size().width() != event.oldSize().width():
                 QTimer.singleShot(0, self._fit_latest)
         elif watched is getattr(self, "recent_list", None) and event.type() == QEvent.Type.Resize:
             QTimer.singleShot(0, self._fit_recent)
         return super().eventFilter(watched, event)
 
+    def _latest_dirty(self):
+        """Whether the latest text box holds edits of its own."""
+        shown = self._shown_result or {}
+        return bool(shown.get("text")) and self.latest_text.toPlainText() != shown.get("text", "")
+
+    def _latest_edited(self):
+        dirty = self._latest_dirty()
+        self.revert_button.setVisible(dirty)
+        self.copy_button.setEnabled(bool(self.latest_text.toPlainText()))
+        self.open_button.setEnabled(bool(self.latest_text.toPlainText()))
+        self._fit_latest()
+
+    def _copy_latest(self):
+        """The box as it is now, edits and all, with a moment of "Copied"."""
+        text = self.latest_text.toPlainText()
+        if not text:
+            return
+        QApplication.clipboard().setText(text)
+        self.copy_button.setText(t("Copied"))
+        self._copied_timer.start()
+
+    def _revert_latest(self):
+        self.latest_text.setPlainText((self._shown_result or {}).get("text", ""))
+
+    def _show_pending(self):
+        """Drop the edits for the dictation that finished under them."""
+        self._show_result(self._last_result or {})
+
     def _set_result(self, result, answer):
         if result != self._last_result:
             self._last_result = dict(result)
-            self.latest_text.setPlainText(result.get("text", ""))
-            QTimer.singleShot(0, self._fit_latest)
-            # When, in a word, and the marks that change how the text reads:
-            # the profile and a translation. The exact time and the program
-            # are the history's.
-            self.latest_time.setText(widgets.meta_line(
-                relative_time(result["ts"]) if result.get("ts") else "",
-                *history_context(result)))
-            self.original_button.setVisible(bool(result.get("translate_to")
-                                                 and result.get("raw")))
-            self.latest_warning.setText(result.get("cleanup_error", ""))
-            self.latest_warning.setVisible(bool(self.latest_warning.text()))
-            self.copy_button.setEnabled(bool(result.get("text")))
-            self.open_button.setEnabled(bool(result.get("text")))
+            if result == self._shown_result:
+                self.latest_pending.hide()
+            elif self._latest_dirty():
+                # Never over the user's edits: newer text waits for Show. An
+                # older entry (the newest one deleted) is not new text at all.
+                if result.get("ts", "") > (self._shown_result or {}).get("ts", ""):
+                    self.latest_pending.show()
+            else:
+                self._show_result(result)
         if answer != self._last_answer:
             self._last_answer = dict(answer)
+
+    def _show_result(self, result):
+        """Put `result` in the Latest text card, replacing whatever is there."""
+        self._shown_result = dict(result)
+        self.latest_pending.hide()
+        self.latest_text.setPlainText(result.get("text", ""))
+        # Nothing to edit before the first transcript.
+        self.latest_text.setReadOnly(not result.get("text"))
+        QTimer.singleShot(0, self._fit_latest)
+        # When, in a word, and the marks that change how the text reads:
+        # the profile and a translation. The exact time and the program
+        # are the history's.
+        self.latest_time.setText(widgets.meta_line(
+            relative_time(result["ts"]) if result.get("ts") else "",
+            *history_context(result)))
+        self.original_button.setVisible(bool(result.get("translate_to")
+                                             and result.get("raw")))
+        self.latest_warning.setText(result.get("cleanup_error", ""))
+        self.latest_warning.setVisible(bool(self.latest_warning.text()))
+        self._latest_edited()
 
     def _restyle(self):
         """Theme-coloured glyphs, drawn again for the theme now in use."""
@@ -1299,7 +1481,8 @@ class HomeWindow(QWidget):
             self.mode_buttons[name].setIcon(icon)
         self._busy_icon = busy_icon(colors["text"])
         self.profile_chip.setIcon(widgets.glyph("profile", colors["muted"], 14))
-        for button in (self.pause_button, self.cancel_button, self.ask_pause, self.ask_cancel):
+        for button in (self.pause_button, self.cancel_button, self.restart_button,
+                       self.ask_pause, self.ask_cancel):
             role = "danger" if button.objectName() == "roundDanger" else "text"
             button.setIcon(widgets.glyph(button.glyph, colors[role], 18))
         for painted in self.findChildren((widgets.GlyphLabel, widgets.Badge, widgets.GlyphButton)):
@@ -1379,6 +1562,7 @@ class HomeWindow(QWidget):
             t("{shortcut} starts and stops dictation in any program.", shortcut=shortcut))
         self.pause_button.setVisible(recording)
         self.cancel_button.setVisible(recording)
+        self.restart_button.setVisible(recording)
         self.capture_meter.setVisible(recording)
         # Paused: the meter holds still in the paused colour, as the corner
         # indicator does, rather than looking like a live red capture.
@@ -1906,6 +2090,11 @@ class HomeWindow(QWidget):
     def _cancel_capture(self):
         if self.controller.state == "recording":
             self.controller._cancel()
+        self.refresh()
+
+    def _start_over(self):
+        if self.controller.state == "recording":
+            self.controller._start_over()
         self.refresh()
 
     def _cancel_ask(self):

@@ -1664,4 +1664,17 @@ TR = {
     "Profile for the next dictation: {profile}": "Sonraki diktenin profili: {profile}",
     "Edit profiles…": "Profilleri düzenle…",
     "New": "Yeni",
+    "Start over": "Baştan başla",
+    "Discard this recording and record again": "Bu kaydı at ve yeniden kaydet",
+    "New text ready": "Yeni metin hazır",
+    "Show": "Göster",
+    "Replace your edits with the new text": "Düzenlemelerinizi bırakıp yeni metne geç",
+    "Edit before copying. Enter copies; Shift+Enter starts a new line.":
+        "Kopyalamadan önce düzenleyin. Enter kopyalar, Shift+Enter yeni satır açar.",
+    "Revert": "Geri al",
+    "Put the transcript back": "Metni ilk haline döndür",
+    "Selected entry": "Seçili kayıt",
+    "Select an entry to read it.": "Okumak için bir kayıt seçin.",
+    "Copy the whole entry": "Kaydın tamamını kopyala",
+    "{count} entries": "{count} kayıt",
 }

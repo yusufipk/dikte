@@ -7,6 +7,7 @@ from unittest import mock
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QMessageBox, QPushButton
 
 from dikte import config as cfg, home_ui, i18n
@@ -33,7 +34,7 @@ class HomeFixture(DikteTest):
             _recorded_seconds=lambda: 65, meeting_elapsed=SimpleNamespace(elapsed=lambda: 90000),
         )
         for name in ("start", "stop", "start_ask", "stop_ask", "_toggle_pause", "_cancel",
-                     "cancel_ask", "_toggle_meeting", "cancel_meeting"):
+                     "_start_over", "cancel_ask", "_toggle_meeting", "cancel_meeting"):
             setattr(self.controller, name, mock.Mock())
         self.window = home_ui.HomeWindow(self.controller, self.settings)
         self.addCleanup(self.window.deleteLater)
@@ -115,8 +116,10 @@ class Home(HomeFixture):
                     self.assertGreater(area.widget().width(), 1000)
                     self.assertFalse(sides[mode].isHidden())
                 elif mode == "history":
-                    # One list, as wide as the page.
-                    self.assertGreater(self.settings.history.width(), 1000)
+                    # The list, and the reading pane taking the rest.
+                    self.assertFalse(self.window.history_reader.isHidden())
+                    self.assertGreater(self.settings.history.width()
+                                       + self.window.history_reader.width(), 1000)
                 else:
                     self.assertGreater(area.widget().width(), 1000)
                     self.assertTrue(splits[mode].wide)
@@ -1085,3 +1088,143 @@ class OwnerRound(HomeFixture):
         self.assertEqual(history.currentRow(), 1)
         self.assertEqual([item.text() for item in history.selectedItems()],
                          [history.item(1).text()])
+
+
+class LatestEdits(HomeFixture):
+    """The latest text is a scratch copy: edited, copied, reverted, never
+    written back, and never overwritten while it holds edits."""
+
+    def setUp(self):
+        super().setUp()
+        cfg.append_history({"ts": "2026-11-30 10:00:00", "text": "Meet at the harbour at nine"})
+        self.window.refresh_results()
+        self.box = self.window.latest_text
+
+    def edit(self, text):
+        self.box.setFocus()
+        cursor = self.box.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        cursor.insertText(text)
+        self.box.setTextCursor(cursor)
+
+    def test_the_box_takes_edits_and_copy_copies_them(self):
+        self.assertFalse(self.box.isReadOnly())
+        self.edit(" sharp")
+        self.window.copy_button.click()
+        self.assertEqual(QApplication.clipboard().text(), "Meet at the harbour at nine sharp")
+        self.assertEqual(self.window.copy_button.text(), "Copied")
+        # The history keeps what was transcribed.
+        self.assertEqual(cfg.read_history(10)[-1]["text"], "Meet at the harbour at nine")
+
+    def test_enter_copies_the_whole_text_and_shift_enter_breaks_the_line(self):
+        QApplication.clipboard().setText("")
+        self.edit(".")
+        QTest.keyClick(self.box, Qt.Key.Key_Return)
+        self.assertEqual(QApplication.clipboard().text(), "Meet at the harbour at nine.")
+        self.assertEqual(self.box.toPlainText(), "Meet at the harbour at nine.")
+        self.assertEqual(self.window.copy_button.text(), "Copied")
+        QApplication.clipboard().setText("")
+        QTest.keyClick(self.box, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+        self.assertEqual(self.box.toPlainText(), "Meet at the harbour at nine.\n")
+        self.assertEqual(QApplication.clipboard().text(), "")
+
+    def test_revert_is_there_only_while_there_are_edits(self):
+        self.assertTrue(self.window.revert_button.isHidden())
+        self.edit("!")
+        self.assertFalse(self.window.revert_button.isHidden())
+        self.window.revert_button.click()
+        self.assertEqual(self.box.toPlainText(), "Meet at the harbour at nine")
+        self.assertTrue(self.window.revert_button.isHidden())
+
+    def test_a_new_dictation_waits_while_the_box_holds_edits(self):
+        self.edit(" sharp")
+        cfg.append_history({"ts": "2026-11-30 10:05:00", "text": "Bring the blue folder"})
+        self.window.refresh_results()
+        self.assertEqual(self.box.toPlainText(), "Meet at the harbour at nine sharp")
+        self.assertFalse(self.window.latest_pending.isHidden())
+        self.window.latest_pending_show.click()
+        self.assertEqual(self.box.toPlainText(), "Bring the blue folder")
+        self.assertTrue(self.window.latest_pending.isHidden())
+        self.assertTrue(self.window.revert_button.isHidden())
+
+    def test_without_edits_a_new_dictation_replaces_the_text(self):
+        cfg.append_history({"ts": "2026-11-30 10:05:00", "text": "Bring the blue folder"})
+        self.window.refresh_results()
+        self.assertEqual(self.box.toPlainText(), "Bring the blue folder")
+        self.assertTrue(self.window.latest_pending.isHidden())
+
+    def test_nothing_to_edit_before_the_first_transcript(self):
+        cfg.clear_history()
+        self.window.refresh_results()
+        self.assertTrue(self.box.isReadOnly())
+        self.assertFalse(self.window.copy_button.isEnabled())
+
+
+class HistoryReader(HomeFixture):
+    def setUp(self):
+        super().setUp()
+        cfg.append_history({"ts": "2026-11-29 09:00:00", "text": "Older entry about the garden"})
+        cfg.append_history({"ts": "2026-11-30 09:00:00", "text": "Newest entry about the boat"})
+
+    def test_a_wide_window_reads_the_selected_entry_beside_the_list(self):
+        self.window.resize(1900, 1000)
+        self.window.show_mode("history")
+        QApplication.processEvents()
+        reader = self.window.history_reader
+        self.assertTrue(reader.isVisible())
+        # Not an empty pane: the newest entry until another is picked.
+        self.assertEqual(self.window.history_text.toPlainText(), "Newest entry about the boat")
+        self.settings.history.setCurrentRow(1)
+        self.assertEqual(self.window.history_text.toPlainText(), "Older entry about the garden")
+        self.assertTrue(self.window.history_text.isReadOnly())
+        self.window.history_reader_copy.click()
+        self.assertEqual(QApplication.clipboard().text(), "Older entry about the garden")
+        # Side by side, sharing their top and bottom edges.
+        page = self.window.mode_pages["history"].widget()
+        listed = self.settings.task_pages["history"].geometry()
+        pane = reader.geometry()
+        self.assertEqual(listed.top(), pane.top())
+        self.assertEqual(listed.bottom(), pane.bottom())
+        self.assertGreater(pane.width(), page.width() // 3)
+
+    def test_the_pane_follows_a_newer_entry_until_one_is_picked_by_hand(self):
+        self.window.resize(1900, 1000)
+        self.window.show_mode("history")
+        QApplication.processEvents()
+        cfg.append_history({"ts": "2026-11-30 10:00:00", "text": "A later thought"})
+        self.settings._load_history()
+        self.window.refresh_results()
+        self.assertEqual(self.window.history_text.toPlainText(), "A later thought")
+        self.settings.history.setCurrentRow(2)
+        cfg.append_history({"ts": "2026-11-30 11:00:00", "text": "Later still"})
+        self.settings._load_history()
+        self.window.refresh_results()
+        self.assertEqual(self.window.history_text.toPlainText(), "Older entry about the garden")
+
+    def test_a_narrow_window_keeps_the_list_alone(self):
+        self.window.resize(620, 700)
+        self.window.show_mode("history")
+        QApplication.processEvents()
+        self.assertFalse(self.window.history_reader.isVisible())
+        self.assertTrue(self.settings.history.isVisible())
+
+
+class StartOverButton(HomeFixture):
+    def test_it_is_there_only_while_a_dictation_records(self):
+        self.window.refresh()
+        self.assertTrue(self.window.restart_button.isHidden())
+        self.controller.state = "recording"
+        self.controller.recording = True
+        self.window.refresh()
+        self.assertFalse(self.window.restart_button.isHidden())
+        self.window.restart_button.click()
+        self.controller._start_over.assert_called_once_with()
+
+    def test_the_record_button_stays_on_the_axis(self):
+        self.controller.state = "recording"
+        self.controller.recording = True
+        self.window.refresh()
+        QApplication.processEvents()
+        row = self.window._capture_buttons
+        centre = self.window.capture_button.geometry().center().x()
+        self.assertAlmostEqual(centre, row.rect().center().x(), delta=2)
