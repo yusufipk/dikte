@@ -32,6 +32,7 @@ import os
 import pathlib
 import plistlib
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -308,7 +309,28 @@ def _still_launches(path):
         return False
     except (OSError, UnicodeDecodeError):
         return True
-    return any(os.path.exists(word) for word in _exec_targets(entry))
+    program = _program(_exec_targets(entry))
+    return program is not None and os.path.exists(program)
+
+
+def _program(words):
+    """The file an Exec= line runs, or None.
+
+    The first word, past an `env` and the NAME=value settings it is given,
+    because /usr/bin/env always exists and would make any entry look alive.
+    A bare name is looked up on PATH rather than in the directory Dikte
+    happens to have been started from.
+    """
+    words = list(words)
+    if words and os.path.basename(words[0]) == "env":
+        words = words[1:]
+        while words and "=" in words[0] and not words[0].startswith("/"):
+            words = words[1:]
+    if not words:
+        return None
+    if os.sep not in words[0]:
+        return shutil.which(words[0])
+    return words[0]
 
 
 def _exec_field(*args):

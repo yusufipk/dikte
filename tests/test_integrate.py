@@ -361,6 +361,18 @@ class Linux(Home):
         self.assertIn(f"Exec={second} --autostart",
                       (self.autostart / "dikte.desktop").read_text())
 
+    def test_an_entry_is_judged_by_the_program_it_runs(self):
+        alive = self.home / "Dikte.AppImage"
+        alive.touch()
+        program = integrate._program
+        self.assertEqual(program([str(alive), "--autostart"]), str(alive))
+        self.assertEqual(program(["/usr/bin/env", "A=1", "/gone/Dikte.AppImage"]),
+                         "/gone/Dikte.AppImage")
+        self.assertEqual(program(["env", "/gone/x"]), "/gone/x")
+        self.assertIsNone(program([]))
+        with mock.patch("shutil.which", return_value=str(alive)):
+            self.assertEqual(program(["dikte", "%U"]), str(alive))
+
     def test_it_stands_aside_for_a_checkout_that_install_sh_set_up(self):
         checkout = self.home / "src" / "dikte" / "__main__.py"
         checkout.parent.mkdir(parents=True)
