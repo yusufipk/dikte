@@ -53,6 +53,7 @@ import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
@@ -83,6 +84,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -432,7 +434,7 @@ private fun ImportCard() {
 /** Where each step can run; the first is the default. */
 private fun engines(role: Role) = when (role) {
     Role.TRANSCRIBE -> listOf(Engine.CLOUD, Engine.PHONE)
-    Role.CLEANUP -> listOf(Engine.CLOUD)
+    Role.CLEANUP -> listOf(Engine.CLOUD, Engine.NANO)
 }
 
 @Composable
@@ -452,19 +454,31 @@ private fun StepCard(settings: Settings, role: Role) {
             }
         }
         if (!enabled) return@Section
+        val nano by Nano.status.collectAsState()
+        if (Engine.NANO in choices) LaunchedEffect(Unit) { Nano.refresh() }
         if (choices.size > 1) {
             val labels = mapOf(
                 Engine.CLOUD to stringResource(R.string.engine_cloud),
+                Engine.NANO to stringResource(R.string.engine_nano),
                 Engine.PHONE to stringResource(R.string.engine_phone),
             )
             val unsupported = stringResource(R.string.engine_phone_unsupported)
-            Segmented(choices, engine, { labels.getValue(it) },
-                disabled = { if (it == Engine.PHONE && !Device.nativeSupported) unsupported else null }) {
+            val noNano = stringResource(R.string.nano_unavailable)
+            // Gemini Nano is offered only once the phone says it has it.
+            Segmented(choices, engine, { labels.getValue(it) }, disabled = {
+                when {
+                    it == Engine.PHONE && !Device.nativeSupported -> unsupported
+                    it == Engine.NANO && engine != Engine.NANO &&
+                        (nano == null || nano == NanoStatus.UNAVAILABLE) -> noNano
+                    else -> null
+                }
+            }) {
                 settings.setEngine(role, it); engine = it
             }
         }
         when (engine) {
             Engine.PHONE -> ModelPicker(settings, ModelKind.WHISPER)
+            Engine.NANO -> NanoRow(nano)
             else -> CloudFields(settings, role, provider) { provider = it }
         }
     }
@@ -489,6 +503,56 @@ private fun CloudFields(settings: Settings, role: Role, provider: Provider, pick
             if (role == Role.TRANSCRIBE && provider == Provider.OPENROUTER) {
                 Field(R.string.backup_model, settings.backupModel) { settings.backupModel = it }
             }
+        }
+    }
+}
+
+/** Gemini Nano's state on this phone, with the system's download when it offers one. */
+@Composable
+private fun NanoRow(status: NanoStatus?) {
+    val scope = rememberCoroutineScope()
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Classic.base)
+            .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(when (status) {
+                NanoStatus.AVAILABLE -> R.string.nano_ready
+                NanoStatus.DOWNLOADABLE -> R.string.nano_download
+                NanoStatus.DOWNLOADING -> R.string.nano_downloading
+                else -> R.string.nano_unavailable
+            }),
+            Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
+            color = if (status == NanoStatus.UNAVAILABLE) MaterialTheme.colorScheme.error else Classic.text,
+        )
+        InfoTip(stringResource(R.string.nano_foreground_tip))
+        when (status) {
+            NanoStatus.AVAILABLE -> Icon(Icons.Outlined.CheckCircle, null, tint = Classic.accent,
+                modifier = Modifier.padding(12.dp).size(24.dp))
+            NanoStatus.DOWNLOADABLE -> IconButton({ scope.launch { Nano.download() } }) {
+                Icon(Icons.Outlined.Download, stringResource(R.string.model_download), tint = Classic.accent)
+            }
+            NanoStatus.DOWNLOADING, null -> CircularProgressIndicator(
+                Modifier.padding(14.dp).size(20.dp), strokeWidth = 2.dp, color = Classic.accent)
+            NanoStatus.UNAVAILABLE -> Unit
+        }
+    }
+}
+
+/** An info icon whose text shows on a tap: the details a control keeps off the screen. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun InfoTip(text: String) {
+    val state = rememberTooltipState(isPersistent = true)
+    val scope = rememberCoroutineScope()
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(text) } },
+        state = state,
+    ) {
+        IconButton({ scope.launch { state.show() } }) {
+            Icon(Icons.Outlined.Info, text, tint = Classic.outline, modifier = Modifier.size(20.dp))
         }
     }
 }

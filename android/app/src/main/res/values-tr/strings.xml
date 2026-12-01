@@ -70,4 +70,14 @@
     <string name="error_local_no_model">Önce modeli Dikte\'de indir.</string>
     <string name="error_local_memory">Model için yeterli boş bellek yok.</string>
     <string name="error_local_failed">Telefondaki model çalışmadı.</string>
+    <string name="nano_unavailable">Gemini Nano bu telefonda yok.</string>
+    <string name="nano_ready">Bu telefonda hazır</string>
+    <string name="nano_download">Gemini Nano\'yu indir</string>
+    <string name="nano_downloading">İndiriliyor</string>
+    <string name="nano_foreground_tip">Android, Gemini Nano\'yu yalnızca Dikte ekrandayken çalıştırır. Başka bir uygulamanın üstünde metin duyulduğu gibi kopyalanır.</string>
+    <string name="notice_foreground">Gemini Nano yalnızca Dikte açıkken çalışır. Duyulduğu gibi kopyalandı.</string>
+    <string name="notice_unavailable">Telefonda düzenleme kullanılamıyor. Duyulduğu gibi kopyalandı.</string>
+    <string name="notice_no_model">Düzenleme modeli indirilmemiş. Duyulduğu gibi kopyalandı.</string>
+    <string name="notice_memory">Düzenlemek için bellek yetmedi. Duyulduğu gibi kopyalandı.</string>
+    <string name="notice_failed">Düzenleme yapılamadı. Duyulduğu gibi kopyalandı.</string>
 </resources>

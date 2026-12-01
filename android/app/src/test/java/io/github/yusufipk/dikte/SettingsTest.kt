@@ -17,6 +17,16 @@ class SettingsTest {
         val s = settings.snapshot()
         assertEquals(Engine.CLOUD, s.transcribeEngine)
         assertEquals(LocalModel.WHISPER_BASE, s.whisperModel)
+        assertEquals(Engine.CLOUD, s.cleanupEngine)
+        assertEquals(Cleanup.Cloud(s.cleanup), Cleanup.of(s))
+    }
+
+    @Test fun anImportedCleanupServiceReplacesNano() {
+        val settings = settings
+        settings.setEngine(Role.CLEANUP, Engine.NANO)
+        assertEquals(Cleanup.Nano, Cleanup.of(settings.snapshot()))
+        settings.store(Role.CLEANUP, Endpoint(Provider.OPENAI, Provider.OPENAI.baseUrl, "k", "gpt"))
+        assertEquals(Engine.CLOUD, settings.snapshot().cleanupEngine)
     }
 
     @Test fun thePhoneIsUsedOnceChosen() {
