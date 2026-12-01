@@ -95,7 +95,7 @@ try { $stream.CopyTo($binary) } finally { $binary.Dispose(); $stream.Dispose(); 
 # 4. Portable build ---------------------------------------------------------
 $portableFile = Join-Path $dist 'portable'
 New-Item -ItemType File $portableFile | Out-Null
-$zipPath = "dist/Dikte-$version-x64-portable.zip"
+$zipPath = Join-Path $out "Dikte-$version-x64-portable.zip"
 Compress-Archive -Path (Join-Path $dist '*') -DestinationPath $zipPath
 Remove-Item $portableFile
 
@@ -114,3 +114,4 @@ if (-not (Test-Path $iscc)) {
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
 
 Write-Host "dist\Dikte-$version-x64-setup.exe"
+Write-Host "dist\Dikte-$version-x64-portable.zip"

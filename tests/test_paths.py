@@ -17,7 +17,10 @@ from dikte import config as cfg
 from dikte import ggml
 from dikte import paths
 
+
 class TestPortableMode(unittest.TestCase):
+    """Settings and data beside a build that carries a `portable` marker."""
+
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
@@ -39,7 +42,15 @@ class TestPortableMode(unittest.TestCase):
 
     def test_is_portable_true_when_marker_exists(self):
         (self.install_dir / "portable").touch()
-        self.assertTrue(paths.is_portable())
+        with mock.patch.object(paths.sys, "frozen", True, create=True):
+            self.assertTrue(paths.is_portable())
+
+    def test_a_marker_beside_a_plain_interpreter_is_ignored(self):
+        """From a checkout the executable is Python itself, and a stray file
+        beside it must not move a developer's settings."""
+        (self.install_dir / "portable").touch()
+        with mock.patch.object(paths.sys, "frozen", False, create=True):
+            self.assertFalse(paths.is_portable())
 
     def test_directories(self):
         with mock.patch.object(paths, "is_portable", lambda: True):
@@ -53,6 +64,7 @@ class TestPortableMode(unittest.TestCase):
             with mock.patch.object(paths, "get_install_dir", lambda: pathlib.Path("dikte")):
                 cache_dir = paths.cache_dir()
                 self.assertEqual(cache_dir.as_posix(), "dikte/portable_data/local/cache")
+
 
 class Directories(unittest.TestCase):
     """Spelled with forward slashes throughout.

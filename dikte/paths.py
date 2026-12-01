@@ -112,12 +112,22 @@ def scratch_dir(platform=None):
             pass
     return str(work)
 
+
 def get_install_dir():
     """Return the directory containing the current interpreter or packaged executable."""
     return pathlib.Path(sys.executable).resolve().parent
 
+
 def is_portable():
-    """Return whether a `portable` marker file exists beside the executable."""
-    return (get_install_dir() / "portable").is_file()
+    """Return whether this is a build with a `portable` marker beside it.
+
+    Only a build: from a checkout the executable is the Python interpreter,
+    and a stray file next to it must not move a developer's settings.
+    In portable mode the `platform` argument of the functions above is
+    ignored, since the folder beside the executable is the same everywhere.
+    """
+    return (bool(getattr(sys, "frozen", False))
+            and (get_install_dir() / "portable").is_file())
+
 
 CONFIG_DIR, DATA_DIR = directories()
