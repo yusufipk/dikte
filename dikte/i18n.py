@@ -1362,6 +1362,27 @@ TR = {
     # --- interface overhaul (sidebar, chips, list pages) --------------------
     "Replace selection": "Seçimi değiştir",
     "Close": "Kapat",
+    "Phone": "Telefon",
+    "Android app": "Android uygulaması",
+    "Show QR code": "QR kodunu göster",
+    "Scan it with Scan QR in the Android app to give the phone these "
+    "providers, keys, models and dictionary.":
+        "Android uygulamasında QR tara ile okutunca telefon bu sağlayıcıları, "
+        "anahtarları, modelleri ve sözlüğü alır.",
+    "Transfer to the phone": "Telefona aktar",
+    "In Dikte on the phone, tap Scan QR. The code holds your API keys, so do "
+    "not share a picture of it.":
+        "Telefonda Dikte'de QR tara'ya dokun. Kod API anahtarlarını taşır, "
+        "fotoğrafını paylaşma.",
+    "The dictionary is too long for one code and was left out.":
+        "Sözlük tek koda sığmadığı için dışarıda kaldı.",
+    "Unsaved changes are not in the code.": "Kaydedilmemiş değişiklikler koda girmez.",
+    "The phone cannot use this machine's transcription setting; it keeps its own.":
+        "Telefon bu bilgisayarın yazıya dökme ayarını kullanamaz, kendi ayarında kalır.",
+    "The phone cannot use this machine's cleanup setting; it keeps its own.":
+        "Telefon bu bilgisayarın temizleme ayarını kullanamaz, kendi ayarında kalır.",
+    "The phone knows only Turkish and English; it keeps its own language.":
+        "Telefon yalnızca Türkçe ve İngilizce bilir, kendi dilinde kalır.",
     "OK": "Tamam",
     "Models": "Modeller",
     "Editing": "Düzenleme",
