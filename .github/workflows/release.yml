@@ -178,6 +178,7 @@ jobs:
           Start Menu entry, a `dikte` command and, unless you untick it, a start
           at sign-in. It is not signed either, so SmartScreen offers only "Don't
           run" until you press More info. Add/Remove Programs uninstalls it.
+          The portable zip runs from any folder and keeps its settings beside it.
 
           Android: install Dikte-android.apk, allowing installs from your browser
           or file manager when asked. `dikte phone` shows your desktop settings
