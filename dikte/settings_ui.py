@@ -2840,7 +2840,7 @@ class SettingsWindow(QDialog):
                 self.meeting_provider.addItem(t("This machine") if value == "local"
                                               else t(label), value)
         self.meeting_provider.setToolTip(t(
-            "Custom server and local models use the targets set under API and models."
+            "Custom server and local models use the targets set under Models."
         ))
         self.meeting_provider.setAccessibleName(t("Provider"))
         LocalModelBox._fit_popup(self.meeting_provider)
@@ -4727,11 +4727,16 @@ class SettingsWindow(QDialog):
                                         provider == "codex")
         self.cleanup_form.setRowVisible(self.cleanup_agy_model,
                                         provider == "agy")
+        local = "local" in (provider, minutes)
         self.cleanup_advanced_form.setRowVisible(self.cleanup_reasoning,
                                                  provider != "local")
-        self.cleanup_advanced_form.setRowVisible(self.local_llm_reasoning,
-                                                 provider == "local")
-        local = "local" in (provider, minutes)
+        self.cleanup_advanced_form.setRowVisible(self.local_llm_reasoning, local)
+        # Both Thinking rows on screen (hosted cleanup, minutes on this machine):
+        # the local one says whose it is.
+        label = self.cleanup_advanced_form.labelForField(self.local_llm_reasoning)
+        if label is not None:
+            label.setText(t("Thinking (this machine)") if provider != "local"
+                          else t("Thinking"))
         self.cleanup_form.setRowVisible(self.local_llm, local)
         self.cleanup_form.setRowVisible(self.local_llm_options, local)
         self._sync_local_rows()

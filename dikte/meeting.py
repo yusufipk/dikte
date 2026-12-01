@@ -217,7 +217,10 @@ class MeetingPipeline(QObject):
                              conf["min_voiced_seconds"])
 
     def _cleanup(self, transcript):
-        conf = self.conf
+        # One snapshot for the check below and every block after it, so that
+        # saving Settings mid-run cannot route the rest of the blocks elsewhere.
+        conf = copy(self.conf)
+        conf.data = dict(conf.data)
         # A meeting transcript is other people's words, and Antigravity cannot
         # be kept from using tools while it reads one; the minutes refuse it
         # for the same reason (cleanup.MEETING_PROVIDERS).

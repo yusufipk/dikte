@@ -577,6 +577,7 @@ class Settings(DikteTest):
         self.assertFalse(window.cleanup_form.isRowVisible(window.local_llm))
         window._select_data(window.meeting_provider, "local")
         self.assertTrue(window.cleanup_form.isRowVisible(window.local_llm))
+        self.assertTrue(window.cleanup_advanced_form.isRowVisible(window.local_llm_reasoning))
         window._select_data(window.meeting_provider, "custom")
         self.assertTrue(window.cleanup_form.isRowVisible(window.cleanup_custom_box))
         self.assertFalse(window.cleanup_form.isRowVisible(window.local_llm))

@@ -816,8 +816,9 @@ TR = {
 
     # --- settings: meeting --------------------------------------------------
     "Minutes": "Tutanaklar",
-    "Custom server and local models use the targets set under API and models.":
-        "Özel sunucu ve yerel modeller, API ve modeller sekmesinde seçilen hedefleri kullanır.",
+    "Custom server and local models use the targets set under Models.":
+        "Özel sunucu ve yerel modeller, Modeller sekmesinde seçilen hedefleri kullanır.",
+    "Thinking (this machine)": "Düşünme (bu bilgisayar)",
     "Sound": "Ses",
     "Same as dictation": "Diktedekiyle aynı",
     "Current output": "Geçerli çıkış",
