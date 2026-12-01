@@ -200,6 +200,10 @@ class _ProfileLookup:
             return self._choice
 
 
+# How long `record --seconds` waits past its seconds for a microphone that
+# has not delivered any sound yet before it gives up on the recording.
+MIC_OPEN_GRACE = 5.0
+
 class Dikte:
     def __init__(self, app):
         self.app = app
@@ -239,6 +243,9 @@ class Dikte:
         # Which recording is the current one, so a timer set for the run that
         # started it cannot stop the one that came after.
         self._run_id = 0
+        # Whether the current recording has had its first block of sound. See
+        # _on_level.
+        self._heard = False
         # Dictations handed to the pipeline and not yet out of it. More than
         # one is normal: the microphone is free while a transcript is being
         # cleaned up, so the next dictation can already be spoken, and it then
@@ -700,7 +707,8 @@ class Dikte:
             seconds = float(request.get("seconds") or 0)
             if seconds > 0 and self.state == RECORDING:
                 run = self._run_id
-                QTimer.singleShot(int(seconds * 1000), lambda: self._auto_stop(run))
+                QTimer.singleShot(int(seconds * 1000),
+                                  lambda: self._auto_stop(run, seconds))
         # Armed only when the request actually moved this run along: a request
         # that no-opped (the microphone held by the other one, or nothing to
         # stop) must not leave a preference behind for some later, unrelated
@@ -772,10 +780,34 @@ class Dikte:
             window.refresh_results()
             window.refresh()
 
-    def _auto_stop(self, run):
-        """The end of a `record --seconds`, if that recording is still the one."""
-        if self._run_id == run and self.state == RECORDING:
+    def _auto_stop(self, run, seconds):
+        """The end of a `record --seconds`, if that recording is still the one.
+
+        Armed at the key press, but the clock starts at the first block of
+        sound (see _on_level), so a recording that started late is given the
+        rest of its seconds, and one shorter than the microphone takes to open
+        waits for it. A microphone that never opens is given up on
+        MIC_OPEN_GRACE seconds later. A paused recording stops on time, as it
+        always has: a script waiting on the reply is not held by the pause.
+        """
+        if self._run_id != run or self.state != RECORDING:
+            return
+        if self.paused:
             self.stop()
+            return
+        if not self._heard:
+            # Before the first block self.elapsed still counts from the key press.
+            if self.elapsed.elapsed() / 1000.0 < seconds + MIC_OPEN_GRACE:
+                QTimer.singleShot(100, lambda: self._auto_stop(run, seconds))
+                return
+            self.stop()
+            return
+        left = seconds - self._recorded_seconds()
+        if left > 0.05:
+            QTimer.singleShot(int(left * 1000),
+                              lambda: self._auto_stop(run, seconds))
+            return
+        self.stop()
 
     def status(self):
         return {
@@ -910,7 +942,6 @@ class Dikte:
         if not self.recorder.active:
             return
         self._set_state(RECORDING)
-        self.cues.play("start")
 
     def start_ask(self):
         if self.ask_state != IDLE or self.recording:
@@ -925,7 +956,6 @@ class Dikte:
         if not self.recorder.active:
             return
         self._set_ask_state(RECORDING)
-        self.cues.play("start")
 
     def start_assist(self):
         """Read the selection, then record what to do with it."""
@@ -949,7 +979,6 @@ class Dikte:
             self._drop_grab()
             return
         self._set_ask_state(RECORDING)
-        self.cues.play("start")
         self._watch_grab(self.assist_grab)
 
     def _watch_grab(self, grab):
@@ -1056,6 +1085,7 @@ class Dikte:
         self.recorder_owner = owner
         self._stop_held_since = None
         self._run_id += 1
+        self._heard = False
         self._clear_pause()
         self.elapsed.restart()
         self.ticker.start()
@@ -1258,6 +1288,22 @@ class Dikte:
         return self.ask_overlay if self.recorder_owner == ASK else self.overlay
 
     def _on_level(self, level):
+        if (not self._heard and self.recording and not self.paused
+                and getattr(self, "_stop_held_since", None) is None):
+            # The first block of sound, which is when the microphone starts
+            # hearing: ffmpeg takes about a second to open a Windows device. The
+            # cue says to speak, so it waits for this rather than the key press,
+            # and the clock starts here so it counts what is being recorded.
+            # Nothing was taken in before this, so no pause before it counts.
+            # A block that was already on its way when the recording was
+            # paused or its stop held does not count: the clock would restart
+            # under a pause, and the cue would follow the stop cue.
+            # On a system whose cue comes out of the speakers, the microphone
+            # now hears it; that is the price of a cue that means "speak now".
+            self._heard = True
+            self.elapsed.restart()
+            self._paused_ms = 0
+            self.cues.play("start")
         self._recording_overlay().push_level(level)
 
     def _tick(self):
