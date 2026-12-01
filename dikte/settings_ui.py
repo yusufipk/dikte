@@ -3274,8 +3274,8 @@ class SettingsWindow(QDialog):
     def _history_tab(self):
         """The history as one list, the page's whole width and height, with
         the search over it. Each row is the tool: its copy button, its More
-        menu, Ctrl+C, a double click or Enter. There is no reader: Open puts
-        an entry in a window of its own."""
+        menu, Ctrl+C, a double click or Enter. Open puts an entry in a window
+        of its own; a wide home window reads it beside the list instead."""
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
