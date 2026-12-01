@@ -105,8 +105,7 @@ def run(text, conf, system_prompt, timeout=180, aborter=None, *, role="cleanup")
             preset=target.preset, aborter=aborter,
         )
     if name == "local":
-        local_timeout = timeout if minutes else max(timeout, api.LOCAL_TIMEOUT)
-        return _local(text, conf, system_prompt, local_timeout, aborter)
+        return _local(text, conf, system_prompt, timeout, aborter)
     if name == "agy":
         return _agy(text, conf, system_prompt, timeout)
     runner = {"claude": _claude, "codex": _codex}[name]
@@ -118,7 +117,8 @@ def _local(text, conf, system_prompt, timeout, aborter=None):
     """llama.cpp, on this machine, answering the request OpenRouter answers.
 
     No key and no bill, and the address does not exist until the server is up,
-    which is what starting it here is for.
+    which is what starting it here is for. The timeout is the hosted one raised:
+    the only thing being spent is time.
     """
     service = t("Local model")
     try:
@@ -129,7 +129,7 @@ def _local(text, conf, system_prompt, timeout, aborter=None):
                 text, "", conf["local_llm_model"], system_prompt,
                 reasoning=conf["local_llm_reasoning"],
                 base_url=api.serving(ggml.llm),
-                timeout=timeout,
+                timeout=max(timeout, api.LOCAL_TIMEOUT),
                 provider="local-llm", service=service, aborter=aborter,
                 # The ceiling is only a ceiling while it sits under what the
                 # server was started with; above that the context is what stops

@@ -520,6 +520,9 @@ DEFAULTS = {
     "cleanup_reasoning": "",        # empty -> whatever the model does by default
 
     # --- llama.cpp, on this machine -----------------------------------------
+    # Minutes set to this machine reuse this model. Cleanup is punctuation and
+    # filler words, which a small model does in a moment; the minutes are a
+    # summary of an hour, which a small model or a small context may not fit.
     "local_llm_model": "",          # a file name, e.g. gemma-3-4b-it-Q4_K_M.gguf
     # Where the model list is read from; the settings window offers the
     # publishers ggml.py knows of and takes any other one that is typed in.

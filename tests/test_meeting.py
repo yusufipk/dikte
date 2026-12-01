@@ -367,6 +367,16 @@ class Pipeline(DikteTest):
         self.run_pipeline(minutes="We agreed to ship.")
         self.assertEqual(cfg.read_meetings()[0]["title"], "Meeting")
 
+    def test_antigravity_never_cleans_a_meeting_transcript(self):
+        """Other people's words, and an agent whose tools stay on."""
+        self.conf["cleanup_provider"] = "agy"
+        self.conf["meeting_cleanup"] = True
+        with mock.patch.object(meeting.cleanup, "_agy") as agy:
+            done, failures = self.run_pipeline()
+        agy.assert_not_called()
+        self.assertEqual(failures, [])
+        self.assertTrue(done)
+
     def test_an_unexpected_error_marks_the_meeting_failed(self):
         self.conf["meeting_cleanup"] = False
         worker = meeting.MeetingPipeline(self.conf)

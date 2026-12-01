@@ -865,16 +865,20 @@ TR = {
         "toplantıyı aklında tutup neyin gerçekten karara bağlandığını çıkarmak "
         "zorunda.",
     "Clean the transcript up first": "Önce transkripti temizle",
-    "Uses the transcript cleanup provider before writing minutes, including "
-    "Antigravity if selected. Keeps timestamps and speaker labels.":
-        "Tutanak yazılmadan önce transkript, Antigravity de dahil olmak üzere "
-        "seçili temizleme sağlayıcısına gönderilir. Zaman damgaları ve konuşmacı "
-        "etiketleri korunur.",
+    "Runs the cleanup model over the transcript before the minutes are "
+    "written, keeping the timestamps and the speaker labels. Skipped when "
+    "cleanup runs through Antigravity, which cannot be kept from using tools.":
+        "Tutanak yazılmadan önce transkripti temizleme modelinden geçirir; zaman "
+        "damgaları ve konuşmacı etiketleri korunur. Temizlik Antigravity ile "
+        "yapılıyorsa atlanır, çünkü onun araç kullanması engellenemiyor.",
     "Recording": "Kayıt",
     "Opening the microphone…": "Mikrofon açılıyor…",
     " min": " dk",
     "Longest meeting": "En uzun toplantı",
-    "Keep the recording": "Ses kaydını sakla",
+    "Cleanup skipped, Antigravity cannot be kept from using tools.":
+        "Temizlik atlandı, Antigravity'nin araç kullanması engellenemiyor.",
+    "Keep the recording after the minutes are written":
+        "Tutanak çıktıktan sonra ses kaydını sakla",
     "A run that fails keeps its recording either way, so it can be tried again "
     "from the Minutes tab. This is about the ones that worked.":
         "Başarısız olan bir işlemin kaydı zaten saklanır, Tutanaklar sekmesinden "

@@ -165,7 +165,7 @@ class Minutes(DikteTest):
         self.assertEqual(call.call_args.kwargs["timeout"], 600)
         self.assertEqual(cleanup.model(conf, role="meeting"), "minutes-capable")
 
-    def test_local_minutes_keep_the_local_model_settings_but_use_600_seconds(self):
+    def test_local_minutes_keep_the_local_model_settings_and_its_long_timeout(self):
         conf = self.config(meeting_provider="local", meeting_reasoning="high",
                            local_llm_model="local.gguf", local_llm_reasoning="none")
         with mock.patch.object(api, "serving", return_value="http://localhost/v1"), \
@@ -174,7 +174,7 @@ class Minutes(DikteTest):
         self.assertEqual(call.call_args.args[2], "local.gguf")
         self.assertEqual(call.call_args.kwargs["provider"], "local-llm")
         self.assertEqual(call.call_args.kwargs["reasoning"], "none")
-        self.assertEqual(call.call_args.kwargs["timeout"], 600)
+        self.assertEqual(call.call_args.kwargs["timeout"], api.LOCAL_TIMEOUT)
         self.assertEqual(cleanup.model(conf, role="meeting"), "local.gguf")
 
     def test_unsupported_minutes_provider_never_receives_the_transcript(self):

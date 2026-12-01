@@ -218,6 +218,12 @@ class MeetingPipeline(QObject):
 
     def _cleanup(self, transcript):
         conf = self.conf
+        # A meeting transcript is other people's words, and Antigravity cannot
+        # be kept from using tools while it reads one; the minutes refuse it
+        # for the same reason (cleanup.MEETING_PROVIDERS).
+        if cleanup.provider(conf) == "agy":
+            self._say(t("Cleanup skipped, Antigravity cannot be kept from using tools."))
+            return transcript
         prompt = conf.cleanup_prompt(with_timestamps=True, with_speakers=True)
         out = []
         blocks = filetranscribe.split_text(transcript, True)

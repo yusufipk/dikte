@@ -1463,9 +1463,8 @@ class SettingsWindow(QDialog):
         """The boxes that hold a short choice or a number, which share one
         width: every fixed list but the ones naming a device or a model file,
         whose entries are as long as somebody else decided."""
-        stretch = {self.mic, self.local_device, self.meeting_mic,
-                   self.meeting_system, self.meeting_provider, self.meeting_language,
-                   self.meeting_reasoning, self.meeting_max_minutes}
+        stretch = {self.mic, self.meeting_mic, self.meeting_system, self.local_device,
+                   self.meeting_provider}
         boxes = []
         for box in self.tabs.findChildren((QComboBox, QSpinBox)):
             if box in stretch or isinstance(box.parentWidget(), QSpinBox):
@@ -1691,7 +1690,8 @@ class SettingsWindow(QDialog):
         """
         local = ggml.state() if local is None else local
         stt = (self.transcribe_provider.currentData() or "local") == "local"
-        cleaner = (self.cleanup_provider.currentData() or "openrouter") == "local"
+        cleaner = "local" in ((self.cleanup_provider.currentData() or "openrouter"),
+                              self._minutes_provider())
         self.stt_form.setRowVisible(
             self.local_state, stt and ggml.accel_kind(local.get("whisper", {})) != "off")
         self.cleanup_form.setRowVisible(
@@ -2497,7 +2497,13 @@ class SettingsWindow(QDialog):
         self.local_box.setVisible(
             (self.transcribe_provider.currentData() or "local") == "local"
             or (self.cleanup_provider.currentData() or "openrouter") == "local"
+            or self._minutes_provider() == "local"
         )
+
+    def _minutes_provider(self):
+        """The minutes provider chosen on screen, or "" before that box exists."""
+        combo = getattr(self, "meeting_provider", None)
+        return (combo.currentData() or "") if combo is not None else ""
 
     def _prompt_tab(self):
         # Two jobs, two sets of rules: dictation is rewritten for reading, an
@@ -2850,7 +2856,7 @@ class SettingsWindow(QDialog):
 
         self.meeting_codex_model = QComboBox()
         self.meeting_codex_model.setEditable(True)
-        self.meeting_codex_model.addItems([t("Default")] + CODEX_MODELS)
+        self.meeting_codex_model.addItems([t("Codex's own default")] + CODEX_MODELS)
         self.meeting_codex_model.setToolTip(_typed_model_note("Codex"))
 
         self._meeting_models = {
@@ -2869,7 +2875,6 @@ class SettingsWindow(QDialog):
         models_form.addRow(t("Provider"), model_row)
 
         self.meeting_reasoning = QComboBox()
-        self.meeting_reasoning.setMaximumWidth(widgets.SELECT_WIDTH)
         for label, value in REASONING_LEVELS:
             self.meeting_reasoning.addItem(t(label), value)
         self.meeting_reasoning.setToolTip(t(
@@ -2877,15 +2882,15 @@ class SettingsWindow(QDialog):
             "whole meeting in its head and work out what was actually decided."
         ))
         self.meeting_language = QComboBox()
-        self.meeting_language.setMaximumWidth(widgets.SELECT_WIDTH)
         self.meeting_language.addItem(t("Same as dictation"), "")
         for label, code in LANGUAGES:
             self.meeting_language.addItem(t(label), code)
         models_form.addRow(t("Speech language"), self.meeting_language)
         self.meeting_cleanup = QCheckBox(t("Clean the transcript up first"))
         self.meeting_cleanup.setToolTip(t(
-            "Uses the transcript cleanup provider before writing minutes, including "
-            "Antigravity if selected. Keeps timestamps and speaker labels."
+            "Runs the cleanup model over the transcript before the minutes are "
+            "written, keeping the timestamps and the speaker labels. Skipped when "
+            "cleanup runs through Antigravity, which cannot be kept from using tools."
         ))
         models_form.addRow("", self.meeting_cleanup)
         self.meeting_advanced, reasoning_form = self._advanced(
@@ -2897,18 +2902,19 @@ class SettingsWindow(QDialog):
 
         recording, recording_form = self._section(t("Recording"))
         self.meeting_max_minutes = QSpinBox()
-        self.meeting_max_minutes.setMaximumWidth(widgets.SELECT_WIDTH)
         self.meeting_max_minutes.setRange(5, 600)
         self.meeting_max_minutes.setSuffix(t(" min"))
         recording_form.addRow(t("Longest meeting"), self.meeting_max_minutes)
-        self.meeting_keep_audio = QCheckBox(t("Keep the recording"))
+        self.meeting_keep_audio = QCheckBox(
+            t("Keep the recording after the minutes are written"))
         self.meeting_keep_audio.setToolTip(t(
             "A run that fails keeps its recording either way, so it can be tried "
             "again from the Minutes tab. This is about the ones that worked."
         ))
         recording_form.addRow("", self.meeting_keep_audio)
         self._shortcut_link(recording_form, "meeting", t("Shortcut"))
-        for form in (sources_form, people_form, models_form, recording_form, reasoning_form):
+        # The provider and its model share a row, which wraps when narrow.
+        for form in (models_form, reasoning_form):
             form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         # Wide: paired by height, sound beside the recording limits and the
         # people beside the minutes. Narrow: the order the page always had.
@@ -2921,6 +2927,8 @@ class SettingsWindow(QDialog):
             combo.setVisible(provider == name)
         self.meeting_model_fields.setVisible(provider in self._meeting_models)
         self.meeting_advanced.setVisible(provider != "local")
+        if hasattr(self, "cleanup_provider"):
+            self._cleanup_provider_changed()
 
     @staticmethod
     def _card(*children, spacing=8):
@@ -3778,7 +3786,7 @@ class SettingsWindow(QDialog):
         self.meeting_model.setCurrentText(conf["meeting_model"])
         self.meeting_claude_model.setCurrentText(conf["meeting_claude_model"])
         self.meeting_codex_model.setCurrentText(
-            conf["meeting_codex_model"] or t("Default"))
+            conf["meeting_codex_model"] or t("Codex's own default"))
         self._meeting_provider_changed()
         self._select_data(self.meeting_reasoning, conf["meeting_reasoning"])
         self._select_data(self.meeting_language, conf["meeting_language"])
@@ -3975,7 +3983,7 @@ class SettingsWindow(QDialog):
                                         or cfg.DEFAULTS["meeting_claude_model"])
         codex_meeting_model = self.meeting_codex_model.currentText().strip()
         conf["meeting_codex_model"] = (
-            "" if codex_meeting_model == t("Default") else codex_meeting_model
+            "" if codex_meeting_model == t("Codex's own default") else codex_meeting_model
         )
         conf["meeting_reasoning"] = self.meeting_reasoning.currentData() or ""
         conf["meeting_language"] = self.meeting_language.currentData() or ""
@@ -4331,8 +4339,7 @@ class SettingsWindow(QDialog):
                       self.meeting_codex_model):
             current = combo.currentText()
             combo.clear()
-            default = t("Default") if combo is self.meeting_codex_model else t("Codex's own default")
-            combo.addItem(default, "")
+            combo.addItem(t("Codex's own default"), "")
             for name in models:
                 combo.addItem(name, name)
             combo.setCurrentText(current)
@@ -4707,7 +4714,11 @@ class SettingsWindow(QDialog):
 
     def _cleanup_provider_changed(self):
         provider = self.cleanup_provider.currentData() or "openrouter"
-        self.cleanup_form.setRowVisible(self.cleanup_custom_box, provider == "custom")
+        # Minutes on the custom server or this machine use the targets set here,
+        # so those rows stay on screen for them too.
+        minutes = self._minutes_provider()
+        self.cleanup_form.setRowVisible(self.cleanup_custom_box,
+                                        "custom" in (provider, minutes))
         self.cleanup_form.setRowVisible(self.cleanup_model_row,
                                         provider == "openrouter")
         self.cleanup_form.setRowVisible(self.cleanup_claude_model,
@@ -4720,8 +4731,9 @@ class SettingsWindow(QDialog):
                                                  provider != "local")
         self.cleanup_advanced_form.setRowVisible(self.local_llm_reasoning,
                                                  provider == "local")
-        self.cleanup_form.setRowVisible(self.local_llm, provider == "local")
-        self.cleanup_form.setRowVisible(self.local_llm_options, provider == "local")
+        local = "local" in (provider, minutes)
+        self.cleanup_form.setRowVisible(self.local_llm, local)
+        self.cleanup_form.setRowVisible(self.local_llm_options, local)
         self._sync_local_rows()
         self._refresh_local_box()
         self._place_keys()

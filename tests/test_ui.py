@@ -562,7 +562,7 @@ class Settings(DikteTest):
                 self.assertEqual(shown, [provider] if provider in window._meeting_models else [])
                 self.assertEqual(window.meeting_advanced.isHidden(), provider == "local")
         window.meeting_claude_model.setCurrentText("opus")
-        self.assertEqual(window.meeting_codex_model.currentText(), t("Default"))
+        self.assertEqual(window.meeting_codex_model.currentText(), t("Codex's own default"))
         window._save()
         saved = cfg.Config()
         self.assertEqual(saved["meeting_provider"], "codex")
@@ -570,11 +570,16 @@ class Settings(DikteTest):
         self.assertEqual(saved["meeting_claude_model"], "opus")
         self.assertEqual(saved["cleanup_provider"], "agy")
 
-
-
-
-
-
+    def test_minutes_on_this_machine_show_the_local_model_rows(self):
+        """Cleanup elsewhere, minutes on this machine: the model they run on
+        still has to be choosable."""
+        window = self.window(self.config(cleanup_provider="claude"))
+        self.assertFalse(window.cleanup_form.isRowVisible(window.local_llm))
+        window._select_data(window.meeting_provider, "local")
+        self.assertTrue(window.cleanup_form.isRowVisible(window.local_llm))
+        window._select_data(window.meeting_provider, "custom")
+        self.assertTrue(window.cleanup_form.isRowVisible(window.cleanup_custom_box))
+        self.assertFalse(window.cleanup_form.isRowVisible(window.local_llm))
 
     def test_custom_presets_keep_their_models_and_share_keys(self):
         window = self.window(self.config())
