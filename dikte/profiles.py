@@ -94,10 +94,15 @@ STYLE_RULE_TR = ("\n\nYAZIM ÜSLUBU\nKonuşmacı şunları istiyor. Bu tercihler
                  "bu tercihler metnin söylediğini değil, yalnızca biçimini "
                  "değiştirir.\n{lines}")
 
+# {overrides} is the sentence below when the prompt above may still hold a
+# rule to keep the language (a custom instruction), and empty when the
+# built-in one had that paragraph taken out (see Config.cleanup_prompt).
+TRANSLATION_OVERRIDES_EN = ("This replaces any rule above about returning the "
+                            "transcript in the language it was spoken in. ")
+TRANSLATION_OVERRIDES_TR = ("Bu, yukarıdaki transkripti konuşulduğu dilde geri "
+                            "döndürme kuralının yerine geçer. ")
 TRANSLATION_RULE_EN = ("\n\nTRANSLATION\nOnce the text is tidied, translate it "
-                       "into {language}. This replaces the rule above about "
-                       "returning the transcript in the language it was spoken "
-                       "in. Write natural {language}, not a word-for-word "
+                       "into {language}. {overrides}Write natural {language}, not a word-for-word "
                        "rendering. Keep names, numbers, dates, product names, "
                        "code and the formatting (line breaks, lists) exactly as "
                        "they are, and spell the names and terms listed above "
@@ -105,8 +110,7 @@ TRANSLATION_RULE_EN = ("\n\nTRANSLATION\nOnce the text is tidied, translate it "
                        "{language}, leave it in {language}. Reply with the "
                        "translation and nothing else.")
 TRANSLATION_RULE_TR = ("\n\nÇEVİRİ\nHedef dil: {language}. Metni düzenledikten "
-                       "sonra bu dile çevir. Bu, yukarıdaki transkripti "
-                       "konuşulduğu dilde geri döndürme kuralının yerine geçer. "
+                       "sonra bu dile çevir. {overrides}"
                        "Kelimesi kelimesine değil, o dilde doğal okunan bir "
                        "metin yaz. İsimleri, sayıları, tarihleri, ürün "
                        "adlarını, kodu ve biçimi (satır sonları, listeler) "
@@ -613,11 +617,14 @@ def style_section(choice, turkish):
     return rule.format(lines="\n".join(lines))
 
 
-def translation_section(choice, turkish):
+def translation_section(choice, turkish, overrides=True):
     if choice is None or not choice.translate_to:
         return ""
     rule = TRANSLATION_RULE_TR if turkish else TRANSLATION_RULE_EN
-    return rule.format(language=language_name(choice.translate_to, turkish))
+    override = ((TRANSLATION_OVERRIDES_TR if turkish else TRANSLATION_OVERRIDES_EN)
+                if overrides else "")
+    return rule.format(language=language_name(choice.translate_to, turkish),
+                       overrides=override)
 
 
 def translate_only_prompt(choice, turkish):

@@ -204,6 +204,28 @@ class Prompt(DikteTest):
         prompt = conf.cleanup_prompt(profile=self.choice(conf))
         self.assertNotIn("WRITING STYLE", prompt)
         self.assertIn("French", prompt)
+        # Nothing says what the custom instruction asks of the language, so
+        # the translation rule still says it wins.
+        self.assertIn(profiles.TRANSLATION_OVERRIDES_EN, prompt)
+
+    def test_a_translating_prompt_is_not_also_told_never_to_translate(self):
+        """#162: small local models stumble on the two rules side by side."""
+        for speech, keep in (("en", cfg.KEEP_LANGUAGE_EN), ("tr", cfg.KEEP_LANGUAGE_TR)):
+            with self.subTest(speech):
+                conf = self.config(profile_default={"translate_to": "de"})
+                prompt = conf.cleanup_prompt(speech=speech, profile=self.choice(conf))
+                self.assertNotIn(keep, prompt)
+                self.assertNotIn(profiles.TRANSLATION_OVERRIDES_EN, prompt)
+                self.assertNotIn(profiles.TRANSLATION_OVERRIDES_TR, prompt)
+                self.assertNotIn("{overrides}", prompt)
+
+                conf = self.config(profile_default={"translate_to": ""})
+                prompt = conf.cleanup_prompt(speech=speech, profile=self.choice(conf))
+                self.assertIn(keep, prompt)
+
+    def test_the_built_in_prompts_hold_the_paragraph_taken_out(self):
+        self.assertIn(cfg.KEEP_LANGUAGE_EN, cfg.CLEANUP_PROMPT_EN)
+        self.assertIn(cfg.KEEP_LANGUAGE_TR, cfg.CLEANUP_PROMPT_TR)
 
     def test_translation_with_cleanup_off_only_translates(self):
         conf = self.config(cleanup_enabled=False, transcribe_prompt="Paraşüt",
