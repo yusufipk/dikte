@@ -1877,6 +1877,17 @@ class SettingsWindow(QDialog):
         ))
         form.addRow("", self.audio_cues)
 
+        self.mute_output = QCheckBox(t("Mute the speakers while recording"))
+        self.mute_output.setToolTip(t(
+            "Music or a video playing nearby is otherwise transcribed too. The "
+            "sound comes back when the recording ends, and is never muted while "
+            "a meeting is being recorded."
+        ))
+        form.addRow("", self.mute_output)
+        # Hidden rather than greyed out where there is no way to do it: there
+        # is nothing a user could change to make it work.
+        form.setRowVisible(self.mute_output, audio.can_mute_output())
+
         self.keep_audio = QCheckBox(t("Keep the audio files"))
         self.keep_audio.setToolTip(t("Saved in {path}", path=str(cfg.RECORDINGS_DIR)))
         form.addRow("", self.keep_audio)
@@ -3693,6 +3704,7 @@ class SettingsWindow(QDialog):
         self.silence_db.setValue(int(conf["silence_db"]))
         self.filter_hallucinations.setChecked(conf["filter_hallucinations"])
         self.audio_cues.setChecked(conf["audio_cues"])
+        self.mute_output.setChecked(conf["mute_output_while_recording"])
         self.keep_audio.setChecked(conf["keep_audio"])
         self.update_check.setChecked(conf["update_check"])
         self.start_in_tray.setChecked(conf["start_in_tray"])
@@ -3882,6 +3894,7 @@ class SettingsWindow(QDialog):
         conf["silence_db"] = float(self.silence_db.value())
         conf["filter_hallucinations"] = self.filter_hallucinations.isChecked()
         conf["audio_cues"] = self.audio_cues.isChecked()
+        conf["mute_output_while_recording"] = self.mute_output.isChecked()
         conf["keep_audio"] = self.keep_audio.isChecked()
         conf["update_check"] = self.update_check.isChecked()
         conf["start_in_tray"] = self.start_in_tray.isChecked()

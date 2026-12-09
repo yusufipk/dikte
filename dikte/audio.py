@@ -857,6 +857,40 @@ def _pulse_default_output():
     return monitor if not names or monitor in names else ""
 
 
+def _output_command(cmd):
+    """What a mute command printed, or None when it could not be run."""
+    if not shutil.which(cmd[0]):
+        return None
+    try:
+        # pactl translates its "Mute: yes", so it is asked in the C locale.
+        return subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=5, check=True,
+            env={**os.environ, "LC_ALL": "C"}, creationflags=NO_WINDOW,
+        ).stdout.strip()
+    except (subprocess.SubprocessError, OSError):
+        return None
+
+
+def _pulse_output_muted():
+    # The sink is named rather than left as @DEFAULT_SINK@, so that the one
+    # muted is the one given back even if headphones change the default in
+    # between. pactl before 15 has neither command: it fails, the failure is
+    # said, and nothing is muted.
+    sink = _output_command(["pactl", "get-default-sink"])
+    if not sink:
+        return None
+    out = _output_command(["pactl", "get-sink-mute", sink])
+    muted = {"Mute: yes": True, "Mute: no": False}.get(out)
+    return None if muted is None else (muted, sink)
+
+
+def _pulse_mute_output(sink, muted):
+    return _output_command(
+        ["pactl", "set-sink-mute", sink, "1" if muted else "0"]
+    ) is not None
+
+
 # macOS hands out no monitor of its own: what the speakers are playing is not
 # an input, and the only way to record it is a driver that pretends to be one.
 # These are the three people install.
@@ -969,6 +1003,22 @@ def _avfoundation_default_output():
         if any(word in description.lower() for word in LOOPBACK_DEVICES):
             return description
     return ""
+
+
+def _coreaudio_output_muted():
+    # An output with no volume control of its own, HDMI say, answers
+    # "missing value", which is neither.
+    out = _output_command(
+        ["osascript", "-e", "output muted of (get volume settings)"])
+    muted = {"true": True, "false": False}.get(out)
+    # AppleScript only reaches the current output, so there is no name to keep.
+    return None if muted is None else (muted, "")
+
+
+def _coreaudio_mute_output(_device, muted):
+    return _output_command(
+        ["osascript", "-e", f"set volume output muted {str(muted).lower()}"]
+    ) is not None
 
 
 # Windows records through DirectShow, the one capture API ffmpeg's Windows
@@ -1095,7 +1145,14 @@ Sound = collections.namedtuple(
     # `meetings` is the sound system's own answer, not this machine's: an empty
     # output list means the tool that lists them is missing, which is a thing a
     # user can go and fix, while False here is a thing they cannot.
-    "record meeting inputs outputs default_output meetings missing",
+    #
+    # `output_muted` answers (muted, device) or None for cannot tell, and
+    # `mute_output(device, muted)` whether it managed, the device being the
+    # one asked about, so the speakers muted are the ones given back. Both are
+    # None on a system with no way to silence the speakers, which is how
+    # Settings knows to leave it out.
+    "record meeting inputs outputs default_output meetings missing "
+    "output_muted mute_output",
 )
 
 PULSE = Sound(
@@ -1106,6 +1163,8 @@ PULSE = Sound(
     default_output=_pulse_default_output,
     meetings=True,
     missing="No audio recorder found. Install pulseaudio-utils or pipewire-audio.",
+    output_muted=_pulse_output_muted,
+    mute_output=_pulse_mute_output,
 )
 
 COREAUDIO = Sound(
@@ -1120,6 +1179,8 @@ COREAUDIO = Sound(
     # With a loopback driver installed, which is what the Settings note is for.
     meetings=True,
     missing="ffmpeg not found. Install it with: brew install ffmpeg",
+    output_muted=_coreaudio_output_muted,
+    mute_output=_coreaudio_mute_output,
 )
 
 
@@ -1134,6 +1195,10 @@ DSHOW = Sound(
     meetings=False,
     missing="ffmpeg or a microphone was not found. Install ffmpeg with: "
             "winget install Gyan.FFmpeg",
+    # Windows mutes the speakers through Core Audio's COM interfaces, which
+    # would take a COM binding Dikte does not ship.
+    output_muted=None,
+    mute_output=None,
 )
 
 
@@ -1164,3 +1229,134 @@ def list_monitors():
 def default_monitor():
     """The device the far side of a meeting comes from, or ''."""
     return sound().default_output()
+
+
+def can_mute_output():
+    """Whether this system has a way to silence the speakers at all."""
+    return sound().mute_output is not None
+
+
+# Written while Dikte holds the speakers muted, so that a Dikte that died
+# mid-recording gives them back the next time it starts.
+MUTE_MARKER = paths.DATA_DIR / "muted-output.json"
+
+
+def _forget_marker():
+    try:
+        MUTE_MARKER.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"dikte: could not remove {MUTE_MARKER}: {exc}", file=sys.stderr)
+
+
+class OutputMute(QObject):
+    """Silences the speakers for a recording, and gives back only what it took.
+
+    On a laptop the microphone sits next to the speakers, so a video playing
+    in the background is transcribed along with the user. An output the user
+    had muted already is left alone and stays muted afterwards.
+
+    Each command takes a tenth of a second or more, so they run on a thread of
+    their own rather than in front of the microphone opening, and one after
+    another, so a restore can never overtake the mute it undoes. A command
+    that fails is said on stderr and the recording goes on regardless.
+    """
+
+    _done = pyqtSignal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # The device muted, "" where it has no name, None when nothing is ours.
+        self._device = None
+        self._last = None
+        # Emitted from the worker thread and received by this object, which
+        # lives on the GUI thread: Qt queues the call over to it.
+        self._done.connect(self._call)
+
+    def mute(self):
+        self._later(self._mute)
+
+    def restore(self, then=None):
+        """Unmute what mute() muted, then call `then` on the GUI thread.
+
+        Unmuted even if the user muted the speakers by hand in the meantime:
+        their mute and ours look the same from here. `then` is called whether
+        or not there was anything to give back.
+        """
+        self._later(self._restore, then)
+
+    def recover(self):
+        """Give back the speakers a Dikte that died while recording left muted.
+
+        Unmuted even if the user muted them since, for the same reason.
+        """
+        self._later(self._recover)
+
+    def wait(self, timeout=None):
+        """Until every command asked for so far has run."""
+        if self._last is not None:
+            self._last.join(timeout)
+
+    def _later(self, job, then=None):
+        before = self._last
+
+        def run():
+            if before is not None:
+                before.join()
+            job()
+            if then is not None:
+                self._done.emit(then)
+
+        self._last = threading.Thread(target=run, daemon=True)
+        self._last.start()
+
+    def _call(self, then):
+        then()
+
+    def _mute(self):
+        here = sound()
+        if here.output_muted is None or self._device is not None:
+            return
+        state = here.output_muted()
+        if state is None:
+            print("dikte: could not tell whether the output is muted",
+                  file=sys.stderr)
+            return
+        muted, device = state
+        if muted:
+            return
+        if not here.mute_output(device, True):
+            print("dikte: could not mute the output", file=sys.stderr)
+            return
+        self._device = device
+        try:
+            MUTE_MARKER.parent.mkdir(parents=True, exist_ok=True)
+            MUTE_MARKER.write_text(json.dumps(
+                {"platform": sys.platform, "device": device}), encoding="utf-8")
+        except OSError as exc:
+            print(f"dikte: could not note the muted output: {exc}", file=sys.stderr)
+
+    def _restore(self):
+        if self._device is None:
+            return
+        device, self._device = self._device, None
+        if not sound().mute_output(device, False):
+            print("dikte: could not unmute the output", file=sys.stderr)
+        # Dropped even when the unmute failed: tried again at every start, a
+        # sink that has gone away would be tried for ever.
+        _forget_marker()
+
+    def _recover(self):
+        try:
+            marker = json.loads(MUTE_MARKER.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError):
+            marker = {}
+        device = marker.get("device") if isinstance(marker, dict) else None
+        if (self._device is None and isinstance(device, str)
+                and marker.get("platform") == sys.platform
+                and sound().mute_output is not None):
+            self._device = device
+            self._restore()
+        else:
+            _forget_marker()
