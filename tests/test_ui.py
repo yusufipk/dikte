@@ -68,6 +68,7 @@ CHANGED = {
     "silence_db": -42.0,
     "filter_hallucinations": False,
     "audio_cues": True,
+    "mute_output_while_recording": True,
     "keep_audio": True,
     "start_in_tray": False,
     "openai_api_key": "sk-test-key",

@@ -92,6 +92,11 @@ ECHO_MS = 2000
 # short enough not to sit in the corner for the rest of the hour.
 PEEK_MS = 12000
 
+# How long the start cue is given before the speakers are muted under it. The
+# system plays the beep after QApplication.beep() has returned, and a mute that
+# lands meanwhile cuts it off.
+START_CUE_MS = 400
+
 # When the releases page is looked at, and how often it is thought about after
 # that. The delay is there so that a check never shares the first seconds of a
 # start with the model being loaded and the desktop drawing the tray; the
@@ -227,6 +232,11 @@ class Dikte:
         self.meeting_state = M_IDLE
         self.meeting_base = ""
         self.meeting_message = ""
+        # Whether this recording muted the speakers, how many unmutes have yet
+        # to land, and the cue waiting for them.
+        self._muted = False
+        self._unmuting = 0
+        self._held_cue = None
         self.settings_window = None
         self.home_window = None
         self.home_messages = {}
@@ -288,6 +298,8 @@ class Dikte:
                                    follow_pointer=self.conf["overlay_follows_pointer"],
                                theme_name=self.conf["theme"])
         self.recorder = audio.Recorder()
+        self.output_mute = audio.OutputMute()
+        self.output_mute.recover()
         self.cues = cues.AudioCues()
         self.pipeline = Pipeline(self.conf)
         self.ask_pipeline = Pipeline(self.conf)
@@ -1060,7 +1072,8 @@ class Dikte:
         at once, and what is said meanwhile is not recorded. A cancel still
         throws the whole run away."""
         self._stop_held_since = time.monotonic()
-        self.cues.play("stop")
+        self._unmute()
+        self._cue("stop")
         self._set_paused(True)
 
     def _release_held_stop(self, grab):
@@ -1099,7 +1112,47 @@ class Dikte:
         self.elapsed.restart()
         self.ticker.start()
         self.recorder.start(self.conf["mic_target"], self.conf["max_seconds"])
+        # With a start cue to be heard first, the mute waits for it; see
+        # _on_level.
+        if self.recorder.active and not self.cues.enabled:
+            self._mute_for(self._run_id)
         self._give_the_front_back(self.front_before)
+
+    def _mute_for(self, run):
+        """Mute the speakers for this recording, if asked to and it still runs.
+
+        Held through a pause, which is still a recording. Never while a meeting
+        is being recorded: it records what the speakers play on purpose, and
+        the person in the call would stop hearing the other side.
+        """
+        if (run != self._run_id or not self.recorder.active
+                or getattr(self, "_muted", False)
+                or not self.conf["mute_output_while_recording"]
+                or getattr(self, "meeting_state", M_IDLE) == M_RECORDING):
+            return
+        self._muted = True
+        self.output_mute.mute()
+
+    def _unmute(self):
+        """Give back the speakers this recording muted. A cue asked for before
+        that has landed waits for it, or it would play into silence."""
+        if not getattr(self, "_muted", False):
+            return
+        self._muted = False
+        self._unmuting += 1
+        self.output_mute.restore(then=self._unmuted)
+
+    def _unmuted(self):
+        self._unmuting -= 1
+        if not self._unmuting and self._held_cue is not None:
+            name, self._held_cue = self._held_cue, None
+            self.cues.play(name)
+
+    def _cue(self, name):
+        if getattr(self, "_unmuting", 0):
+            self._held_cue = name
+        else:
+            self.cues.play(name)
 
     def _give_the_front_back(self, was_in_front):
         """Hand the front back to whoever had it when the recording started.
@@ -1177,7 +1230,8 @@ class Dikte:
     def stop(self):
         if self.state != RECORDING:
             return
-        self.cues.play("stop")
+        self._unmute()
+        self._cue("stop")
         self.ticker.stop()
         self._clear_pause()
         self._set_state(BUSY)
@@ -1198,8 +1252,9 @@ class Dikte:
 
     def _stop_ask_now(self, cue=True):
         self._stop_held_since = None
+        self._unmute()
         if cue:
-            self.cues.play("stop")
+            self._cue("stop")
         self.ticker.stop()
         self._clear_pause()
         self._set_ask_state(BUSY)
@@ -1255,8 +1310,9 @@ class Dikte:
         self.ticker.stop()
         self._clear_pause()
         self.recorder.cancel()
+        self._unmute()
         if cue:
-            self.cues.play("failed")
+            self._cue("failed")
         # The preference dies with the run it was given for.
         self.paste_override.pop(ASK if asking else DICTATION, None)
         if asking:
@@ -1346,6 +1402,9 @@ class Dikte:
             self.elapsed.restart()
             self._paused_ms = 0
             self.cues.play("start")
+            if self.cues.enabled:
+                run = self._run_id
+                QTimer.singleShot(START_CUE_MS, lambda: self._mute_for(run))
         self._recording_overlay().push_level(level)
 
     def _tick(self):
@@ -1371,6 +1430,9 @@ class Dikte:
         if not api.gives_times(target.provider, target.preset):
             self._on_meeting_error(str(api.no_times(target.service)))
             return
+        # A dictation already running gives the speakers back: the meeting is
+        # about to record them. See _mute_for.
+        self._unmute()
         base = meeting.new_base()
         _, wav_path = cfg.meeting_paths(base)
         # A meeting opens the same capture as a dictation does, and takes the
@@ -1731,6 +1793,7 @@ class Dikte:
     def _on_recorder_error(self, message):
         """The microphone itself could not run, so it belongs to whoever asked."""
         owner, self.recorder_owner = self.recorder_owner, None
+        self._unmute()
         self.paste_override.pop(owner, None)
         self._stop_held_since = None
         if owner == ASK:
@@ -1780,13 +1843,13 @@ class Dikte:
 
     def _on_error(self, message):
         """The recorder or the key listener failed; no run reached the pipeline."""
-        self.cues.play("failed")
+        self._cue("failed")
         self._report(message, self.overlay)
         self._set_state(BUSY if self._transcripts_pending else IDLE)
         self._settle(DICTATION, {"ok": False, "error": message})
 
     def _on_ask_error(self, message):
-        self.cues.play("failed")
+        self._cue("failed")
         self._report(message, self.ask_overlay)
         self._set_ask_state(IDLE)
         self._settle(ASK, {"ok": False, "error": message})
@@ -2049,6 +2112,10 @@ class Dikte:
         self.evdev.stop()
         if self.recording:
             self.recorder.cancel()
+        # Waited for, but no longer than one command may take: a daemon thread
+        # does not outlive the process, and the marker covers one cut short.
+        self._unmute()
+        self.output_mute.wait(timeout=5)
         # A meeting in progress is closed properly rather than thrown away: the
         # WAV ends up valid and listed, ready to be written up after the restart.
         if self.meeting_state == M_RECORDING:
