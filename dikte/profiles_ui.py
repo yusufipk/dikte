@@ -404,14 +404,14 @@ class DictionaryEditor(QWidget):
 
     def visible(self):
         """The records the search and the filter let through, as indexes."""
-        needle = self.search.text().strip().casefold()
+        needle = dictionary.fold(self.search.text().strip())
         wanted = self.filter.currentData() or ""
         out = []
         for i, record in enumerate(self._entries):
             if wanted and record["source"] != wanted:
                 continue
-            if needle and needle not in record["term"].casefold() \
-                    and needle not in record["spelling"].casefold():
+            if needle and needle not in dictionary.fold(record["term"]) \
+                    and needle not in dictionary.fold(record["spelling"]):
                 continue
             out.append(i)
         return out
