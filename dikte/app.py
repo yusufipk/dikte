@@ -39,7 +39,7 @@ from PyQt6.QtCore import (QObject, QTimer, QElapsedTimer, QSocketNotifier,  # no
                           Qt, QUrl, pyqtSignal)
 from PyQt6.QtGui import QAction, QCursor, QDesktopServices, QIcon  # noqa: E402
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon  # noqa: E402
 
 from . import api  # noqa: E402
 from . import assistant  # noqa: E402
@@ -292,6 +292,7 @@ class Dikte:
         self.pipeline = Pipeline(self.conf)
         self.ask_pipeline = Pipeline(self.conf)
         self.meeting_recorder = audio.MeetingRecorder()
+        self._mic_prompt = None
         self.meetings = MeetingPipeline(self.conf)
         self.evdev = hotkey.listener()
         # Before anything of ours is started: a server from a Dikte that was
@@ -321,6 +322,7 @@ class Dikte:
         self.meeting_recorder.stopped.connect(self._on_meeting_recorded)
         self.meeting_recorder.died.connect(self._on_meeting_died)
         self.meeting_recorder.warned.connect(self._on_meeting_warning)
+        self.meeting_recorder.microphone_change.connect(self._offer_microphone)
         self.meeting_recorder.failed.connect(self._on_meeting_error)
         self.meetings.progress.connect(self._on_meeting_progress)
         self.meetings.finished.connect(self._on_meeting_finished)
@@ -496,6 +498,8 @@ class Dikte:
 
     def _set_meeting_state(self, state):
         self.meeting_state = state
+        if state != M_RECORDING and self._mic_prompt is not None:
+            self._offer_microphone(None)
         if state != M_WORKING:
             self.meeting_message = ""
         self._refresh_tray()
@@ -1433,6 +1437,8 @@ class Dikte:
 
     def _on_meeting_recorded(self, path, duration):
         entry = meeting.new_entry(self.meeting_base, duration)
+        if self.meeting_recorder.gaps:
+            entry["gaps"] = self.meeting_recorder.gaps
         try:
             cfg.save_meeting(entry)
         except OSError as exc:
@@ -1505,6 +1511,27 @@ class Dikte:
         else:
             self.tray.showMessage("Dikte", message,
                                   QSystemTrayIcon.MessageIcon.Warning, 8000)
+
+    def _offer_microphone(self, proposal):
+        if self._mic_prompt is not None:
+            self._mic_prompt.close()
+            self._mic_prompt = None
+        if proposal is None or self.meeting_state != M_RECORDING:
+            return
+        # Keep Stop and Cancel available while the other channel records.
+        box = QMessageBox()
+        box.setWindowTitle("Dikte")
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(t("Microphone disconnected. Record with {name} instead? "
+                      "Otherwise Dikte will wait for the original microphone.",
+                      name=proposal.name))
+        buttons = QMessageBox.StandardButton
+        box.setStandardButtons(buttons.Yes | buttons.No)
+        box.setDefaultButton(buttons.No)
+        box.finished.connect(lambda result: proposal.approved.set()
+                             if result == buttons.Yes else None)
+        self._mic_prompt = box
+        box.show()
 
     def _on_meeting_warning(self, message):
         """It was recorded and it is being written up, but read this first."""

@@ -8,6 +8,7 @@
 # the emulation it runs everything else under.
 #
 #   powershell -ExecutionPolicy Bypass -File packaging\build-windows.ps1
+# Build dependencies: python -m pip install PyQt6 pyinstaller soundcard==0.4.6 numpy
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -16,6 +17,8 @@ $out = Join-Path $root "dist"
 $dist = Join-Path $build "dist\dikte"
 
 $env:PYTHONPATH = $root
+& python -c "import soundcard, numpy"
+if ($LASTEXITCODE -ne 0) { throw "Install the Windows meeting dependencies listed above." }
 $version = & python -c "import dikte; print(dikte.__version__)"
 if ($LASTEXITCODE -ne 0) { throw "could not read the version out of dikte/__init__.py" }
 

@@ -1974,6 +1974,26 @@ class Overlay(DikteTest):
         self.assertFalse(widget.muted)
 
 
+class MicrophoneChange(DikteTest):
+    def test_a_replacement_needs_an_explicit_yes(self):
+        from dikte import app, wasapi
+        controller = mock.Mock(meeting_state=app.M_RECORDING, _mic_prompt=None)
+        offer = app.Dikte._offer_microphone.__get__(controller)
+        buttons = QMessageBox.StandardButton
+        for answer in (buttons.No, buttons.Yes):
+            proposal = wasapi.Replacement(mock.Mock(id="other"))
+            proposal.name = "Desk microphone"
+            offer(proposal)
+            box = controller._mic_prompt
+            self.assertIn(proposal.name, box.text())
+            self.assertEqual(box.defaultButton(), box.button(buttons.No))
+            self.assertFalse(proposal.approved.is_set())
+            box.button(answer).click()
+            self.assertEqual(proposal.approved.is_set(), answer == buttons.Yes)
+        offer(None)
+        self.assertIsNone(controller._mic_prompt)
+
+
 class MeetingSources(DikteTest):
     """What the Meeting tab says about the far side, per sound system.
 
