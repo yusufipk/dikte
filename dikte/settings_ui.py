@@ -2819,10 +2819,6 @@ class SettingsWindow(QDialog):
                   "to record. Install BlackHole or Loopback, send the meeting's "
                   "sound through it, and pick it above.")))
         elif not audio.sound().meetings:
-            # Windows is the system this is written for: it offers nothing that
-            # captures what the speakers are playing, and there is no driver to
-            # install that would put an entry in the list above. Left unsaid,
-            # the box is simply empty and the Record button fails at the press.
             sources_form.addRow("", widgets.Notice(
                 t("Meetings cannot be recorded on this system."),
                 t("This system offers nothing that records what the speakers are "

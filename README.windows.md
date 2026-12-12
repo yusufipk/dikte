@@ -12,6 +12,8 @@ it runs whisper.cpp. A checkout wants:
 - **Python 3.11+** with **PyQt6** (`pip install PyQt6`; install.ps1 installs
   it when it is missing)
 - **ffmpeg** for microphone capture: `winget install Gyan.FFmpeg`
+- For meetings only, `python -m pip install soundcard==0.4.6 numpy`.
+  Both are bundled in the Windows downloads.
 
 ## Installing
 
@@ -49,12 +51,21 @@ python -m dikte
    While Dikte runs, Windows' own hotkey service (RegisterHotKey) listens for
    it: nothing to install and no permission to grant.
 
+## Meetings
+
+Choose the microphone and the output used by the call in **Settings → Meeting**.
+Start and stop the meeting from Dikte. The left channel records the microphone
+and the right records **everything playing on that output**, including other
+applications, through WASAPI loopback. Muting yourself in the call does not
+mute Dikte. Use headphones and make sure everyone agrees to the recording.
+
+If a device disconnects, Dikte warns you and keeps the other channel running.
+It marks the missing interval in the minutes. If another microphone is
+available, Dikte asks before recording from it. Choose **No** to wait for the
+original one. A lost speaker output can resume on the Windows default output.
+
 ## What is different from Linux and macOS
 
-- **Meeting recording (microphone + speakers) is not supported yet.** Windows
-  does not offer what the speakers are playing as a capture device, so there
-  is nothing to record the far side from. Everything else works, including
-  transcribing audio and video files.
 - **The shortcut is swallowed**: while Dikte holds `Ctrl+Space`, the focused
   application does not see it. This is how macOS behaves too, and unlike the
   Linux listener, which shares the key.

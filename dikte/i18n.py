@@ -822,6 +822,25 @@ TR = {
     "Sound": "Ses",
     "Same as dictation": "Diktedekiyle aynı",
     "Current output": "Geçerli çıkış",
+    "Windows meeting recording needs soundcard and numpy. Run pip install soundcard numpy.":
+        "Windows'ta toplantı kaydı için soundcard ve numpy gerekiyor. "
+        "pip install soundcard numpy komutunu çalıştır.",
+    "Select a connected microphone in Settings → Meeting.":
+        "Ayarlar → Toplantı'dan bağlı bir mikrofon seç.",
+    "Select a connected output in Settings → Meeting.":
+        "Ayarlar → Toplantı'dan bağlı bir ses çıkışı seç.",
+    "Audio device disconnected.": "Ses aygıtının bağlantısı kesildi.",
+    "Microphone disconnected. The gap will be marked.":
+        "Mikrofonun bağlantısı kesildi. Eksik süre tutanakta işaretlenecek.",
+    "Speaker output disconnected. The gap will be marked.":
+        "Ses çıkışının bağlantısı kesildi. Eksik süre tutanakta işaretlenecek.",
+    "Microphone disconnected. Record with {name} instead? "
+    "Otherwise Dikte will wait for the original microphone.":
+        "Mikrofonun bağlantısı kesildi. Kayda {name} ile devam edilsin mi? "
+        "Hayır dersen Dikte ilk mikrofonun yeniden bağlanmasını bekler.",
+    "Recording gap ({channel}) from {start} to {end}.":
+        "{start} ile {end} arasında kayıt eksik ({channel}).",
+    "Speaker output": "Ses çıkışı",
     "The other participants": "Karşı tarafın sesi",
     "macOS does not offer what the speakers are playing as something to "
     "record. Install BlackHole or Loopback, send the meeting's sound through "
