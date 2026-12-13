@@ -405,8 +405,8 @@ TR = {
         "çıkanları düzeltebilir.",
 
     # --- settings: audio file --------------------------------------------
-    "Transcribe an existing audio or video file with the same models.":
-        "Var olan bir ses ya da video dosyasını aynı modellerle yazıya çevir.",
+    "Saves text and any subtitles next to the original file.":
+        "Metni ve varsa altyazıyı kaynak dosyanın yanına kaydeder.",
     "Choose file…": "Dosya seç…",
     "No file selected": "Dosya seçilmedi",
     "Select an audio file": "Bir ses dosyası seç",
@@ -450,8 +450,8 @@ TR = {
     "Transcribe": "Yazıya çevir",
     "Stop": "Durdur",
     "Copy": "Panoya kopyala",
-    "Save as .txt": "'.txt' olarak kaydet",
-    "Save as .srt": "'.srt' olarak kaydet",
+    "Save as .txt": "TXT kaydet",
+    "Save as .srt": "SRT kaydet",
     "Subtitles, timed from the segments. Needs the timestamps option.":
         "Altyazı; zamanlaması bölüm damgalarından gelir. Zaman damgası seçeneği "
         "işaretliyken çalışır.",
@@ -467,7 +467,7 @@ TR = {
         "{error} Yeniden deneniyor ({attempt}/{total})…",
     "{error} The transcript up to there is below.":
         "{error} Oraya kadar çevrilen metin aşağıda.",
-    "Done: {chars} characters.": "Bitti: {chars} karakter.",
+    "Could not autosave {suffix}: {error}": "{suffix} otomatik kaydedilemedi: {error}",
     "Stopped.": "Durduruldu.",
     "Failed: {error}": "Başarısız: {error}",
     "ffmpeg not found. Install it to transcribe files.":

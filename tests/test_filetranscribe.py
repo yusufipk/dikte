@@ -334,8 +334,8 @@ class Transcriber(DikteTest):
         self.conf = self.config(openrouter_api_key="sk-or-test")
 
     def run_chain(self, timestamps=False, cleanup=False, transcript="raw text",
-                  segments=None, cleaned="clean text", fail=None):
-        worker = ft.FileTranscriber(self.conf)
+                  segments=None, cleaned="clean text", fail=None, autosave=False):
+        self.worker = worker = ft.FileTranscriber(self.conf)
         done, failures, progress = [], [], []
         worker.finished.connect(lambda *args: done.append(args))
         worker.failed.connect(failures.append)
@@ -356,8 +356,59 @@ class Transcriber(DikteTest):
             # The chain is run here rather than through start(): its signals are
             # emitted from the worker thread, and a queued connection would need
             # an event loop to deliver them. This is the same code, one frame down.
-            worker._work(self.source, timestamps, cleanup)
+            worker._work(self.source, timestamps, cleanup, autosave=autosave, wrap=True)
         return done, failures, progress, cleanup_call
+
+    def test_autosave_uses_the_cleaned_text_and_original_times(self):
+        text = "[00:01] A corrected sentence long enough to be split across subtitle lines."
+        cues = [(1.25, 4.5, "original wording")]
+        self.path("input.srt").write_text("existing", encoding="utf-8")
+        done, failures, progress, _ = self.run_chain(
+            timestamps=True, cleanup=True, segments=cues, cleaned=text, autosave=True)
+        self.assertFalse(failures)
+        self.assertEqual(done, [(text, cues)])
+        self.assertEqual(self.path("input.srt").read_text(encoding="utf-8"), "existing")
+        self.assertEqual(self.path("input (2).txt").read_text(encoding="utf-8"), text)
+        self.assertEqual(self.path("input (2).srt").read_text(encoding="utf-8"),
+                         ft.to_srt(text, cues, wrap=True))
+        self.assertIn("input (2)", progress[-1])
+
+    def test_autosave_is_opt_in_and_skips_empty_results(self):
+        self.run_chain()
+        self.run_chain(autosave=True, transcript="  ")
+        self.assertFalse(self.path("input.txt").exists())
+        self.run_chain(autosave=True, transcript="Önce")
+        self.run_chain(autosave=True, transcript="Sonra")
+        self.assertEqual(self.path("input.txt").read_text(encoding="utf-8"), "Önce")
+        self.assertEqual(self.path("input (2).txt").read_text(encoding="utf-8"), "Sonra")
+        self.assertFalse(self.path("input.srt").exists())
+        if os.name == "posix":
+            self.assertEqual(self.path("input.txt").stat().st_mode & 0o077, 0)
+
+    def test_autosave_failure_keeps_the_cleaned_result(self):
+        with mock.patch.object(ft, "open", side_effect=PermissionError("read only")):
+            done, failures, progress, _ = self.run_chain(cleanup=True, autosave=True)
+        self.assertFalse(failures)
+        self.assertEqual(done, [("clean text", [])])
+        self.assertIn("read only", progress[-1])
+
+    def test_stop_during_autosave_does_not_replace_the_displayed_result(self):
+        def save(*args):
+            self.worker.stop()
+            return "saved"
+
+        with mock.patch.object(ft, "autosave_transcript", side_effect=save):
+            done, failures, progress, _ = self.run_chain(autosave=True)
+        self.assertFalse(done or failures)
+        self.assertEqual(progress[-1], ft.t("Stopped."))
+
+    def test_failed_subtitle_write_removes_only_the_incomplete_file(self):
+        with mock.patch.object(ft, "to_srt", return_value="bad\ud800"):
+            status = ft.autosave_transcript(self.source, "clean", [(0, 1, "raw")], False)
+        self.assertEqual(self.path("input.txt").read_text(encoding="utf-8"), "clean")
+        self.assertFalse(self.path("input.srt").exists())
+        self.assertIn("input.txt", status)
+        self.assertIn("Could not autosave .srt", status)
 
     def test_plain_text_out(self):
         done, failures, _, _ = self.run_chain()
@@ -501,7 +552,8 @@ class Transcriber(DikteTest):
                 mock.patch.object(ft.FileTranscriber, "_chunks",
                                   side_effect=lambda wav, *a: [(wav, 0.0), (wav, 10.0)]):
             done, failures, _, _ = self.run_chain(
-                fail=["first half"] + [boom] * ft.RETRIES)
+                fail=["first half"] + [boom] * ft.RETRIES, autosave=True)
+        self.assertFalse(self.path("input.txt").exists())
         self.assertEqual(done[0][0], "first half")
         self.assertIn("502", failures[0])
 

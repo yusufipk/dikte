@@ -17,6 +17,7 @@ the half that was heard twice.
 """
 
 import contextlib
+import itertools
 import os
 import re
 import shutil
@@ -82,12 +83,13 @@ class FileTranscriber(QObject):
     def busy(self):
         return self._thread is not None and self._thread.is_alive()
 
-    def start(self, path, timestamps, do_cleanup, speakers=False):
+    def start(self, path, timestamps, do_cleanup, speakers=False, *, autosave=False, wrap=False):
         if self.busy:
             return
         self._abort = api.Aborter()      # the last one is spent
         self._thread = threading.Thread(
             target=self._work, args=(path, timestamps, do_cleanup, speakers),
+            kwargs={"autosave": autosave, "wrap": wrap},
             daemon=True,
         )
         self._thread.start()
@@ -149,7 +151,7 @@ class FileTranscriber(QObject):
                 self._wait(RETRY_WAIT * 2 ** (attempt - 1))
                 self.progress.emit(stage)
 
-    def _work(self, path, timestamps, do_cleanup, speakers=False):
+    def _work(self, path, timestamps, do_cleanup, speakers=False, *, autosave=False, wrap=False):
         conf = self.conf
         workdir = None
         pieces = []
@@ -232,6 +234,13 @@ class FileTranscriber(QObject):
                 self.progress.emit(t("Cleaning up…"))
                 text = self._cleanup(text, timestamps, speakers)
 
+            self._check()
+            # Only the file tab opts in. A partial result below is still
+            # available for manual export, never saved as a complete file.
+            if autosave and text.strip():
+                status = autosave_transcript(path, text, cues, wrap)
+                self._check()
+                self.progress.emit(status)
             self.finished.emit(text, cues)
 
         except Cancelled:
@@ -460,6 +469,51 @@ def to_srt(text, segments, wrap=False):
         for number, (start, end, body) in enumerate(cues, start=1)
     ]
     return "\n\n".join(blocks) + "\n" if blocks else ""
+
+
+def _write_new(path, body):
+    """Create a private file exclusively and discard a failed write, including on close."""
+    created = None
+    try:
+        with open(path, "x", encoding="utf-8",
+                  opener=lambda name, flags: os.open(name, flags, 0o600)) as fh:
+            created = os.fstat(fh.fileno())
+            fh.write(body)
+    except (OSError, ValueError):
+        with contextlib.suppress(OSError):
+            if created and os.path.samestat(created, os.lstat(path)):
+                os.unlink(path)
+        raise
+
+
+def autosave_transcript(source, text, cues, wrap):
+    """Save the finished transcript beside the input without replacing earlier runs."""
+    stem = os.path.splitext(source)[0]
+    suffixes = (".txt", ".srt") if cues else (".txt",)
+    for number in itertools.count(1):
+        base = stem if number == 1 else f"{stem} ({number})"
+        if not any(os.path.lexists(base + suffix) for suffix in suffixes):
+            break
+
+    saved = []
+    warning = ""
+    for suffix in suffixes:
+        try:
+            body = text if suffix == ".txt" else to_srt(text, cues, wrap)
+            if not body:
+                warning = t("No timestamped lines to turn into subtitles.")
+                break
+            _write_new(base + suffix, body)
+            saved.append(suffix)
+        except (OSError, ValueError) as exc:
+            warning = t("Could not autosave {suffix}: {error}", suffix=suffix, error=exc)
+            break
+    if not saved:
+        return warning
+    name = os.path.basename(base) + saved[0]
+    if len(saved) > 1:
+        name += " + .srt"
+    return " ".join(filter(None, (t("Saved: {path}", path=name), warning)))
 
 
 def _reap(proc):

@@ -1251,6 +1251,8 @@ class SettingsWindow(QDialog):
         # has named one, and the page that redirects to the newest until then.
         self._release_url = update.RELEASES_PAGE
         self.transcriber = FileTranscriber(conf, self)
+        self._file_source = ""
+        self.file_result_source = ""
         self.setWindowTitle(t("Dikte Settings"))
         theme.apply(self, conf["theme"])
 
@@ -3064,7 +3066,7 @@ class SettingsWindow(QDialog):
         # zone says which one is chosen. The whole pane takes a drop, so the
         # zone itself needs no more height than its name and button.
         self.file_drop = widgets.DropZone(t("Drop an audio or video file here"), pick)
-        self.file_drop.setToolTip(t("Transcribe an existing audio or video file with the same models."))
+        self.file_drop.setToolTip(t("Saves text and any subtitles next to the original file."))
         self.file_drop.dropped.connect(self._use_file)
         self.file_drop.accept_drops(options)
         self.file_label = self.file_drop.title
@@ -3122,6 +3124,7 @@ class SettingsWindow(QDialog):
         layout.addLayout(run_row)
 
         self.file_status = QLabel("")
+        self.file_status.setTextFormat(Qt.TextFormat.PlainText)
         self.file_status.setObjectName("muted")
         self.file_status.setWordWrap(True)
         self.file_status.hide()
@@ -4578,18 +4581,18 @@ class SettingsWindow(QDialog):
     def _run_file(self):
         if not getattr(self, "file_path", "") or self.transcriber.busy:
             return
-        self.file_output.clear()
-        self.file_segments = []
-        self._set_srt(False)
+        # Keep the previous transcript and its timings until a replacement arrives.
+        self._file_source = self.file_path
         self.file_run.setEnabled(False)
         self.file_run.hide()
         self.file_stop.setEnabled(True)
         self.file_stop.show()
         self.transcriber.start(
-            self.file_path,
+            self._file_source,
             self.file_timestamps.isChecked(),
             self.file_cleanup.isChecked(),
             self.file_speakers.isChecked(),
+            autosave=True, wrap=self.file_wrap.isChecked(),
         )
 
     def _stop_file(self):
@@ -4605,10 +4608,13 @@ class SettingsWindow(QDialog):
             self._file_idle()
 
     def _on_file_finished(self, text, segments):
-        self.file_output.setPlainText(text)
-        self.file_segments = segments
-        self._set_srt(bool(segments))
-        self._file_say(t("Done: {chars} characters.", chars=len(text)))
+        if text.strip():
+            self.file_result_source = self._file_source
+            self.file_output.setPlainText(text)
+            self.file_segments = segments
+            self._set_srt(bool(segments))
+        else:
+            self._file_say(t("No speech detected"))
         self._file_idle()
 
     def _on_file_failed(self, error):
@@ -4637,9 +4643,10 @@ class SettingsWindow(QDialog):
     def _write_transcript(self, text, suffix, file_filter):
         if not text:
             return
-        base = os.path.splitext(os.path.basename(getattr(self, "file_path", "")))[0]
-        start = os.path.join(self.conf["file_last_dir"] or os.path.expanduser("~"),
-                             f"{base or 'transcript'}{suffix}")
+        source = self.file_result_source or self.file_path
+        base = os.path.splitext(os.path.basename(source))[0]
+        folder = os.path.dirname(source) or self.conf["file_last_dir"] or os.path.expanduser("~")
+        start = os.path.join(folder, f"{base or 'transcript'}{suffix}")
         path, _ = QFileDialog.getSaveFileName(
             self, t("Save transcript"), start, file_filter
         )
