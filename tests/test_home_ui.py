@@ -419,6 +419,30 @@ class Home(HomeFixture):
         self.assertEqual(self.settings._shortcut_rows["toggle"][0].currentText(), "Ctrl+Shift+F9")
         self.assertEqual(self.settings.dirty_label.text(), "")
 
+    def test_abandoned_retry_keeps_the_previous_text_timings_and_export_name(self):
+        tab = self.settings
+        tab._use_file(str(self.path("ilk.mov")))
+        tab.file_wrap.setChecked(True)
+        cues = [(0.2, 1.2, "İlk")]
+        with mock.patch.object(tab.transcriber, "start") as start:
+            tab._run_file()
+            self.assertEqual(start.call_args.kwargs, {"autosave": True, "wrap": True})
+            tab.transcriber.finished.emit("[00:00] İlk", cues)
+            tab._run_file()
+            tab.transcriber.progress.emit(i18n.t("Stopped."))
+            tab._use_file(str(self.path("ikinci.mov")))
+            tab._run_file()
+            tab.transcriber.failed.emit("offline")
+            tab._run_file()
+            tab.transcriber.finished.emit("", [])
+        self.assertEqual(tab.file_output.toPlainText(), "[00:00] İlk")
+        self.assertEqual(tab.file_segments, cues)
+        self.assertTrue(tab.file_save_srt.isEnabled())
+        with mock.patch("dikte.settings_ui.QFileDialog.getSaveFileName",
+                        return_value=("", "")) as save:
+            tab._save_subtitles()
+        self.assertEqual(save.call_args.args[2], str(self.path("ilk.srt")))
+
     def test_clean_form_refreshes_from_cli_without_changing_file_result(self):
         self.settings.file_output.setPlainText("Existing file result")
         self.conf["shortcut"] = "Ctrl+Alt+F9"

@@ -1923,11 +1923,12 @@ class Dikte:
         self.settings_window.setGeometry(geometry)
         self.settings_window.tabs.setCurrentIndex(tab)
         self.settings_window.file_path = old.file_path
+        self.settings_window.file_result_source = old.file_result_source
         self.settings_window.file_label.setText(old.file_label.text())
         self.settings_window.file_output.setPlainText(old.file_output.toPlainText())
         self.settings_window.file_segments = getattr(old, "file_segments", [])
         self.settings_window._set_srt(bool(self.settings_window.file_segments))
-        self.settings_window.file_status.setText(old.file_status.text())
+        self.settings_window._file_say(old.file_status.text())
         self.settings_window.show()
         self.settings_window.raise_()
         self.settings_window.activateWindow()
