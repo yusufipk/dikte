@@ -183,6 +183,11 @@ TR = {
     "a meeting is being recorded.":
         "Yoksa yakında çalan müzik ya da video da yazıya geçer. Ses kayıt "
         "bitince geri gelir; toplantı kaydedilirken hiç susturulmaz.",
+    "The speakers could not be unmuted. Turn the sound back on in the "
+    "system's sound settings.":
+        "Hoparlörün sesi geri açılamadı. Sesi sistemin ses ayarlarından açın.",
+    "The speakers could not be unmuted, so the meeting was not recorded.":
+        "Hoparlörün sesi geri açılamadı, bu yüzden toplantı kaydedilmedi.",
     "Whisper answers silence with things like “Thanks for watching”.":
         "Whisper sessizliğe “Altyazı M.K.” gibi şeylerle karşılık verir.",
     "Speech also has to rise {margin} dB above the recording's own noise "
