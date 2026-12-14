@@ -535,6 +535,36 @@ class Chain(ChainBase):
         self.assertIn("rate limited", warning)
         run["copy"].assert_called_once_with("uh, book it for Thursday")
 
+    def test_an_unmarked_answer_from_haiku_keeps_the_dictated_question(self):
+        self.conf["cleanup_provider"] = "custom"
+        self.conf["custom_base_url"] = "https://example.test/v1"
+        self.conf["cleanup_custom_model"] = "claude-haiku-5-5"
+        raw = "iki artı iki kaç sadece sonucu yaz"
+        reply = {"choices": [{"message": {"content": "4"}}]}
+        with mock.patch.object(api, "transcribe_detected", return_value=(raw, "tr")), \
+                mock.patch.object(api, "_request", return_value=reply), \
+                mock.patch.object(paste, "copy") as copy, \
+                contextlib.redirect_stderr(io.StringIO()):
+            worker.Pipeline(self.conf)._work(self.wav, 2.0, self.rms, False, False)
+        copy.assert_called_once_with(raw)
+        row = cfg.read_history()[0]
+        self.assertEqual(row["text"], raw)
+        self.assertTrue(row["cleanup_error"])
+
+    def test_only_the_assistant_answers_a_spoken_question(self):
+        self.conf["assistant_cleanup"] = True
+        self.conf["cleanup_model"] = "anthropic/claude-haiku-5.5"
+        raw = "what is two plus two"
+        reply = {"choices": [{"message": {"content": "4"}}]}
+        with mock.patch.object(api, "transcribe_detected", return_value=(raw, "en")), \
+                mock.patch.object(api, "_request", return_value=reply), \
+                mock.patch.object(assistant, "ask", return_value=("Four.", "")) as ask, \
+                mock.patch.object(paste, "copy") as copy, \
+                contextlib.redirect_stderr(io.StringIO()):
+            worker.Pipeline(self.conf)._work(self.wav, 2.0, self.rms, True, False)
+        self.assertEqual(ask.call_args.args[0], raw)
+        copy.assert_called_once_with("Four.")
+
     def test_a_failed_cleanup_is_never_silent(self):
         """A rejected key would otherwise look like dictation that works."""
         run = self.run_chain(cleanup_error=api.ApiError("bad key"))
