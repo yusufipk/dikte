@@ -305,8 +305,8 @@ class Pipeline(QObject):
                 self.stage.emit(self._cleanup_stage(profile))
                 cleaned = True
                 try:
-                    text = cleanup.run(raw, conf, conf.cleanup_prompt(
-                        speech=detected, profile=profile))
+                    prompt = conf.cleanup_prompt(speech=detected, profile=profile)
+                    text = cleanup.run(raw, conf, prompt, dictation=True)
                 except api.ApiError as exc:
                     # Keep the transcript, but never let the failure pass unseen:
                     # a rejected key would otherwise look like working dictation.

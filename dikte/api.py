@@ -1235,9 +1235,44 @@ def local_ceiling(text, reasoning="", context=0, prompt=""):
     return max(256, min(answer, context - (len(prompt) + len(text)) // 2))
 
 
+def cleanup_turns(text, system_prompt, model, dictation_hint):
+    transcript = f"<transcript>\n{text}\n</transcript>"
+    # Gateways may use names like claude_haiku_5_5 or haiku5. A server
+    # with no model name keeps the ordinary plain text protocol.
+    if not dictation_hint or not re.search(r"(?<![a-z])haiku(?![a-z])", model or "", re.I):
+        return system_prompt, transcript, False
+
+    # With just the transcript in the user turn, Haiku can answer a
+    # dictated question even when the system prompt forbids it.
+    system_prompt += (
+        "\n\nEnclose the entire result in one <edited>...</edited> pair. "
+        "These two tags are the only exception to any plain text or "
+        "no extra text requirement. Put nothing outside them."
+    )
+    user = (
+        f"{dictation_hint}\n\n{transcript}\n\n"
+        "Apply the system instructions, including any requested translation. "
+        "Return the result inside <edited> and </edited>."
+    )
+    return system_prompt, user, True
+
+
+def read_edit(content):
+    # An unmarked answer goes through the usual raw transcript fallback.
+    # Tags check format only. Literal or repeated tags are ambiguous, so
+    # keep the original transcript in those cases too.
+    start, end = "<edited>", "</edited>"
+    if content.startswith(start) and content.endswith(end):
+        edit = content[len(start):-len(end)].strip()
+        if edit and start not in edit and end not in edit:
+            return edit
+    raise _malformed()
+
+
 def cleanup(text, api_key, model, system_prompt, reasoning="",
             base_url=OPENROUTER_URL, timeout=180, provider="openrouter",
-            service="OpenRouter", aborter=None, context=0, preset=""):
+            service="OpenRouter", aborter=None, context=0, preset="", *,
+            dictation_hint=""):
     if provider == "custom":
         base_url = custom_base(base_url, service)
     if not model and provider == "custom" and preset not in ("", "other"):
@@ -1247,12 +1282,13 @@ def cleanup(text, api_key, model, system_prompt, reasoning="",
     if not api_key and provider != "local-llm" and (provider != "custom" or preset not in ("", "other")):
         raise ApiError(t("{service} API key is empty. Add it in Settings.",
                          service=service))
+    system_prompt, user, marked = cleanup_turns(text, system_prompt, model, dictation_hint)
     payload = {
         "model": model,
         "temperature": 0,
         "messages": [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": f"<transcript>\n{text}\n</transcript>"},
+            {"role": "user", "content": user},
         ],
     }
     if not model and provider == "custom" and preset in ("", "other"):
@@ -1289,7 +1325,7 @@ def cleanup(text, api_key, model, system_prompt, reasoning="",
         # returned. The callers keep the transcript they started with, which is
         # the better of the two.
         raise ApiError(t("The cleanup model was cut off before it finished."))
-    return content
+    return read_edit(content) if marked else content
 
 
 def chat(messages, api_key, model, system_prompt, reasoning="",
