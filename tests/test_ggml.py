@@ -1614,6 +1614,7 @@ ggml_vulkan: 0 = Intel UHD Graphics (Mesa Intel) | uma: 1\nggml_vulkan: 0 = NVID
                     "threads": 0, "device": "auto"}
         server = ggml.Server(ggml.WHISPER, ggml._whisper_args, settings)
         with mock.patch.object(ggml, "managed_vulkan_in_use", return_value=True), \
+                mock.patch.object(hardware, "graphics_devices", return_value=()), \
                 mock.patch.object(ggml, "program_path", return_value=binary), \
                 mock.patch.object(ggml, "whisper_model_path", return_value=model), \
                 mock.patch.object(ggml, "have_model", return_value=True), \
@@ -1850,7 +1851,9 @@ ggml_vulkan: 0 = Intel UHD Graphics (Mesa Intel) | uma: 1\nggml_vulkan: 0 = NVID
             # A listed card, or the probe is skipped on a runner without one.
             ggml.managed_vulkan_devices(str(self.binary), (hardware.GraphicsDevice(
                 "Intel Arc A770", 16 << 30, False, "vulkan:intel"),))
-        self.assertLessEqual(probe.call_args.kwargs["timeout"], 2)
+        # Cold Vulkan init on hybrid laptops can exceed 2s; the settings
+        # probe runs in a thread, so a longer wait stays off the UI.
+        self.assertLessEqual(probe.call_args.kwargs["timeout"], 10)
 
     def test_an_external_ggml_vulkan_filter_disables_explicit_choices(self):
         completed = mock.Mock(stdout="", stderr="")
@@ -1887,6 +1890,23 @@ ggml_vulkan: 0 = Intel UHD Graphics (Mesa Intel) | uma: 1\nggml_vulkan: 0 = NVID
         ), mock.patch.object(ggml, "_read_record", return_value={
                 "binary": str(self.binary), "backend": "vulkan",
         }):
+            args = ggml._whisper_args(settings)
+        self.assertEqual(args[args.index("-dev") + 1], "1")
+
+    def test_automatic_prefers_a_discrete_card_over_the_igpu(self):
+        igpu = hardware.GraphicsDevice(
+            "AMD Radeon 740M Graphics", 8 << 30, True, "vulkan:aa", 0,
+        )
+        dgpu = hardware.GraphicsDevice(
+            "NVIDIA GeForce RTX 5050 Laptop GPU", 8 << 30, False,
+            "vulkan:bb", 1,
+        )
+        settings = {"binary": str(self.binary), "gpu": True,
+                    "device": "auto", "threads": 0,
+                    "model": self.whisper_model()}
+        with mock.patch.object(
+                ggml, "managed_vulkan_devices", return_value=(igpu, dgpu)
+        ):
             args = ggml._whisper_args(settings)
         self.assertEqual(args[args.index("-dev") + 1], "1")
 
