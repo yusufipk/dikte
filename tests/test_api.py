@@ -28,6 +28,7 @@ from tests.support import (
     http_error,
     make_wav,
     multipart_fields,
+    multipart_values,
     raw_body,
     sent_json,
     silence,
@@ -277,15 +278,57 @@ class Transcribe(DikteTest):
         self.assertEqual(multipart_fields(calls[0])["language"], "tr")
         self.assertNotIn("language", multipart_fields(calls[1]))
 
-    def test_the_glossary_goes_everywhere_but_openrouter(self):
-        """OpenRouter takes the field and throws it away, so spare it the bytes."""
+    def test_the_dictionary_is_a_prompt_for_openai_groq_and_openai_behind_openrouter(self):
         with fake_urlopen({"text": "hi"}) as calls:
-            api.transcribe(OPENAI, self.wav, prompt="Paraşüt, OpenFrame")
-            api.transcribe(GROQ, self.wav, prompt="Paraşüt, OpenFrame")
-            api.transcribe(OPENROUTER, self.wav, prompt="Paraşüt, OpenFrame")
-        self.assertIn("prompt", multipart_fields(calls[0]))
-        self.assertIn("prompt", multipart_fields(calls[1]))
-        self.assertNotIn("prompt", multipart_fields(calls[2]))
+            for target in (OPENAI, GROQ, OPENROUTER):
+                api.transcribe(target, self.wav, prompt="Paraşüt, OpenFrame")
+        for req in calls:
+            self.assertEqual(multipart_fields(req)["prompt"], "Paraşüt, OpenFrame")
+            self.assertEqual(multipart_values(req, "keyterms[]"), [])
+
+    def test_openrouter_takes_the_dictionary_as_one_term_a_part(self):
+        """A list inside a single part would be read as one long term."""
+        target = OPENROUTER._replace(model="microsoft/mai-transcribe-2.5")
+        with fake_urlopen({"text": "hi"}) as calls:
+            api.transcribe(target, self.wav,
+                           prompt="Paraşüt,  Claude   Code\nOpenFrame, , Paraşüt")
+        self.assertEqual(multipart_values(calls[0], "keyterms[]"),
+                         ["Paraşüt", "Claude Code", "OpenFrame"])
+        self.assertNotIn("prompt", multipart_fields(calls[0]))
+
+    def test_no_more_terms_than_the_model_takes(self):
+        target = OPENROUTER._replace(model="assemblyai/universal-3-6-pro")
+        with fake_urlopen({"text": "hi"}) as calls:
+            api.transcribe(target, self.wav, prompt=", ".join(f"t{i}" for i in range(150)))
+        self.assertEqual(multipart_values(calls[0], "keyterms[]"),
+                         [f"t{i}" for i in range(100)])
+
+    def test_a_model_not_known_to_take_terms_is_sent_none(self):
+        target = OPENROUTER._replace(model="cohere/transcribe-2")
+        with fake_urlopen({"text": "hi"}) as calls:
+            api.transcribe(target, self.wav, prompt="Paraşüt")
+        self.assertEqual(multipart_values(calls[0], "keyterms[]"), [])
+        self.assertNotIn("prompt", multipart_fields(calls[0]))
+
+    def test_refused_terms_do_not_cost_the_dictation(self):
+        target = OPENROUTER._replace(model="deepgram/nova-3")
+        refused = http_error(400, '{"error": {"message": "too many keyterms"}}')
+        with fake_urlopen(refused, {"text": "Merhaba"}) as calls, \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            text = api.transcribe(target, self.wav, language="tr", prompt="Paraşüt")
+        self.assertEqual(text, "Merhaba")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(multipart_values(calls[1], "keyterms[]"), [])
+        self.assertEqual(multipart_fields(calls[1])["language"], "tr")
+        self.assertIn("too many keyterms", said.getvalue())
+
+    def test_only_a_refusal_is_asked_again_without_the_terms(self):
+        target = OPENROUTER._replace(model="deepgram/nova-3")
+        with fake_urlopen(http_error(429)) as calls, \
+                self.assertRaises(api.ApiError) as caught:
+            api.transcribe(target, self.wav, prompt="Paraşüt")
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(caught.exception.retryable)
 
     def test_groq_goes_to_groq(self):
         with fake_urlopen({"text": "hi"}) as calls:
@@ -320,7 +363,8 @@ class Transcribe(DikteTest):
             target = OPENROUTER._replace(model=model)
             with self.subTest(model=model), fake_urlopen({"text": "Merhaba"}) as calls:
                 result = api.transcribe_detected(target, self.wav, language="auto",
-                                                 prompt="private", mai_clean=True)
+                                                 prompt="Paraşüt, OpenFrame",
+                                                 mai_clean=True)
                 self.assertEqual(result, ("Merhaba", ""))
                 self.assertEqual(len(calls), 1)
                 req = calls[0]
@@ -328,6 +372,7 @@ class Transcribe(DikteTest):
                 self.assertEqual(req.get_header("X-title"), "Dikte")
                 self.assertEqual(sent_json(req), {
                     "model": model, "response_format": "json",
+                    "keyterms": ["Paraşüt", "OpenFrame"],
                     "input_audio": {"data": base64.b64encode(b"RIFFfake").decode(),
                                     "format": "wav"},
                     "provider": {"options": {"azure": {"enhancedMode": {
@@ -335,6 +380,7 @@ class Transcribe(DikteTest):
                 })
                 api.transcribe(target, self.wav, language="tr", mai_clean=True)
                 self.assertEqual(sent_json(calls[1])["language"], "tr")
+                self.assertNotIn("keyterms", sent_json(calls[1]))
 
     def test_mai_clean_is_opt_in_and_limited_to_supported_openrouter_models(self):
         model = "microsoft/mai-transcribe-2.5"

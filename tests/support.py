@@ -245,6 +245,13 @@ def multipart_fields(request):
     return fields
 
 
+def multipart_values(request, field):
+    """Every value sent under one name, for a field that is repeated."""
+    body = request.data.decode("utf-8", "replace")
+    return [part.partition("\r\n\r\n")[2].rstrip("\r\n")
+            for part in body.split("\r\n--") if f'name="{field}"' in part]
+
+
 # --- audio ----------------------------------------------------------------
 
 
