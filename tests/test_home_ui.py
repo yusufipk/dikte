@@ -1113,6 +1113,18 @@ class OwnerRound(HomeFixture):
         self.assertEqual([item.text() for item in history.selectedItems()],
                          [history.item(1).text()])
 
+    def test_the_history_search_reads_every_turkish_i_as_the_same_letter(self):
+        cfg.append_history({"ts": "2026-09-09 14:32:00", "text": "İstanbul'da ışık yandı"})
+        cfg.append_history({"ts": "2026-09-09 14:33:00", "text": "Ankara"})
+        self.window.show_mode("history")
+        history = self.settings.history
+        for typed in ("istanbul", "ISTANBUL", "IŞIK"):
+            self.settings.history_search.setText(typed)
+            shown = [history.item(i).text() for i in range(history.count())
+                     if not history.item(i).isHidden()]
+            self.assertEqual(len(shown), 1, typed)
+            self.assertIn("İstanbul", shown[0])
+
 
 class LatestEdits(HomeFixture):
     """The latest text is a scratch copy: edited, copied, reverted, never
