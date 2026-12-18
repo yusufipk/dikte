@@ -1115,7 +1115,7 @@ class NoFarSideToRecord(DikteTest):
     def test_the_three_sound_systems_each_answer_the_question(self):
         self.assertTrue(audio.PULSE.meetings)
         self.assertTrue(audio.COREAUDIO.meetings)
-        self.assertFalse(audio.DSHOW.meetings)
+        self.assertTrue(audio.DSHOW.meetings)
 
 
 class OnWindows:
@@ -1263,20 +1263,20 @@ class WindowsDevices(OnWindows, DikteTest):
                 mock.patch.object(subprocess, "run", side_effect=OSError("nope")):
             self.assertEqual(audio.list_sources(), [])
 
-    def test_nothing_offers_the_far_side_of_a_meeting(self):
-        """What the speakers play is not a capture device Windows hands out."""
-        with self.listing():
+    def test_dictation_without_the_windows_meeting_libraries(self):
+        with self.listing(), mock.patch.dict(sys.modules, soundcard=None, numpy=None):
+            self.assertIn(f"audio={self.MIC}", audio.recording_command())
             self.assertEqual(audio.list_monitors(), [])
             self.assertEqual(audio.default_monitor(), "")
             self.assertEqual(audio.meeting_commands("mic", "sys"), [])
 
-    def test_a_meeting_says_what_is_wrong_rather_than_where_to_look(self):
+    def test_a_missing_library_is_explained_when_a_meeting_starts(self):
         recorder = audio.MeetingRecorder()
         failures = []
         recorder.failed.connect(failures.append)
-        with self.listing():
+        with self.listing(), mock.patch.dict(sys.modules, soundcard=None):
             recorder.start(str(self.path("meeting.wav")))
-        self.assertIn("nothing that records what the speakers", failures[0])
+        self.assertIn("pip install soundcard numpy", failures[0])
         self.assertFalse(recorder.active)
 
 

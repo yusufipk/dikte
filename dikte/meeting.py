@@ -243,7 +243,8 @@ class MeetingPipeline(QObject):
         title, body = split_title(minutes)
         title = title or entry.get("title") or t("Meeting")
         text = build_document(
-            title, entry.get("ts", ""), entry.get("duration", 0.0), body, transcript
+            title, entry.get("ts", ""), entry.get("duration", 0.0), body, transcript,
+            entry.get("gaps", ()),
         )
         doc_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = doc_path.with_suffix(".md.tmp")
@@ -373,9 +374,13 @@ def split_title(minutes):
     return "", text
 
 
-def build_document(title, when, duration, minutes, transcript):
+def build_document(title, when, duration, minutes, transcript, gaps=()):
     minutes = (minutes or "").strip()
     parts = [f"# {title}", "", f"*{when} · {length_label(duration)}*", ""]
+    for side, start, end in gaps:
+        parts += ["> " + t("Recording gap ({channel}) from {start} to {end}.",
+                          channel=t("Speaker output") if side else t("Microphone"),
+                          start=format_timestamp(start), end=format_timestamp(end)), ""]
     if minutes:
         parts += [minutes, "", "---", ""]
     parts += [TRANSCRIPT_MARKER, f"## {t('Transcript')}", "", transcript.strip(), ""]
