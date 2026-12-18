@@ -318,6 +318,9 @@ TR = {
     # --- settings: api --------------------------------------------------
     "Keys": "Anahtarlar",
     "Speech to text": "Sesi yazıya çevirme",
+    "Use MAI Clean for dictation": "Diktede MAI Clean kullan",
+    "Turn off model cleanup to use MAI alone.":
+        "Yalnızca MAI kullanmak için modelle temizlemeyi kapatın.",
     "Transcript cleanup": "Transkripti temizleme",
     "Preset": "Hazır ayar",
     "Other": "Diğer",

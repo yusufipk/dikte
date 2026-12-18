@@ -86,6 +86,11 @@ OPENROUTER_DIARIZE = {
 }
 # OpenAI keeps it to a model of its own, with a response format of its own.
 OPENAI_DIARIZE = frozenset({"gpt-4o-transcribe-diarize"})
+MAI_CLEAN_MODELS = ("microsoft/mai-transcribe-2.5", "microsoft/mai-transcribe-2")
+
+
+def supports_mai_clean(provider, model):
+    return provider == "openrouter" and model in MAI_CLEAN_MODELS
 
 
 def diarize_model(target):
@@ -517,9 +522,24 @@ def local_failure(service, server, exc):
                     exc.status, retryable=exc.retryable)
 
 
+def _mai_clean_body(fields, audio_path):
+    # OpenRouter documents nested provider options on JSON requests. Clean
+    # is a transcription preference and may leave fillers in the result.
+    payload = dict(fields)
+    with open(audio_path, "rb") as audio:
+        payload["input_audio"] = {
+            "data": base64.b64encode(audio.read()).decode("ascii"),
+            "format": os.path.splitext(audio_path)[1].lower().lstrip("."),
+        }
+    payload["provider"] = {"options": {"azure": {
+        "enhancedMode": {"modelOptions": {"transcribeStyle": "clean"}},
+    }}}
+    return json.dumps(payload).encode("utf-8"), "application/json"
+
+
 def _transcribe_request(target, audio_path, language, prompt, response_format,
                         granularity=None, timeout=300, aborter=None,
-                        detect_language=False, extra=()):
+                        detect_language=False, extra=(), mai_clean=False):
     if target.provider == "local":
         # The timeouts here are sized for a hosted API, where a slow answer is a
         # bill running. Locally the only thing being spent is time.
@@ -548,7 +568,10 @@ def _transcribe_request(target, audio_path, language, prompt, response_format,
     for level in granularity or ():
         fields.append(("timestamp_granularities[]", level))
     fields.extend(extra)
-    body, ctype = _multipart(fields, "file", audio_path)
+    if mai_clean and supports_mai_clean(target.provider, target.model):
+        body, ctype = _mai_clean_body(fields, audio_path)
+    else:
+        body, ctype = _multipart(fields, "file", audio_path)
     # An hour of meeting takes the local server a while, and the idle unload has
     # to count that as the model being used rather than as nobody wanting it.
     held = (ggml.whisper.busy() if target.provider == "local"
@@ -937,7 +960,7 @@ def _gemini_transcribe(target, audio_path, language, prompt, timeout, aborter,
 
 
 def transcribe(target, audio_path, language="", prompt="", timeout=300, aborter=None,
-               heard=None):
+               heard=None, *, mai_clean=False):
     """The words in the recording. `heard` is a Heard kept across retries."""
     who = capabilities(target.provider, target.preset)
     if who and who.audio_chat:
@@ -946,7 +969,7 @@ def transcribe(target, audio_path, language="", prompt="", timeout=300, aborter=
     else:
         data = _transcribe_request(
             target, audio_path, language, prompt, "json", timeout=timeout,
-            aborter=aborter,
+            aborter=aborter, mai_clean=mai_clean,
         )
         text = _expect_str(data.get("text"))
     if target.provider == "local":
@@ -969,7 +992,7 @@ _DETECTED_TO_CODE = {
 
 
 def transcribe_detected(target, audio_path, language="", prompt="", timeout=300,
-                        aborter=None, heard=None):
+                        aborter=None, heard=None, *, mai_clean=False):
     """(text, code) with the language the model heard.
 
     The spoken language is only knowable when the transcription model reports
@@ -991,7 +1014,7 @@ def transcribe_detected(target, audio_path, language="", prompt="", timeout=300,
             detected.strip().lower(), "") if isinstance(detected, str) else ""
         return text, code
     text = transcribe(target, audio_path, language=language, prompt=prompt,
-                      timeout=timeout, aborter=aborter, heard=heard)
+                      timeout=timeout, aborter=aborter, heard=heard, mai_clean=mai_clean)
     return text, ""
 
 
