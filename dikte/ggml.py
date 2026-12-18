@@ -712,7 +712,8 @@ def managed_vulkan_devices(binary, devices=None):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            timeout=2,
+            # Cold Vulkan init on hybrid laptops can take longer than this.
+            timeout=10,
             # The managed bundle runs on Windows too, where a console program
             # started from a windowed one would flash a window of its own.
             creationflags=paths.NO_WINDOW,
@@ -2048,7 +2049,15 @@ def _whisper_args(settings):
     selection = settings.get("device", "auto")
     if not settings["gpu"] or selection == "cpu":
         args.append("-ng")
-    elif selection != "auto":
+    elif selection == "auto":
+        # whisper.cpp defaults to device 0, the iGPU on hybrid laptops.
+        # Prefer a discrete card (shared memory is False) when there is one.
+        device = next((d for d in managed_vulkan_devices(binary)
+                       if d.shared is False), None)
+        if device is not None and device.backend_index is not None \
+                and device.backend_index >= 0:
+            args += ["-dev", str(device.backend_index)]
+    else:
         if isinstance(selection, int):
             raise LocalError(t(
                 "The saved processing device is invalid. Choose a device in Settings."
