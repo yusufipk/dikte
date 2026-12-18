@@ -170,7 +170,7 @@ TRANSCRIBE_MODELS = {
         "openai/gpt-4o-transcribe", "openai/gpt-4o-mini-transcribe",
         "openai/whisper-1", "openai/whisper-large-v3",
         "openai/whisper-large-v3-turbo", "mistralai/voxtral-mini-transcribe",
-        "deepgram/nova-3", "google/chirp-3",
+        "deepgram/nova-3", "google/chirp-3", *api.MAI_CLEAN_MODELS,
     ],
 }
 CLEANUP_MODELS = [
@@ -2243,6 +2243,12 @@ class SettingsWindow(QDialog):
         self.transcribe_model_row = self._row(self.transcribe_model,
                                               self.refresh_transcribe_models)
         stt_form.addRow(t("Model"), self.transcribe_model_row)
+        self.mai_clean = QCheckBox(t("Use MAI Clean for dictation"))
+        self.mai_clean.setToolTip(t(
+            "Turn off model cleanup to use MAI alone."
+        ))
+        stt_form.addRow("", self.mai_clean)
+        self.transcribe_model.currentTextChanged.connect(self._sync_mai_clean)
         # OpenRouter only: which of its models a timestamped run asks for.
         self.file_model = QComboBox()
         self.file_model.setEditable(True)
@@ -2369,6 +2375,11 @@ class SettingsWindow(QDialog):
         self.refresh_models.clicked.connect(self._load_models)
         self.cleanup_model_row = self._row(self.cleanup_model, self.refresh_models)
         orr_form.addRow(t("Model"), self.cleanup_model_row)
+        # Let the model picker and its fetch button move below the label
+        # together when a long model ID would push the button off screen.
+        for form, picker in ((stt_form, self.transcribe_model), (orr_form, self.cleanup_model)):
+            form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+            picker.setMinimumWidth(128)
 
         # One row per provider rather than one box that means a different thing
         # in each: an OpenRouter id and a Claude alias do not belong in the same
@@ -3715,6 +3726,7 @@ class SettingsWindow(QDialog):
         self._shown_provider = ""
         self._select_data(self.transcribe_provider, conf["transcribe_provider"])
         self._provider_changed()  # selecting index 0 fires no signal
+        self.mai_clean.setChecked(conf["openrouter_mai_clean"])
         self.file_model.setCurrentText(conf["openrouter_file_model"]
                                        or self.file_model_default)
         self.backup_model.setCurrentText(conf["openrouter_backup_model"]
@@ -3893,6 +3905,7 @@ class SettingsWindow(QDialog):
         if provider in self._models:
             self._models[provider] = self.transcribe_model.currentText().strip()
         conf["transcribe_provider"] = provider
+        conf["openrouter_mai_clean"] = self.mai_clean.isChecked()
         for name, who in cfg.TRANSCRIBERS.items():
             if name == "custom":
                 continue
@@ -4211,6 +4224,10 @@ class SettingsWindow(QDialog):
             label = self.local_whisper.machine_label
             label.setText(label.text() + "\n" + hint)
 
+    def _sync_mai_clean(self):
+        self.stt_form.setRowVisible(self.mai_clean, api.supports_mai_clean(
+            self.transcribe_provider.currentData(), self.transcribe_model.currentText().strip()))
+
     def _provider_changed(self):
         """Swap the model box over to the newly chosen provider's own model."""
         if self._shown_provider == "custom":
@@ -4223,6 +4240,7 @@ class SettingsWindow(QDialog):
         self.refresh_transcribe_models.setVisible(True)
         self.stt_form.setRowVisible(self.transcribe_custom_box, provider == "custom")
         self.stt_form.setRowVisible(self.transcribe_model_row, not local)
+        self._sync_mai_clean()
         self.stt_form.setRowVisible(self.file_model_row, provider == "openrouter")
         self.stt_form.setRowVisible(self.backup_model_row, provider == "openrouter")
         self.stt_form.setRowVisible(self.transcribe_status, False)

@@ -845,6 +845,27 @@ class Settings(DikteTest):
         self.assertEqual(conf["transcribe_model"], "gpt-4o-transcribe")
         self.assertEqual(conf["groq_transcribe_model"], "whisper-large-v3")
 
+    def test_mai_clean_follows_the_dictation_model_and_keeps_its_preference(self):
+        conf = self.config(transcribe_provider="openrouter",
+                           openrouter_transcribe_model="microsoft/mai-transcribe-2.5")
+        window = self.window(conf)
+        def visible():
+            return window.stt_form.isRowVisible(window.mai_clean)
+
+        self.assertTrue(visible())
+        self.assertFalse(window.mai_clean.isChecked())
+        window.mai_clean.setChecked(True)
+        window.transcribe_model.setCurrentText("openai/whisper-1")
+        self.assertFalse(visible())
+        window.transcribe_model.setCurrentText("microsoft/mai-transcribe-2")
+        self.assertTrue(visible())
+        window._select_data(window.transcribe_provider, "local")
+        self.assertFalse(visible())
+        window._select_data(window.transcribe_provider, "openrouter")
+        self.assertTrue(visible())
+        window._save()
+        self.assertTrue(self.window(cfg.Config()).mai_clean.isChecked())
+
     def test_the_file_model_is_saved_and_only_shown_for_openrouter(self):
         self.write_config({"transcribe_provider": "openrouter",
                            "openrouter_file_model": "openai/whisper-large-v3"})

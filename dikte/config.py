@@ -469,6 +469,7 @@ DEFAULTS = {
     "transcribe_model": "gpt-4o-transcribe",           # used when provider is openai
     "groq_transcribe_model": "whisper-large-v3-turbo",
     "openrouter_transcribe_model": "openai/gpt-4o-transcribe",
+    "openrouter_mai_clean": False,
     # What a timestamped run (subtitles) asks OpenRouter for: not every model
     # there returns segment times. Empty -> openai/whisper-1.
     "openrouter_file_model": "",
@@ -712,6 +713,7 @@ def _replace_with_retry(tmp, target):
 # A value of another type (an edit by hand, a fork) falls back to the default
 # rather than reaching code that would trip over it.
 _SHAPES = {
+    "openrouter_mai_clean": bool,
     "dictionary_learning": bool,
     "profile_style": bool,
     "profile_by_app": bool,

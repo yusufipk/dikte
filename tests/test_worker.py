@@ -113,6 +113,24 @@ class Chain(ChainBase):
         run["press"].assert_called_once_with(self.conf["paste_shortcut"],
                                              focus=4242)
 
+    def test_mai_clean_can_paste_without_a_cleanup_model(self):
+        self.conf["transcribe_provider"] = "openrouter"
+        self.conf["openrouter_transcribe_model"] = "microsoft/mai-transcribe-2.5"
+        self.conf["openrouter_mai_clean"] = True
+        self.conf["cleanup_enabled"] = False
+        run = self.run_chain(transcript="Book it for Thursday.")
+        self.assertTrue(run["transcribe_detected"].call_args.kwargs["mai_clean"])
+        run["cleanup"].assert_not_called()
+        run["copy"].assert_called_once_with("Book it for Thursday.")
+        run["press"].assert_called_once()
+
+    def test_mai_clean_does_not_change_assistant_input(self):
+        self.conf["transcribe_provider"] = "openrouter"
+        self.conf["openrouter_transcribe_model"] = "microsoft/mai-transcribe-2"
+        self.conf["openrouter_mai_clean"] = True
+        run = self.run_chain(ask=True)
+        self.assertFalse(run["transcribe_detected"].call_args.kwargs["mai_clean"])
+
     def test_the_stages_are_named_as_they_happen(self):
         run = self.run_chain()
         self.assertEqual(run["stages"][:2], ["Transcribing…", "Cleaning up…"])

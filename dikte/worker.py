@@ -246,19 +246,23 @@ class Pipeline(QObject):
             # the ones already written down again.
             heard = api.Heard()
             ask_model = api.transcribe_detected if auto else api.transcribe
+            # Only dictation opts in. A hidden preference must not change a
+            # fallback when the selected primary model has no Clean option.
+            mai_clean = (not ask and conf["openrouter_mai_clean"]
+                         and api.supports_mai_clean(target.provider, target.model))
             spare = conf.transcribe_backup()
             # Whichever model answered, so the history names that one.
             answered = [target]
 
             def ask_backup():
                 result = ask_model(spare, wav_path, language=language,
-                                   prompt=prompt, heard=heard)
+                                   prompt=prompt, heard=heard, mai_clean=mai_clean)
                 answered[0] = spare
                 return result
 
             result = self._transcribe(
                 lambda: ask_model(target, wav_path, language=language,
-                                  prompt=prompt, heard=heard),
+                                  prompt=prompt, heard=heard, mai_clean=mai_clean),
                 stage,
                 ask_backup if spare is not None else None,
                 t("Trying {model}…", model=spare.model) if spare is not None else "",

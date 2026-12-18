@@ -315,6 +315,37 @@ class Transcribe(DikteTest):
             api.transcribe(OPENROUTER, self.wav)
         self.assertEqual(calls[0].get_header("X-title"), "Dikte")
 
+    def test_mai_clean_sends_audio_and_provider_options_in_one_request(self):
+        for model in ("microsoft/mai-transcribe-2", "microsoft/mai-transcribe-2.5"):
+            target = OPENROUTER._replace(model=model)
+            with self.subTest(model=model), fake_urlopen({"text": "Merhaba"}) as calls:
+                result = api.transcribe_detected(target, self.wav, language="auto",
+                                                 prompt="private", mai_clean=True)
+                self.assertEqual(result, ("Merhaba", ""))
+                self.assertEqual(len(calls), 1)
+                req = calls[0]
+                self.assertEqual(req.get_header("Content-type"), "application/json")
+                self.assertEqual(req.get_header("X-title"), "Dikte")
+                self.assertEqual(sent_json(req), {
+                    "model": model, "response_format": "json",
+                    "input_audio": {"data": base64.b64encode(b"RIFFfake").decode(),
+                                    "format": "wav"},
+                    "provider": {"options": {"azure": {"enhancedMode": {
+                        "modelOptions": {"transcribeStyle": "clean"}}}}},
+                })
+                api.transcribe(target, self.wav, language="tr", mai_clean=True)
+                self.assertEqual(sent_json(calls[1])["language"], "tr")
+
+    def test_mai_clean_is_opt_in_and_limited_to_supported_openrouter_models(self):
+        model = "microsoft/mai-transcribe-2.5"
+        with fake_urlopen({"text": "hi"}) as calls:
+            api.transcribe(OPENROUTER._replace(model=model), self.wav)
+            api.transcribe(OPENROUTER, self.wav, mai_clean=True)
+            api.transcribe(OPENAI._replace(model=model), self.wav, mai_clean=True)
+        for req in calls:
+            self.assertTrue(req.get_header("Content-type").startswith("multipart/"))
+            self.assertNotIn("provider", multipart_fields(req))
+
     def test_no_key_at_all(self):
         with self.assertRaises(api.ApiError) as caught:
             api.transcribe(OPENAI._replace(api_key=""), self.wav)
