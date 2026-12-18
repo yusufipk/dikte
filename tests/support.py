@@ -23,6 +23,7 @@ import wave
 from unittest import mock
 
 from dikte import assistant
+from dikte import audio
 from dikte import config as cfg
 from dikte import ggml
 from dikte import i18n
@@ -92,6 +93,9 @@ class DikteTest(unittest.TestCase):
         # down when it last ran.
         self.patch_attr(assistant, "SESSION_FILE", data_dir / "assistant.json")
         self.patch_attr(update, "STATE_FILE", data_dir / "update.json")
+        # The note that the speakers are muted, which a test must never leave
+        # in, or read out of, the real data directory.
+        self.patch_attr(audio, "MUTE_MARKER", data_dir / "muted-output.json")
         # ggml resolves its own three from paths.DATA_DIR at import, the same
         # way cfg does. Left alone, a test asking what is installed or what the
         # last server ran on would be reading whatever this machine happens to

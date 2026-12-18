@@ -1480,6 +1480,8 @@ class App(DikteTest):
     def controller(self, enabled):
         target = app.Dikte.__new__(app.Dikte)
         target.conf = self.config(selection_assist=enabled)
+        target._muted, target._unmuting, target._held_cues = False, 0, []
+        target._meeting_pending, target._run_id = False, 0
         target.ask_state = app.IDLE
         target.state = app.IDLE
         target.recorder_owner = None
