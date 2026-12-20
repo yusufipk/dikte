@@ -7,17 +7,20 @@ when they are told to, which is the only thing the code waits on.
 
 import contextlib
 import hashlib
+import http.server
 import io
 import json
 import os
 import pathlib
 import shutil
 import signal
+import socket
 import sys
 import tarfile
 import textwrap
 import threading
 import time
+import urllib.request
 import zipfile
 from unittest import mock
 
@@ -203,6 +206,177 @@ class Download(Local):
         self.assertIn("held open", str(caught.exception))
         self.assertEqual(target.with_name("m.bin.part").read_bytes(), data)
         self.assertFalse(target.exists())
+
+
+class DownloadIPv4Fallback(Local):
+    """End-to-end download fallback against a disposable loopback server."""
+
+    def setUp(self):
+        super().setUp()
+        # Keep host proxy settings from diverting the synthetic loopback host.
+        self.patch_attr(urllib.request, "getproxies", lambda: {})
+
+    def test_stalled_ipv6_falls_back_to_ipv4_and_stays_ipv4_across_redirect(self):
+        payload = b"whisper model weights " * 256
+        real_socket = socket.socket
+
+        class RedirectAndServe(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/resolve/m.bin":
+                    self.send_response(302)
+                    self.send_header(
+                        "Location",
+                        f"http://cdn.invalid:{self.server.server_port}/cdn/m.bin",
+                    )
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RedirectAndServe)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        port = server.server_port
+        attempts = []
+
+        def fake_getaddrinfo(host, req_port, family=0, type=0, proto=0, flags=0):
+            return [
+                (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "",
+                 ("2001:db8::1", req_port, 0, 0)),
+                (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "",
+                 ("2001:db8::2", req_port, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "",
+                 ("127.0.0.1", req_port)),
+            ]
+
+        class StallingIPv6Socket:
+            def __init__(self):
+                self.closed = False
+
+            def settimeout(self, value):
+                pass
+
+            def connect(self, address):
+                attempts.append((socket.AF_INET6, address[0]))
+                raise TimeoutError("timed out")
+
+            def close(self):
+                self.closed = True
+
+        def fake_socket(family, socktype, proto=0, fileno=None):
+            if fileno is not None:
+                return real_socket(family, socktype, proto, fileno=fileno)
+            if family == socket.AF_INET6:
+                return StallingIPv6Socket()
+            attempts.append((socket.AF_INET, "127.0.0.1"))
+            return real_socket(family, socktype, proto)
+
+        target = self.path("data", "models", "m.bin")
+        model = item("m.bin", payload, url=f"http://hub.invalid:{port}/resolve/m.bin")
+        with mock.patch.object(urllib.request, "urlopen", hub._STDLIB_URLOPEN), \
+                mock.patch("socket.getaddrinfo", side_effect=fake_getaddrinfo), \
+                mock.patch("socket.socket", side_effect=fake_socket):
+            self.assertTrue(ggml.download(model, target))
+
+        self.assertEqual(target.read_bytes(), payload)
+        self.assertFalse(target.with_name("m.bin.part").exists())
+        # Hop 1 tried one IPv6 address before falling back to IPv4; hop 2 after
+        # the 302 redirect went straight to IPv4 without stalling on IPv6 again.
+        self.assertEqual(
+            attempts,
+            [
+                (socket.AF_INET6, "2001:db8::1"),
+                (socket.AF_INET, "127.0.0.1"),
+                (socket.AF_INET, "127.0.0.1"),
+            ],
+        )
+
+    def test_download_raises_local_error_when_both_ipv6_and_ipv4_fail(self):
+        def fake_getaddrinfo(host, req_port, family=0, type=0, proto=0, flags=0):
+            return [
+                (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "",
+                 ("2001:db8::1", req_port, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "",
+                 ("192.0.2.1", req_port)),
+            ]
+
+        class FailingSocket:
+            def __init__(self, family):
+                self.family = family
+
+            def settimeout(self, value):
+                pass
+
+            def connect(self, address):
+                if self.family == socket.AF_INET6:
+                    raise TimeoutError("timed out")
+                raise ConnectionRefusedError("connection refused")
+
+            def close(self):
+                pass
+
+        target = self.path("data", "models", "m.bin")
+        model = item("m.bin", b"bytes", url="http://hub.invalid/m.bin")
+        with mock.patch.object(urllib.request, "urlopen", hub._STDLIB_URLOPEN), \
+                mock.patch("socket.getaddrinfo", side_effect=fake_getaddrinfo), \
+                mock.patch("socket.socket", side_effect=lambda f, *_: FailingSocket(f)):
+            with self.assertRaises(ggml.LocalError) as caught:
+                ggml.download(model, target)
+
+        self.assertIn("m.bin", str(caught.exception))
+        self.assertFalse(target.exists())
+        self.assertFalse(target.with_name("m.bin.part").exists())
+
+    def test_stopping_during_ipv6_fallback_returns_false_without_error(self):
+        stopped = False
+
+        def fake_getaddrinfo(host, req_port, family=0, type=0, proto=0, flags=0):
+            return [
+                (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "",
+                 ("2001:db8::1", req_port, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "",
+                 ("192.0.2.1", req_port)),
+            ]
+
+        tried = []
+
+        class StoppingSocket:
+            def __init__(self, family):
+                self.family = family
+
+            def settimeout(self, value):
+                pass
+
+            def connect(self, address):
+                nonlocal stopped
+                tried.append(self.family)
+                stopped = True
+                raise TimeoutError("timed out")
+
+            def close(self):
+                pass
+
+        target = self.path("data", "models", "m.bin")
+        model = item("m.bin", b"bytes", url="http://hub.invalid/m.bin")
+        with mock.patch.object(urllib.request, "urlopen", hub._STDLIB_URLOPEN), \
+                mock.patch("socket.getaddrinfo", side_effect=fake_getaddrinfo), \
+                mock.patch("socket.socket", side_effect=lambda f, *_: StoppingSocket(f)):
+            landed = ggml.download(model, target, should_stop=lambda: stopped)
+
+        self.assertFalse(landed)
+        self.assertEqual(tried, [socket.AF_INET6])
+        self.assertFalse(target.exists())
+        self.assertFalse(target.with_name("m.bin.part").exists())
 
 
 # --- installing a program -------------------------------------------------

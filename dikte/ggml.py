@@ -306,7 +306,7 @@ def download(item, target, on_progress=None, should_stop=None, require_hash=True
     digest = hashlib.sha256()
     done = 0
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with hub.open_url(request, timeout=60, should_stop=should_stop) as response:
             total = int(response.headers.get("Content-Length") or item.size or 0)
             # Windows refuses to delete a file that is open, so nothing is
             # unlinked until the handle is closed again.
@@ -357,6 +357,9 @@ def download(item, target, on_progress=None, should_stop=None, require_hash=True
                                "open by the running server. Stop it and try "
                                "again.", name=item.name)) from exc
         return True
+    except hub.Stopped:
+        part.unlink(missing_ok=True)
+        return False
     except urllib.error.HTTPError as exc:
         part.unlink(missing_ok=True)
         exc.close()   # it holds the response body open until it is collected
