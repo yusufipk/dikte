@@ -294,6 +294,13 @@ TR = {
     # --- updates --------------------------------------------------------
     "Updates": "Güncelleme",
     "Look for a newer version once a day": "Günde bir kez yeni sürüm var mı diye bak",
+    "Start Dikte when I log in": "Oturum açınca Dikte'yi başlat",
+    "Could not change starting at login: {error}":
+        "Oturum açılışında başlatma ayarı değiştirilemedi: {error}",
+    "If Dikte is also listed under Open at Login in System Settings, remove it "
+    "there: that entry always opens the window.":
+        "Dikte, Sistem Ayarları'ndaki Oturum Açıldığında Aç "
+        "listesinde de varsa oradan kaldır: o kayıt pencereyi her zaman açar.",
     "Start in the tray when I log in": "Oturum açınca tepside başlat",
     "Only the start at login. Opening Dikte from the menu always shows the "
     "window, and so does a first start that still needs setting up.":

@@ -34,6 +34,7 @@ from . import hardware
 from . import hotkey
 from . import hub
 from . import i18n
+from . import integrate
 from . import ipc
 from . import meeting
 from . import paste
@@ -1916,12 +1917,21 @@ class SettingsWindow(QDialog):
             self.ui_language.addItem(t(label), code)
         form.addRow(t("Interface language"), self.ui_language)
 
+        self.start_at_login = QCheckBox(t("Start Dikte when I log in"))
+        form.addRow("", self.start_at_login)
+        # In a checkout that entry belongs to install.sh and install.ps1.
+        form.setRowVisible(self.start_at_login, integrate.packaged())
+        self._loaded_login = False
+
         self.start_in_tray = QCheckBox(t("Start in the tray when I log in"))
-        self.start_in_tray.setToolTip(
-            t("Only the start at login. Opening Dikte from the menu always "
-              "shows the window, and so does a first start that still needs "
-              "setting up.")
-        )
+        tooltip = t("Only the start at login. Opening Dikte from the menu always "
+                    "shows the window, and so does a first start that still "
+                    "needs setting up.")
+        if sys.platform == "darwin":
+            tooltip += " " + t("If Dikte is also listed under Open at Login in "
+                               "System Settings, remove it there: that entry "
+                               "always opens the window.")
+        self.start_in_tray.setToolTip(tooltip)
         form.addRow("", self.start_in_tray)
 
         self.history_limit = QSpinBox()
@@ -3709,6 +3719,9 @@ class SettingsWindow(QDialog):
         self.audio_cues.setChecked(conf["audio_cues"])
         self.keep_audio.setChecked(conf["keep_audio"])
         self.update_check.setChecked(conf["update_check"])
+        if integrate.packaged():
+            self._loaded_login = integrate.starts_at_login()
+            self.start_at_login.setChecked(self._loaded_login)
         self.start_in_tray.setChecked(conf["start_in_tray"])
         self._show_update(update.pending())
 
@@ -4088,6 +4101,16 @@ class SettingsWindow(QDialog):
             cfg.trim_history(conf["history_limit"])
         except OSError as exc:
             print(f"dikte: could not trim the history ({exc})")
+        # Only a box the user moved: saving something else leaves the entry be.
+        login = self.start_at_login.isChecked()
+        if login != self._loaded_login:
+            try:
+                integrate.set_start_at_login(login)
+            except OSError as exc:
+                QMessageBox.warning(self, "Dikte",
+                                    t("Could not change starting at login: {error}",
+                                      error=exc))
+        # Also puts the box back to what the system actually says.
         self._load()
         self._saved_form = self._form_values()
         self._show_dirty()
