@@ -178,9 +178,13 @@ if [[ -n "$CANCEL_SHORTCUT" && "$SHORTCUT" == "$CANCEL_SHORTCUT" ]]; then
   CANCEL_SHORTCUT=""
 fi
 
+KDE_NEEDS_RESTART=0
 register() {   # which  combination  label
   if out="$("$PY" "$ENTRY" shortcut install "$1" --combo "$2" 2>&1)"; then
     ok "$3: $2"
+    if [[ "$out" == *$'\n'* ]]; then
+      KDE_NEEDS_RESTART=1
+    fi
   else
     # One line: the rest of what it has to say about KWin is printed below.
     warn "${out%%$'\n'*}"
@@ -198,9 +202,11 @@ if python3 -c 'import PyQt6.QtWidgets' 2>/dev/null; then
   # never running.
   case "$(PYTHONPATH="$DIR" "$PY" -c 'from dikte import hotkey; print(hotkey.backend())' 2>/dev/null)" in
     kde)
-      warn "KWin only reads these at startup, so they go live after your next"
-      say  "login. Until then open Settings → Shortcuts and turn on the"
-      say  "built-in listener to use them right away."
+      if [[ $KDE_NEEDS_RESTART == 1 ]]; then
+        warn "KWin only reads these at startup, so they go live after your next"
+        say  "login. Until then open Settings → Shortcuts and turn on the"
+        say  "built-in listener to use them right away."
+      fi
       ;;
     gnome) ;;
     *)

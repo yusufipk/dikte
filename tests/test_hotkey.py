@@ -452,25 +452,97 @@ class KdeShortcut(DikteTest):
         session.start()
         self.addCleanup(session.stop)
         self.patch_attr(hotkey.shutil, "which", lambda _name: "/usr/bin/tool")
+        # Never reach the real session KGlobalAccel service during tests.
+        self.dbus_calls = []
+        self.dbus_handler = self._accept_dbus
+        self.patch_attr(hotkey, "_kglobalaccel_call", self._fake_dbus_call)
 
-    def test_installing_writes_a_desktop_file_kwin_will_launch(self):
+    def _fake_dbus_call(self, method, typed_args):
+        self.dbus_calls.append((method, typed_args))
+        return self.dbus_handler(method, typed_args)
+
+    @staticmethod
+    def _accept_dbus(method, typed_args):
+        if method == "setShortcut":
+            keys = typed_args[1][1]
+            return True, [list(keys)]
+        if method == "unregister":
+            return True, [True]
+        return True, []
+
+    def test_kde_keycode_maps_supported_combinations(self):
+        self.assertEqual(hotkey.kde_keycode("Ctrl+Space"), 67108896)
+        self.assertEqual(hotkey.kde_keycode("Ctrl+Alt+Space"), 201326624)
+        self.assertEqual(hotkey.kde_keycode("Control+Space"), 67108896)
+        self.assertEqual(hotkey.kde_keycode("Super+Space"),
+                         hotkey.kde_keycode("Meta+Space"))
+        self.assertIsNotNone(hotkey.kde_keycode("Ctrl++"))
+        self.assertIsNone(hotkey.kde_keycode("Ctrl+Alt"))
+        self.assertIsNone(hotkey.kde_keycode(""))
+        self.assertIsNone(hotkey.kde_keycode(None))
+        self.assertIsNone(hotkey.kde_keycode("Ctrl+BogusKey"))
+        self.assertIsNone(hotkey.kde_keycode("Ctrl+Space, Ctrl+K"))
+
+    def test_installing_writes_desktop_file_and_registers_live_with_kglobalaccel(self):
         with mock.patch.object(subprocess, "run", return_value=FakeCompleted()):
             ok, message = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
         self.assertTrue(ok)
         text = (self.apps / hotkey.DESKTOP_ID).read_text(encoding="utf-8")
         self.assertIn("Exec=dikte toggle", text)
         self.assertIn("X-KDE-GlobalAccel-CommandShortcut=true", text)
+        self.assertIn("Ctrl+Space", message)
+        self.assertNotIn("log out", message)
+        action_id = [hotkey.DESKTOP_ID, "_launch", "Dikte",
+                     "Dikte: start/stop recording"]
+        self.assertEqual(self.dbus_calls, [
+            ("doRegister", [("as", action_id)]),
+            ("setShortcut", [
+                ("as", action_id),
+                ("ai", [67108896]),
+                ("u", hotkey.KDE_SET_PRESENT | hotkey.KDE_NO_AUTOLOADING),
+            ]),
+        ])
+
+    def test_installing_falls_back_to_logout_notice_when_dbus_unavailable(self):
+        self.dbus_handler = lambda _method, _args: (False, None)
+        with mock.patch.object(subprocess, "run", return_value=FakeCompleted()):
+            ok, message = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+        self.assertTrue(ok)
+        self.assertIn("Ctrl+Space", message)
         self.assertIn("log out", message)
+
+    def test_installing_falls_back_when_kglobalaccel_refuses_the_shortcut(self):
+        def refuse(method, _args):
+            if method == "setShortcut":
+                return True, [[]]
+            return True, []
+
+        self.dbus_handler = refuse
+        with mock.patch.object(subprocess, "run", return_value=FakeCompleted()):
+            ok, message = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+        self.assertTrue(ok)
+        self.assertIn("log out", message)
+
+    def test_installing_falls_back_when_shortcut_has_no_qt_keycode(self):
+        with mock.patch.object(subprocess, "run", return_value=FakeCompleted()):
+            ok, message = hotkey.install_kde_shortcut("Ctrl+Alt", "dikte toggle")
+        self.assertTrue(ok)
+        self.assertIn("log out", message)
+        self.assertEqual(self.dbus_calls, [])
 
     def test_the_shortcut_is_registered_under_the_desktop_id(self):
         with mock.patch.object(subprocess, "run",
                                return_value=FakeCompleted()) as run:
             hotkey.install_kde_shortcut("Meta+D", "dikte ask",
+                                        name="Dikte: ask the agent",
                                         desktop_id=hotkey.ASK_DESKTOP_ID)
         cmd = run.call_args.args[0]
         self.assertEqual(cmd[0], "kwriteconfig6")
         self.assertIn(hotkey.ASK_DESKTOP_ID, cmd)
         self.assertEqual(cmd[-1], "Meta+D")
+        self.assertEqual(self.dbus_calls[0][1][0][1][0], hotkey.ASK_DESKTOP_ID)
+        self.assertEqual(self.dbus_calls[1][1][1][1],
+                         [hotkey.kde_keycode("Meta+D")])
 
     def test_each_verb_gets_its_own_entry(self):
         with mock.patch.object(subprocess, "run", return_value=FakeCompleted()):
@@ -485,15 +557,20 @@ class KdeShortcut(DikteTest):
             ok, message = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
         self.assertFalse(ok)
         self.assertIn("kglobalshortcutsrc", message)
+        self.assertEqual(self.dbus_calls, [])
 
-    def test_removing_takes_the_desktop_file_with_it(self):
+    def test_removing_takes_the_desktop_file_and_unregisters_live(self):
         (self.apps / hotkey.DESKTOP_ID).write_text("[Desktop Entry]", encoding="utf-8")
         with mock.patch.object(subprocess, "run", return_value=FakeCompleted()) as run:
             hotkey.remove_kde_shortcut()
         self.assertFalse((self.apps / hotkey.DESKTOP_ID).exists())
         self.assertIn("--delete", run.call_args.args[0])
+        self.assertEqual(self.dbus_calls, [
+            ("unregister", [("s", hotkey.DESKTOP_ID), ("s", "_launch")]),
+        ])
 
     def test_removing_one_that_was_never_installed(self):
+        self.dbus_handler = lambda _method, _args: (False, None)
         with mock.patch.object(subprocess, "run", side_effect=OSError("nope")):
             hotkey.remove_kde_shortcut()   # must not raise
 
@@ -501,6 +578,26 @@ class KdeShortcut(DikteTest):
         (self.apps / hotkey.DESKTOP_ID).write_text("[Desktop Entry]", encoding="utf-8")
         self.rc.write_text(SHORTCUTS_RC, encoding="utf-8")
         self.assertEqual(hotkey.kde_shortcut_status(), "Ctrl+Space")
+
+    def test_registered_shortcut_is_read_back_when_friendly_name_precedes_launch(self):
+        (self.apps / hotkey.DESKTOP_ID).write_text("[Desktop Entry]", encoding="utf-8")
+        self.rc.write_text(
+            "[services][dikte-toggle.desktop]\n"
+            "_k_friendly_name=Dikte\n"
+            "_launch=Ctrl+Space\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(hotkey.kde_shortcut_status(), "Ctrl+Space")
+
+    def test_cleared_launch_shortcut_reads_as_not_installed(self):
+        (self.apps / hotkey.DESKTOP_ID).write_text("[Desktop Entry]", encoding="utf-8")
+        self.rc.write_text(
+            "[services][dikte-toggle.desktop]\n"
+            "_k_friendly_name=Dikte\n"
+            "_launch=none\n",
+            encoding="utf-8",
+        )
+        self.assertIsNone(hotkey.kde_shortcut_status())
 
     def test_no_desktop_file_means_nothing_is_installed(self):
         self.rc.write_text(SHORTCUTS_RC, encoding="utf-8")
@@ -538,6 +635,82 @@ class KdeShortcut(DikteTest):
 
     def test_no_shortcuts_file_means_no_conflicts(self):
         self.assertEqual(hotkey.conflicting_shortcuts("Ctrl+Space"), [])
+
+
+@linux_only
+class KdeGlobalAccelDbus(DikteTest):
+    """The D-Bus transport to org.kde.KGlobalAccel, with a fake session bus."""
+
+    def _fake_bus(self, connected=True, reply=None):
+        sent = []
+
+        class FakeBus:
+            def isConnected(self):
+                return connected
+
+            def call(self, message, mode, timeout):
+                sent.append((message.service(), message.path(),
+                             message.interface(), message.member(), timeout))
+                return reply
+
+        return FakeBus(), sent
+
+    def _fake_reply(self, ok=True, arguments=()):
+        from PyQt6.QtDBus import QDBusMessage
+
+        msg_type = (QDBusMessage.MessageType.ReplyMessage if ok
+                    else QDBusMessage.MessageType.ErrorMessage)
+
+        class FakeReply:
+            def type(self):
+                return msg_type
+
+            def arguments(self):
+                return list(arguments)
+
+        return FakeReply()
+
+    def test_sends_typed_call_to_kglobalaccel_and_returns_reply(self):
+        bus, sent = self._fake_bus(
+            connected=True, reply=self._fake_reply(ok=True, arguments=[[67108896]])
+        )
+        with mock.patch.object(hotkey, "_kde_session_bus", return_value=bus):
+            ok, reply = hotkey._kglobalaccel_call("setShortcut", [
+                ("as", [hotkey.DESKTOP_ID, "_launch", "Dikte",
+                        "Dikte: start/stop recording"]),
+                ("ai", [67108896]),
+                ("u", hotkey.KDE_SET_PRESENT | hotkey.KDE_NO_AUTOLOADING),
+            ])
+        self.assertTrue(ok)
+        self.assertEqual(reply, [[67108896]])
+        self.assertEqual(sent, [(
+            hotkey.KDE_GLOBALACCEL_SERVICE,
+            hotkey.KDE_GLOBALACCEL_PATH,
+            hotkey.KDE_GLOBALACCEL_INTERFACE,
+            "setShortcut",
+            hotkey.KDE_DBUS_TIMEOUT_MS,
+        )])
+
+    def test_disconnected_bus_returns_failure(self):
+        bus, sent = self._fake_bus(connected=False)
+        with mock.patch.object(hotkey, "_kde_session_bus", return_value=bus):
+            ok, reply = hotkey._kglobalaccel_call("doRegister", [
+                ("as", [hotkey.DESKTOP_ID, "_launch", "Dikte", "Dikte"]),
+            ])
+        self.assertFalse(ok)
+        self.assertIsNone(reply)
+        self.assertEqual(sent, [])
+
+    def test_dbus_error_reply_returns_failure(self):
+        bus, _sent = self._fake_bus(
+            connected=True, reply=self._fake_reply(ok=False)
+        )
+        with mock.patch.object(hotkey, "_kde_session_bus", return_value=bus):
+            ok, reply = hotkey._kglobalaccel_call("unregister", [
+                ("s", hotkey.DESKTOP_ID), ("s", "_launch"),
+            ])
+        self.assertFalse(ok)
+        self.assertIsNone(reply)
 
 
 # --- macOS ----------------------------------------------------------------

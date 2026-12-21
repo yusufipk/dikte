@@ -876,12 +876,136 @@ def desktop_name():
 
 # --- KDE ------------------------------------------------------------------
 
+KDE_GLOBALACCEL_SERVICE = "org.kde.kglobalaccel"
+KDE_GLOBALACCEL_PATH = "/kglobalaccel"
+KDE_GLOBALACCEL_INTERFACE = "org.kde.KGlobalAccel"
+KDE_SET_PRESENT = 0x2
+KDE_NO_AUTOLOADING = 0x4
+KDE_DBUS_TIMEOUT_MS = 2000
+
+
+def kde_keycode(shortcut):
+    """'Ctrl+Space' -> 67108896 (Qt combined keycode), or None when unusable."""
+    text = str(shortcut or "").strip()
+    if not text:
+        return None
+    normalized = re.sub(r"(?i)\bcontrol\b", "Ctrl", text)
+    normalized = re.sub(r"(?i)\bsuper\b", "Meta", normalized)
+    try:
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QKeySequence
+    except Exception:
+        return None
+    seq = QKeySequence(normalized)
+    if seq.count() != 1:
+        return None
+    combo = seq[0]
+    modifier_keys = {
+        Qt.Key.Key_unknown, Qt.Key.Key_Control, Qt.Key.Key_Shift,
+        Qt.Key.Key_Alt, Qt.Key.Key_Meta, Qt.Key.Key_AltGr,
+        Qt.Key.Key_Super_L, Qt.Key.Key_Super_R,
+    }
+    if combo.key() in modifier_keys:
+        return None
+    return int(combo.toCombined())
+
+
+def _kde_session_bus():
+    """The session D-Bus connection, loaded lazily so non-Linux imports stay clean."""
+    try:
+        from PyQt6.QtDBus import QDBusConnection
+        return QDBusConnection.sessionBus()
+    except Exception:
+        return None
+
+
+def _kglobalaccel_call(method, typed_args):
+    """Call a method on org.kde.KGlobalAccel with explicit D-Bus signatures.
+
+    PyQt6 marshals Python lists as `av` and Python ints as `i`, which KGlobalAccel
+    rejects where its signature expects `as`, `ai` or `u`. Wrapping those through
+    QDBusArgument sends the exact wire types.
+    """
+    bus = _kde_session_bus()
+    if bus is None or not bus.isConnected():
+        return False, None
+    try:
+        from PyQt6.QtCore import QMetaType
+        from PyQt6.QtDBus import QDBus, QDBusArgument, QDBusMessage
+
+        packed = []
+        for dbus_type, value in typed_args:
+            if dbus_type == "as":
+                arg = QDBusArgument()
+                arg.beginArray(QMetaType.Type.QString.value)
+                for item in value:
+                    arg.add(str(item))
+                arg.endArray()
+                packed.append(arg)
+            elif dbus_type == "ai":
+                arg = QDBusArgument()
+                arg.beginArray(QMetaType.Type.Int.value)
+                for item in value:
+                    arg.add(int(item), QMetaType.Type.Int.value)
+                arg.endArray()
+                packed.append(arg)
+            elif dbus_type == "u":
+                arg = QDBusArgument()
+                arg.add(int(value), QMetaType.Type.UInt.value)
+                packed.append(arg)
+            else:
+                packed.append(value)
+
+        message = QDBusMessage.createMethodCall(
+            KDE_GLOBALACCEL_SERVICE, KDE_GLOBALACCEL_PATH,
+            KDE_GLOBALACCEL_INTERFACE, method,
+        )
+        message.setArguments(packed)
+        reply = bus.call(message, QDBus.CallMode.Block, KDE_DBUS_TIMEOUT_MS)
+        if reply.type() != QDBusMessage.MessageType.ReplyMessage:
+            return False, None
+        return True, reply.arguments()
+    except Exception:
+        return False, None
+
+
+def _register_kde_live(shortcut, name, desktop_id):
+    """Register the desktop action in the running KGlobalAccel session.
+
+    Returns True only when KGlobalAccel confirms that our keycode was assigned,
+    so a refused binding or missing D-Bus service falls back to the restart
+    notice rather than claiming the shortcut is already live.
+    """
+    keycode = kde_keycode(shortcut)
+    if keycode is None:
+        return False
+    action_id = [desktop_id, "_launch", "Dikte", name]
+    ok, _ = _kglobalaccel_call("doRegister", [("as", action_id)])
+    if not ok:
+        return False
+    ok, reply = _kglobalaccel_call("setShortcut", [
+        ("as", action_id),
+        ("ai", [keycode]),
+        ("u", KDE_SET_PRESENT | KDE_NO_AUTOLOADING),
+    ])
+    if not ok or not reply:
+        return False
+    assigned = reply[0]
+    return isinstance(assigned, (list, tuple)) and keycode in assigned
+
+
+def _unregister_kde_live(desktop_id):
+    """Drop the action from the running KGlobalAccel session, if reachable."""
+    _kglobalaccel_call("unregister", [("s", desktop_id), ("s", "_launch")])
+
+
 def install_kde_shortcut(shortcut, exec_command, name="Dikte: start/stop recording",
                          desktop_id=DESKTOP_ID):
-    """Write the desktop file and the kglobalshortcutsrc entry.
+    """Write the desktop file, persist kglobalshortcutsrc, and register live.
 
-    KWin only reads that file at startup, so the entry goes live after the next
-    login. Returns (True, message) or (False, error).
+    When KGlobalAccel accepts the D-Bus registration the shortcut works in the
+    current session; otherwise KWin picks the file up at the next login.
+    Returns (True, message) or (False, error).
     """
     desktop_file = APPLICATIONS_DIR / desktop_id
     try:
@@ -909,6 +1033,9 @@ def install_kde_shortcut(shortcut, exec_command, name="Dikte: start/stop recordi
     except (subprocess.SubprocessError, OSError) as exc:
         return False, t("Could not write kglobalshortcutsrc: {error}", error=exc)
 
+    if _register_kde_live(shortcut, name, desktop_id):
+        return True, t("Shortcut saved: {shortcut}", shortcut=shortcut)
+
     return True, t(
         "Shortcut saved: {shortcut}\nKWin only reads this file at startup, so it "
         "will not fire until you log out and back in. To use it right away, turn "
@@ -922,6 +1049,7 @@ def remove_kde_shortcut(desktop_id=DESKTOP_ID):
         (APPLICATIONS_DIR / desktop_id).unlink(missing_ok=True)
     except OSError:
         pass
+    _unregister_kde_live(desktop_id)
     # kwriteconfig6 deletes keys rather than groups, so both of the ones KDE
     # keeps in there go and the empty group is left behind harmlessly.
     for key in ("_launch", "_k_friendly_name"):
@@ -944,13 +1072,17 @@ def kde_shortcut_status(desktop_id=DESKTOP_ID):
         text = SHORTCUTS_FILE.read_text(encoding="utf-8")
     except OSError:
         return None
-    match = re.search(
-        r"\[services\]\[" + re.escape(desktop_id) + r"\]\n_launch=([^\n]*)", text
-    )
-    if not match:
-        return None
-    value = match.group(1).split("\t")[0].strip()
-    return value or None
+    section = f"[services][{desktop_id}]"
+    in_section = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_section = stripped == section
+            continue
+        if in_section and stripped.startswith("_launch="):
+            value = stripped.partition("=")[2].split("\t")[0].strip()
+            return None if not value or value.lower() == "none" else value
+    return None
 
 
 def conflicting_shortcuts(shortcut, desktop_id=DESKTOP_ID):
