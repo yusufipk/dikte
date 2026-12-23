@@ -7,6 +7,7 @@ afterwards. A pull request that reorders any of it shows up here.
 
 import collections
 import contextlib
+import errno
 import io
 import os
 import threading
@@ -20,7 +21,7 @@ from dikte import dictionary
 from dikte import paste
 from dikte import profiles
 from dikte import worker
-from tests.support import DikteTest, make_wav, speech
+from tests.support import DikteTest, make_wav, posix_only, speech
 
 
 class ChainBase(DikteTest):
@@ -260,7 +261,7 @@ class Chain(ChainBase):
         self.run_chain(transcribe_error=api.ApiError("server down"))
         failed, = cfg.read_history()
         self.wav = failed["audio"]
-        with mock.patch.object(worker.shutil, "move", side_effect=OSError("full")):
+        with mock.patch.object(worker, "_move", side_effect=OSError("full")):
             self.run_chain(retry=failed, rms=[],
                            transcribe_error=api.ApiError("still down", 402))
         self.assertTrue(os.path.isfile(failed["audio"]))
@@ -948,6 +949,7 @@ class RetriesAnswerNoWaiter(DikteTest):
             settings_window = None
             _transcripts_pending = 0
             retry_dictation = dikte_module.Dikte.retry_dictation
+            recover_dictations = dikte_module.Dikte.recover_dictations
             _transcript_settled = dikte_module.Dikte._transcript_settled
 
             def __init__(self):
@@ -967,6 +969,24 @@ class RetriesAnswerNoWaiter(DikteTest):
 
         self.app = Bare()
 
+    def test_what_a_restart_cut_short_is_finished_without_pasting(self):
+        row = {"audio": "/kept.wav", "duration": 1}
+        self.app.pipeline.recover.return_value = [row]
+        self.app.conf = mock.Mock()
+        self.app.conf.transcribe_ready.return_value = True
+        self.app.recover_dictations()
+        call = self.app.pipeline.run.call_args
+        self.assertEqual(call.args[0], "/kept.wav")
+        self.assertIs(call.kwargs["paste"], False)
+        self.assertEqual(call.kwargs["retry"], row)
+
+    def test_with_no_way_to_transcribe_the_rows_are_only_kept(self):
+        self.app.pipeline.recover.return_value = [{"audio": "/kept.wav"}]
+        self.app.conf = mock.Mock()
+        self.app.conf.transcribe_ready.return_value = False
+        self.app.recover_dictations()
+        self.app.pipeline.run.assert_not_called()
+
     def test_a_dictation_ahead_of_a_retry_is_answered_with_its_own_text(self):
         self.app._transcripts_pending += 1
         self.app._queued_retries.append(False)
@@ -983,6 +1003,167 @@ class RetriesAnswerNoWaiter(DikteTest):
         self.app.retry_dictation({"audio": "/kept.wav", "duration": 1})
         self.assertEqual(self.app._transcripts_pending, 0)
         self.assertEqual(list(self.app._queued_retries), [])
+
+
+class Stuck(ChainBase):
+    STALLED = api.ApiError("No answer for 15 s.", retryable=True)
+
+    def test_a_stuck_cleanup_is_asked_once_more(self):
+        run = self.run_chain(cleanup_error=[self.STALLED, "Book it."])
+        self.assertEqual(run["done"][0][1:3], ("Book it.", ""))
+        self.assertIn("Cleanup got stuck, trying again…", run["stages"])
+
+    def test_stuck_twice_pastes_what_was_heard(self):
+        run = self.run_chain(cleanup_error=[self.STALLED, self.STALLED])
+        self.assertEqual(run["cleanup"].call_count, 2)
+        run["copy"].assert_called_once_with("uh, book it for Thursday")
+        self.assertIn("No answer", run["done"][0][2])
+
+    def test_a_refused_cleanup_is_not_asked_again(self):
+        run = self.run_chain(cleanup_error=api.ApiError("bad key", 401))
+        self.assertEqual(run["cleanup"].call_count, 1)
+
+    def test_a_model_on_this_machine_is_not_asked_again(self):
+        self.conf["cleanup_provider"] = "local"
+        with mock.patch.object(worker.cleanup, "run",
+                               side_effect=self.STALLED) as asked:
+            with self.assertRaises(api.ApiError):
+                worker.Pipeline(self.conf)._clean("hello", "", "Cleaning up…")
+        self.assertEqual(asked.call_count, 1)
+
+    def test_a_long_cleanup_counts_up(self):
+        pipeline, stages = worker.Pipeline(self.conf), []
+        pipeline.stage.connect(stages.append)
+
+        def run(*args, on_progress, **kwargs):
+            for length in (0, 1, 40, 41, 300):
+                on_progress(length)
+            return "done"
+        with mock.patch.object(worker.cleanup, "run", side_effect=run), \
+                mock.patch.object(worker.time, "monotonic",
+                                  side_effect=[0, 0.5, 2, 2, 2.1, 9, 9]):
+            pipeline._clean("x" * 100, "", "Cleaning up…")
+        self.assertEqual(stages, ["Cleaning up… 40%", "Cleaning up… 99%"])
+
+    def test_a_stuck_transcription_is_cut_off_and_retried(self):
+        self.conf["language"] = "en"
+        self.conf["transcribe_provider"] = "openrouter"
+        self.patch_attr(worker, "TRANSCRIBE_SECONDS", 0.4)
+        cut = []
+
+        def hang(*args, aborter, **kwargs):
+            if cut:
+                return "hello"
+            landed = threading.Event()
+            with aborter.holding(landed.set):
+                landed.wait(5)
+            cut.append(True)
+            raise api.Aborted
+        run = self.run_chain(transcribe_error=hang, duration=0.01)
+        self.assertEqual(cut, [True])
+        self.assertEqual(run["sleeps"], [worker.RETRY_WAITS[0]])
+        self.assertEqual(run["failures"], [])
+
+
+class Interrupted(ChainBase):
+    def pending(self):
+        return sorted((cfg.RECORDINGS_DIR / "pending").glob("*"))
+
+    def shelved(self, **kwargs):
+        """The path a run is queued under, with nothing working the queue."""
+        pipeline = worker.Pipeline(self.conf)
+        pipeline._draining = True
+        pipeline.run(self.wav, 2.0, kwargs.pop("rms", self.rms), **kwargs)
+        return pipeline._jobs[0][0]
+
+    def test_a_recording_waits_where_a_restart_can_find_it(self):
+        path = self.shelved()
+        self.assertEqual([str(p) for p in self.pending()], [path])
+        self.assertFalse(os.path.exists(self.wav))
+
+    def test_a_command_to_the_agent_is_not_run_again_by_a_restart(self):
+        self.assertEqual(self.shelved(ask=True), self.wav)
+        self.assertEqual(self.pending(), [])
+
+    def test_silence_is_not_kept_for_later(self):
+        self.assertEqual(self.shelved(rms=[0.0005] * 60), self.wav)
+
+    @posix_only
+    def test_only_the_user_can_read_what_is_waiting(self):
+        self.shelved()
+        self.assertEqual(
+            (cfg.RECORDINGS_DIR / "pending").stat().st_mode & 0o777, 0o700)
+
+    def test_speech_for_a_local_model_is_not_uploaded_by_a_later_start(self):
+        self.conf["transcribe_provider"] = "local"
+        self.shelved()
+        self.conf["transcribe_provider"] = "openai"
+        self.assertEqual(worker.Pipeline(self.conf).recover(), [])
+        row, = cfg.read_history()
+        self.assertTrue(worker.is_kept_recording(row["audio"]))
+
+    def test_a_finished_dictation_leaves_nothing_behind(self):
+        self.wav = self.shelved()
+        self.run_chain()
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(worker.Pipeline(self.conf).recover(), [])
+
+    def test_the_next_start_makes_it_a_row_that_can_be_retried(self):
+        self.shelved()
+        rows = worker.Pipeline(self.conf).recover()
+        self.assertEqual(cfg.read_history(), rows)
+        self.assertTrue(rows[0]["failed"])
+        self.assertTrue(worker.is_kept_recording(rows[0]["audio"]))
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(worker.Pipeline(self.conf).recover(), [])
+
+        self.wav = rows[0]["audio"]
+        self.run_chain(retry=rows[0], paste_override=False)
+        row, = cfg.read_history()
+        self.assertEqual(row["text"], "Book it for Thursday.")
+
+    def test_a_dikte_that_is_closing_leaves_it_to_the_next_one(self):
+        path = self.shelved()
+        for outcome in ({"return_value": "hello"},
+                        {"side_effect": api.ApiError("server gone")}):
+            pipeline, failed = worker.Pipeline(self.conf), []
+            self.conf["language"] = "en"
+            self.conf["cleanup_enabled"] = False
+            pipeline.close()
+            with mock.patch.object(api, "transcribe", **outcome), \
+                    mock.patch.object(paste, "copy") as copy, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                pipeline._work(path, 2.0, self.rms, False)
+            copy.assert_not_called()
+            self.assertEqual(cfg.read_history(), [])
+            self.assertTrue(os.path.exists(path))
+
+    def test_audio_that_cannot_be_moved_is_not_deleted(self):
+        self.wav = self.shelved()
+        with mock.patch.object(worker, "_move", side_effect=OSError("held")):
+            self.run_chain(transcribe_error=api.ApiError("bad key", 401))
+        self.assertTrue(os.path.exists(self.wav))
+
+    def test_a_refused_move_leaves_one_file(self):
+        target = str(self.path("target.wav"))
+        with mock.patch.object(os, "replace", side_effect=PermissionError):
+            with self.assertRaises(OSError):
+                worker._move(self.wav, target)
+        self.assertFalse(os.path.exists(target))
+
+    def test_a_move_to_another_disk(self):
+        target = str(self.path("target.wav"))
+        with mock.patch.object(os, "replace",
+                               side_effect=OSError(errno.EXDEV, "other disk")):
+            worker._move(self.wav, target)
+        self.assertTrue(os.path.exists(target))
+        self.assertFalse(os.path.exists(self.wav))
+
+    def test_a_broken_file_does_not_stop_the_others(self):
+        self.shelved()
+        (cfg.RECORDINGS_DIR / "pending" / "broken.wav").write_bytes(b"no")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(len(worker.Pipeline(self.conf).recover()), 1)
 
 
 if __name__ == "__main__":

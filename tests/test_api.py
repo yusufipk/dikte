@@ -1176,6 +1176,185 @@ class ModelLists(DikteTest):
         self.assertIn("Google AI Studio", str(caught.exception))
 
 
+class StreamedCleanup(unittest.TestCase):
+    """A dictation's cleanup against a real server, since what is being pinned
+    is what happens on the socket while the model says nothing."""
+
+    STALL = 0.4
+
+    def serve(self, *behaviours):
+        """A server whose nth request is answered by the nth behaviour."""
+        asked = []
+        gone = threading.Event()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                asked.append(json.loads(body))
+                with contextlib.suppress(OSError):
+                    behaviours[min(len(asked), len(behaviours)) - 1](self)
+
+            def start(self, ctype="text/event-stream", status=200):
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.end_headers()
+
+            def put(self, data):
+                self.wfile.write(data)
+                self.wfile.flush()
+
+            def say(self, text, finish=None):
+                self.put(b"data: " + json.dumps({"choices": [{
+                    "delta": {"content": text}, "finish_reason": finish,
+                }]}).encode() + b"\n\n")
+
+            def log_message(self, *args):
+                pass
+
+        self.gone = gone
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, args=(0.02,),
+                         daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(gone.set)
+        self.url = f"http://127.0.0.1:{server.server_address[1]}/v1"
+        return asked
+
+    def clean(self, **kwargs):
+        return api.cleanup("uh hello", "key", "some/model", "Tidy up.",
+                           reasoning="none", base_url=self.url,
+                           stall=self.STALL, **kwargs)
+
+    def test_the_pieces_are_joined(self):
+        def reply(handler):
+            handler.start()
+            handler.put(b": OPENROUTER PROCESSING\n\n")
+            handler.say("Hel")
+            handler.say("lo.")
+            handler.say("", "stop")
+        asked, seen = self.serve(reply), []
+        self.assertEqual(self.clean(on_progress=seen.append), "Hello.")
+        self.assertTrue(asked[0]["stream"])
+        self.assertEqual(seen, [3, 6])
+
+    def test_keep_alives_do_not_pass_for_an_answer(self):
+        for ctype, blank in (("text/event-stream", b": OPENROUTER PROCESSING\n\n"),
+                             ("application/json", b"\n")):
+            with self.subTest(ctype):
+                def reply(handler, ctype=ctype, blank=blank):
+                    handler.start(ctype)
+                    while not self.gone.wait(0.05):
+                        handler.put(blank)
+                self.serve(reply)
+                started = time.monotonic()
+                with self.assertRaisesRegex(api.ApiError, "No answer") as caught:
+                    self.clean()
+                self.assertTrue(caught.exception.retryable)
+                self.assertLess(time.monotonic() - started, 5)
+
+    def test_going_quiet_halfway_is_a_stall_too(self):
+        def reply(handler):
+            handler.start()
+            handler.say("Hel")
+            self.gone.wait(10)
+        self.serve(reply)
+        started = time.monotonic()
+        with self.assertRaisesRegex(api.ApiError, "No answer") as caught:
+            self.clean()
+        self.assertTrue(caught.exception.retryable)
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_long_reply_that_keeps_coming_is_left_alone(self):
+        def reply(handler):
+            handler.start()
+            for _ in range(12):
+                time.sleep(self.STALL / 4)
+                handler.say("a")
+            handler.say("", "stop")
+        self.serve(reply)
+        self.assertEqual(self.clean(), "a" * 12)
+
+    def test_a_reply_that_breaks_off_is_not_pasted_as_a_whole_one(self):
+        def reply(handler):
+            handler.start()
+            handler.say("Hel")
+        self.serve(reply)
+        with self.assertRaises(api.ApiError) as caught:
+            self.clean()
+        self.assertTrue(caught.exception.retryable)
+
+    def test_a_reply_without_an_end_is_stopped(self):
+        def reply(handler):
+            handler.start()
+            while not self.gone.is_set():
+                handler.say("again " * 200)
+        self.serve(reply)
+        with self.assertRaisesRegex(api.ApiError, "did not stop"):
+            self.clean()
+
+    def test_a_drop_inside_a_letter_is_worth_a_second_try(self):
+        def reply(handler):
+            handler.start()
+            handler.put(b"data:\n\n")
+            handler.put('data: {"choices":[{"delta":{"content":"ğ'.encode()[:-1])
+        self.serve(reply)
+        with self.assertRaisesRegex(api.ApiError, "broke off") as caught:
+            self.clean()
+        self.assertTrue(caught.exception.retryable)
+
+    def test_the_callers_own_stop_is_not_a_stall(self):
+        asked, aborter = self.serve(lambda handler: None), api.Aborter()
+        aborter.abort()
+        with self.assertRaises(api.Aborted):
+            self.clean(aborter=aborter)
+        self.assertEqual(asked, [])
+
+    def test_a_socket_the_cut_already_took_is_not_an_error(self):
+        sockets = api._Sockets()
+        sockets.cut()
+        with self.assertRaises(api.Aborted):
+            sockets._opened(None)
+
+    def test_bytes_that_are_not_text(self):
+        def reply(handler):
+            handler.start()
+            handler.put(b"data: \xff\xfe\n\n")
+        self.serve(reply)
+        with self.assertRaises(api.ApiError):
+            self.clean()
+
+    def test_an_error_in_the_middle_of_the_stream(self):
+        def reply(handler):
+            handler.start()
+            handler.put(b'data: {"error": {"code": 502, "message": "down"}}\n\n')
+        self.serve(reply)
+        with self.assertRaisesRegex(api.ApiError, "down") as caught:
+            self.clean()
+        self.assertTrue(caught.exception.retryable)
+
+    def test_a_server_that_does_not_stream(self):
+        def reply(handler):
+            handler.start("application/json")
+            handler.put(json.dumps({"choices": [{"message": {
+                "content": "Hello."}}]}).encode())
+        self.serve(reply)
+        self.assertEqual(self.clean(), "Hello.")
+
+    def test_a_refusal_to_stream_is_asked_again_without(self):
+        def refuse(handler):
+            handler.start("application/json", 400)
+            handler.put(b'{"error": {"message": "may not stream this model"}}')
+
+        def reply(handler):
+            handler.start("application/json")
+            handler.put(b'{"choices": [{"message": {"content": "Hello."}}]}')
+        asked = self.serve(refuse, reply)
+        self.assertEqual(self.clean(), "Hello.")
+        self.assertNotIn("stream", asked[1])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1391,6 +1570,9 @@ class Sockets(unittest.TestCase):
         auto_open = 1
         sock = None
         closed = False
+
+        def connect(self):
+            pass
 
         def close(self):
             self.closed = True

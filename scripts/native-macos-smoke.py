@@ -183,6 +183,10 @@ class Controller:
             assert command == 'status', request
         reply(self.snapshot())
 
+    def recover_dictations(self):
+        # Nothing was dictated here, and no pipeline exists to finish it with.
+        pass
+
     def shutdown(self):
         self.home_window.hide()
         self.settings_window.hide()

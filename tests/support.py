@@ -128,6 +128,8 @@ class DikteTest(unittest.TestCase):
         # keep the suite offline. A test that means to answer a request patches
         # this again through fake_urlopen.
         self.patch_attr(urllib.request, "urlopen", _no_network)
+        # A request that can be stopped builds its own opener instead.
+        self.patch_attr(urllib.request, "build_opener", _no_network)
 
     # ---- helpers ---------------------------------------------------------
 
@@ -216,7 +218,9 @@ def fake_urlopen(*replies):
         return reply
 
     try:
-        with mock.patch("urllib.request.urlopen", side_effect=opener):
+        with mock.patch("urllib.request.urlopen", side_effect=opener), \
+                mock.patch("urllib.request.build_opener",
+                           return_value=mock.Mock(open=opener)):
             yield calls
     finally:
         # An HTTPError holds a file object and complains when it is collected

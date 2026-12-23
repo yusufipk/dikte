@@ -147,6 +147,13 @@ TR = {
     "Transcribing…": "Yazıya çevriliyor…",
     "Waiting for the one before it…": "Öncekinin bitmesi bekleniyor…",
     "Cleaning up…": "Temizleniyor…",
+    "{stage} {percent}%": "{stage} %{percent}",
+    "Cleanup got stuck, trying again…": "Temizleme takıldı, yeniden deneniyor…",
+    "No answer for {seconds} s.": "{seconds} saniye boyunca yanıt gelmedi.",
+    "The cleanup model did not stop writing.": "Temizleme modeli yazmayı bırakmadı.",
+    "The reply broke off before it finished.": "Yanıt bitmeden kesildi.",
+    "Dikte closed before this dictation was finished.":
+        "Dikte bu kayıt bitmeden kapandı.",
     "Pasting…": "Yapıştırılıyor…",
     "Pasted": "Yapıştırıldı",
     "Copied": "Kopyalandı",

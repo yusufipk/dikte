@@ -7,12 +7,16 @@ done.
 """
 
 import collections
+import contextlib
+import errno
+import hashlib
 import os
 import shutil
 import sys
 import threading
 import time
 import traceback
+import wave
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
@@ -39,6 +43,11 @@ CHUNK_SECONDS = audio.CHUNK_FRAMES / audio.RATE
 # audio kept.
 RETRY_WAITS = (10, 30, 60, 120)
 
+# How long a hosted transcription may take before it counts as stuck: this many
+# seconds, or twice the recording when that is longer. It answers in one piece,
+# so there is no progress to go by, but it runs many times faster than speech.
+TRANSCRIBE_SECONDS = 60
+
 # A dictation and a command to the agent run side by side and can finish at the
 # same moment. Pasting is not one step but three that must not interleave: read
 # what is on the clipboard, put ours there, press the key. Two runs doing that
@@ -58,6 +67,46 @@ def is_kept_recording(path):
             and os.path.isfile(real))
 
 
+def _pending_dir():
+    """Where a dictation's audio waits while it is being worked on. A file still
+    here at the next start belongs to a run that Dikte did not live to finish."""
+    return cfg.RECORDINGS_DIR / "pending"
+
+
+def _route(conf):
+    """A short mark for the services a dictation would be sent to now. It goes
+    into the name of a waiting recording, so that one made for a model on this
+    machine is not uploaded by a later start with other settings."""
+    targets = [conf.transcribe_target(), conf.transcribe_backup()]
+    services = [(to.provider, to.base_url) for to in targets if to is not None]
+    services.append((cleanup.provider(conf), conf["openrouter_base_url"],
+                     conf.custom_target("cleanup").base_url))
+    return hashlib.sha256(repr(services).encode("utf-8")).hexdigest()[:12]
+
+
+def _move(source, target):
+    """Move a recording without ever leaving two. shutil.move copies when the
+    rename is refused, and a file held open on Windows then exists twice."""
+    try:
+        os.replace(source, target)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    try:
+        shutil.copy2(source, target)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(target)
+        raise
+    with contextlib.suppress(OSError):
+        os.unlink(source)
+
+
+class _Closing(Exception):
+    """Dikte is going away; the next one finishes this dictation."""
+
+
 class Pipeline(QObject):
     stage = pyqtSignal(str)          # human-readable progress line
     finished = pyqtSignal(str, str, str, str)  # raw, final text, warning, language
@@ -75,6 +124,7 @@ class Pipeline(QObject):
         self.conf = conf
         self._thread = None
         self._stop = threading.Event()
+        self._closing = threading.Event()
         # Recordings waiting their turn, and whether a thread is working them
         # off. The flag rather than the thread's own liveness, because a thread
         # stays alive for a moment after deciding it is done, and a job arriving
@@ -116,6 +166,8 @@ class Pipeline(QObject):
 
         `assist` is the selection.Grab of a question about selected text. The
         reply then goes out on `answered` rather than to the clipboard."""
+        if retry is None and not ask and self._silence(rms_values) is None:
+            wav_path = self._shelve(wav_path)
         with self._jobs_lock:
             if retry is not None:
                 if wav_path in self._retrying:
@@ -151,6 +203,104 @@ class Pipeline(QObject):
         transcription. Everything else in the chain is over in seconds.
         """
         self._stop.set()
+
+    def _silence(self, rms_values):
+        """The level of a recording that is room tone only, or None."""
+        conf = self.conf
+        if not conf["skip_silent"]:
+            return None
+        stats = vad.analyse(rms_values, CHUNK_SECONDS, conf["speech_margin_db"])
+        if vad.is_silent(stats, conf["silence_db"], conf["speech_margin_db"],
+                         conf["min_voiced_seconds"]):
+            return stats["speech_db"]
+        return None
+
+    def _shelve(self, wav_path):
+        """Move a new recording out of the temp directory, where a restart in
+        the middle of the run would orphan it. Its new path, or the old one when
+        it cannot be moved. A command to the agent is not shelved: carrying it
+        out again unasked could do the same thing twice."""
+        try:
+            cfg.RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+            _pending_dir().mkdir(mode=0o700, exist_ok=True)
+            stem = os.path.splitext(os.path.basename(wav_path))[0]
+            shelf = str(_pending_dir() / f"{stem}.{_route(self.conf)}.wav")
+            _move(wav_path, shelf)
+            return shelf
+        except OSError as exc:
+            print(f"dikte: could not shelve the audio: {exc}", file=sys.stderr)
+            return wav_path
+
+    def recover(self):
+        """Turn what an earlier Dikte left unfinished into failed history rows,
+        which can be retried. Returns the rows, oldest first, that would go to
+        the same services they were spoken for."""
+        rows, left, route = [], [], _route(self.conf)
+        for path in _pending_dir().glob("*.wav"):
+            with contextlib.suppress(OSError):
+                if path.is_file() and not path.is_symlink():
+                    left.append((path.stat().st_mtime, path))
+        for _, path in sorted(left):
+            try:
+                stat = path.stat()
+                spoken = time.localtime(stat.st_mtime)
+                with wave.open(str(path), "rb") as wav:
+                    # By what is there, not by what the header promises.
+                    duration = stat.st_size / (
+                        wav.getframerate() * wav.getnchannels() * wav.getsampwidth())
+            except (OSError, EOFError, ZeroDivisionError, wave.Error) as exc:
+                print(f"dikte: cannot recover {path}: {exc}", file=sys.stderr)
+                continue
+            kept = self._keep(str(path))
+            if not kept:
+                continue
+            row = self._failed_row(
+                t("Dikte closed before this dictation was finished."), duration,
+                "", kept, time.strftime("%Y-%m-%d %H:%M:%S", spoken))
+            try:
+                cfg.append_history(row)
+            except OSError as exc:
+                print(f"dikte: could not record the failure: {exc}",
+                      file=sys.stderr)
+                with contextlib.suppress(OSError):
+                    _move(kept, path)   # the next start tries again
+                continue
+            if path.name.endswith(f".{route}.wav"):
+                rows.append(row)
+        return rows
+
+    def _clean(self, raw, prompt, stage):
+        """The cleanup, asked a second time when the first one went quiet.
+
+        The line on screen counts up while words arrive, so a long dictation
+        looks like work and not like a hang."""
+        shown = time.monotonic()
+
+        def progress(length):
+            nonlocal shown
+            percent = min(99, 100 * length // max(1, len(raw)))
+            if not percent or time.monotonic() - shown < 1:
+                return
+            shown = time.monotonic()
+            self.stage.emit(t("{stage} {percent}%", stage=stage, percent=percent))
+
+        def ask():
+            return cleanup.run(raw, self.conf, prompt, dictation=True,
+                               on_progress=progress)
+
+        try:
+            return ask()
+        except api.ApiError as exc:
+            if not exc.retryable or not cleanup.hosted(self.conf):
+                raise
+            print(f"dikte: cleanup failed, asking again: {exc}", file=sys.stderr)
+            self.stage.emit(t("Cleanup got stuck, trying again…"))
+            return ask()
+
+    def close(self):
+        """Deliver nothing from here on. After a restart the old process can
+        outlive the start of the new one, which picks the same dictation up."""
+        self._closing.set()
 
     def _transcribe(self, call, stage, backup=None, backup_stage=""):
         """`call`, asked again on the ladder when what failed was the moment,
@@ -220,14 +370,12 @@ class Pipeline(QObject):
         # Room tone only: don't spend an API call, and don't invite a
         # hallucinated sentence back. A retry has no levels to judge by, and
         # its recording passed this check the first time.
-        if conf["skip_silent"] and retry is None:
-            stats = vad.analyse(rms_values, CHUNK_SECONDS, conf["speech_margin_db"])
-            if vad.is_silent(stats, conf["silence_db"], conf["speech_margin_db"],
-                             conf["min_voiced_seconds"]):
+        if retry is None:
+            level = self._silence(rms_values)
+            if level is not None:
                 self._discard(wav_path)
-                self.failed.emit(
-                    t("No speech detected ({level} dB)", level=round(stats["speech_db"]))
-                )
+                self.failed.emit(t("No speech detected ({level} dB)",
+                                   level=round(level)))
                 return
 
         try:
@@ -254,15 +402,24 @@ class Pipeline(QObject):
             # Whichever model answered, so the history names that one.
             answered = [target]
 
+            def listen(to):
+                def call(aborter=None, _alive=None):
+                    return ask_model(to, wav_path, language=language,
+                                     prompt=prompt, heard=heard,
+                                     mai_clean=mai_clean, aborter=aborter)
+                if to.provider == "local" or (
+                        to.provider == "custom" and to.preset in ("", "other")):
+                    # The user's own machine may well be slower than speech.
+                    return call()
+                return api.within(max(TRANSCRIBE_SECONDS, 2 * duration), call)
+
             def ask_backup():
-                result = ask_model(spare, wav_path, language=language,
-                                   prompt=prompt, heard=heard, mai_clean=mai_clean)
+                result = listen(spare)
                 answered[0] = spare
                 return result
 
             result = self._transcribe(
-                lambda: ask_model(target, wav_path, language=language,
-                                  prompt=prompt, heard=heard, mai_clean=mai_clean),
+                lambda: listen(target),
                 stage,
                 ask_backup if spare is not None else None,
                 t("Trying {model}…", model=spare.model) if spare is not None else "",
@@ -306,11 +463,12 @@ class Pipeline(QObject):
             # a second or two lighter.
             if (conf["assistant_cleanup"] if ask
                     else conf["cleanup_enabled"] or translating):
-                self.stage.emit(self._cleanup_stage(profile))
+                stage = self._cleanup_stage(profile)
+                self.stage.emit(stage)
                 cleaned = True
                 try:
                     prompt = conf.cleanup_prompt(speech=detected, profile=profile)
-                    text = cleanup.run(raw, conf, prompt, dictation=True)
+                    text = self._clean(raw, prompt, stage)
                 except api.ApiError as exc:
                     # Keep the transcript, but never let the failure pass unseen:
                     # a rejected key would otherwise look like working dictation.
@@ -378,6 +536,8 @@ class Pipeline(QObject):
             if translation_failed:
                 wants_paste = False
 
+            if self._closing.is_set() and not ask:
+                raise _Closing
             # Into the history before the paste is attempted: the record says
             # what was dictated, not whether a key press landed, and a paste
             # that fails must not take the transcript down with it.
@@ -462,11 +622,16 @@ class Pipeline(QObject):
                     time.sleep(0.35)
                     paste.copy_bytes(previous)
 
+            # Delivered, so a restart from here on has nothing to recover.
+            if retry is None:
+                self._discard(wav_path)
             self.finished.emit(raw, text, warning, speech_language)
             if (conf["dictionary_learning"] and not ask and retry is None
                     and cleaned and not translating and not warning):
                 self._learn(raw, text, speech_language)
 
+        except _Closing:
+            pass
         except assistant.Cancelled:
             self.cancelled.emit()
         except (api.ApiError, paste.PasteError, assistant.AssistantError) as exc:
@@ -479,10 +644,10 @@ class Pipeline(QObject):
                 wav_path, t("Unexpected error: {error}", error=exc), duration,
                 ask, written, retry, profile))
         finally:
-            # A retry that did not get its transcript into the history leaves
-            # its recording alone: when the move to a new name failed, the file
-            # where it is now is the only copy of the speech.
-            if retry is None or written is not None:
+            # A dictation that did not get its transcript into the history
+            # leaves its recording alone: when the move to a new name failed,
+            # the file where it is now is the only copy of the speech.
+            if ask or written is not None:
                 self._discard(wav_path)
 
     @staticmethod
@@ -528,6 +693,8 @@ class Pipeline(QObject):
         that left no row of its own, a failed row the history can retry."""
         if ask or written is not None:
             return self._keeping(wav_path, message)[0]
+        if self._closing.is_set():
+            return message   # shutting down is what failed it; see close()
         try:
             target = self.conf.transcribe_target()
             # A custom server left to pick its own model has no id to show.
@@ -551,17 +718,9 @@ class Pipeline(QObject):
         message, kept = self._keeping(wav_path, message)
         if not kept:
             return message
-        record = {
-            "ts": (retry or {}).get("ts") or time.strftime("%Y-%m-%d %H:%M:%S"),
-            "duration": round(duration, 1),
-            "model": model,
-            "mode": "",
-            "failed": True,
-            "error": message.splitlines()[0] if message else "",
-            "audio": kept,
-            "raw": "",
-            "text": "",
-        }
+        record = self._failed_row(
+            message, duration, model, kept,
+            (retry or {}).get("ts") or time.strftime("%Y-%m-%d %H:%M:%S"))
         # A retry is run under the profile it was first spoken under.
         self._mark(record, profile)
         try:
@@ -571,6 +730,20 @@ class Pipeline(QObject):
         except OSError as exc:
             print(f"dikte: could not record the failure: {exc}", file=sys.stderr)
         return message
+
+    @staticmethod
+    def _failed_row(message, duration, model, kept, ts):
+        return {
+            "ts": ts,
+            "duration": round(duration, 1),
+            "model": model,
+            "mode": "",
+            "failed": True,
+            "error": message.splitlines()[0] if message else "",
+            "audio": kept,
+            "raw": "",
+            "text": "",
+        }
 
     def _keeping(self, wav_path, message):
         """Put the failed run's audio somewhere a retry can find it.
@@ -597,7 +770,7 @@ class Pipeline(QObject):
             for suffix in ("",) + tuple(f"-{n}" for n in range(1, 100)):
                 target = cfg.RECORDINGS_DIR / f"{base}{suffix}.wav"
                 if not target.exists():
-                    shutil.move(wav_path, target)
+                    _move(wav_path, target)
                     return str(target)
             return ""
         except OSError as exc:
