@@ -1933,14 +1933,16 @@ ggml_vulkan: 0 = Intel UHD Graphics (Mesa Intel) | uma: 1\nggml_vulkan: 0 = NVID
                                "threads": 0, "model": "m.gguf", "context": 4096})
         self.assertEqual(args[args.index("-ngl") + 1], "99")
         self.assertEqual(args[args.index("-c") + 1], "4096")
+        self.assertNotIn("-dev", args)
 
-    def test_no_card_means_no_layers_offloaded(self):
+    def test_no_card_means_no_layers_and_no_device(self):
         model = ggml.llm_model_path("m.gguf")
         model.parent.mkdir(parents=True, exist_ok=True)
         model.write_bytes(b"gguf")
         args = ggml._llm_args({"binary": str(self.binary), "gpu": False,
                                "threads": 0, "model": "m.gguf", "context": 4096})
         self.assertEqual(args[args.index("-ngl") + 1], "0")
+        self.assertEqual(args[args.index("-dev") + 1], "none")
 
 
 class Sizes(DikteTest):
