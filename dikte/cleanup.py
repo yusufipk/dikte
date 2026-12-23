@@ -93,8 +93,29 @@ def _dictation_hint(conf):
     return hint
 
 
+# Seconds without a new word before a dictation's cleanup counts as stuck. A
+# hosted model starts answering within a second or two however long the
+# transcript is, so this does not have to grow with the recording.
+STALL_SECONDS = 15
+# One that may think first is silent for longer: the thinking is not sent.
+THINKING_STALL_SECONDS = 60
+
+
+def hosted(conf):
+    """Whether cleanup goes to a service over HTTP, where a request can hang on
+    the way and a second one is likely to get through."""
+    return provider(conf) in ("openrouter", "custom")
+
+
+def _stall(reasoning, timeout, own_server=False):
+    if own_server:
+        # It may be loading the model, or not stream at all.
+        return timeout
+    return STALL_SECONDS if reasoning == "none" else THINKING_STALL_SECONDS
+
+
 def run(text, conf, system_prompt, timeout=180, aborter=None, *, role="cleanup",
-        dictation=False):
+        dictation=False, on_progress=None):
     """Hand the transcript to the provider set for cleanup or minutes.
 
     `aborter` is only of use to the three that answer over HTTP; a CLI is stopped
@@ -113,6 +134,8 @@ def run(text, conf, system_prompt, timeout=180, aborter=None, *, role="cleanup",
             system_prompt, reasoning=reasoning,
             base_url=conf["openrouter_base_url"], timeout=timeout,
             aborter=aborter, dictation_hint=hint,
+            stall=_stall(reasoning, timeout) if dictation else 0,
+            on_progress=on_progress,
         )
     if name == "custom":
         target = conf.custom_target("cleanup")
@@ -121,6 +144,9 @@ def run(text, conf, system_prompt, timeout=180, aborter=None, *, role="cleanup",
             reasoning=reasoning, base_url=target.base_url,
             timeout=timeout, provider="custom", service=target.service,
             preset=target.preset, aborter=aborter, dictation_hint=hint,
+            stall=(_stall(reasoning, timeout, target.preset in ("", "other"))
+                   if dictation else 0),
+            on_progress=on_progress,
         )
     if name == "local":
         return _local(text, conf, system_prompt, timeout, aborter)

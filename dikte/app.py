@@ -1545,6 +1545,14 @@ class Dikte:
             self.pipeline.run(wav_path, duration, rms_values,
                               paste=wants_paste, focus=focus, profile=profile)
 
+    def recover_dictations(self):
+        """Finish what the last Dikte was closed in the middle of. The text goes
+        to the clipboard and the history; its window is long gone."""
+        rows = self.pipeline.recover()
+        if self.conf.transcribe_ready():
+            for row in rows:
+                self.retry_dictation(row)
+
     def retry_dictation(self, row):
         """Send a failed dictation's kept recording through the chain again.
 
@@ -2039,6 +2047,7 @@ class Dikte:
 
     def shutdown(self):
         self._quitting = True
+        self.pipeline.close()
         # Waiters first, while the connections still work: a `--wait` left
         # unanswered reads to the terminal as an instance too old to answer,
         # which points the user at a version problem that does not exist.
@@ -2365,6 +2374,10 @@ def run_app(args):
 
     server.newConnection.connect(on_connection)
     app.aboutToQuit.connect(dikte.shutdown)
+    # Outside Linux a restart overlaps with the process it replaces, which may
+    # still have the recording open.
+    QTimer.singleShot(0 if sys.platform.startswith("linux") else 2000,
+                      dikte.recover_dictations)
 
     # Explicit home requests and first setup open the daily workspace. A
     # configured --gui background start stays quiet for restart, and a login
