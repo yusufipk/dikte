@@ -112,6 +112,7 @@ class DikteTest(unittest.TestCase):
         self.patch_attr(ggml, "BIN_DIR", data_dir / "bin")
         self.patch_attr(ggml, "MODELS_DIR", data_dir / "models")
 
+        self.patch_attr(i18n, "_system_language", lambda: "")
         i18n.set_language("en")
         self.addCleanup(i18n.set_language, "en")
 
