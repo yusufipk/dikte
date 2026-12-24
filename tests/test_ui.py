@@ -1440,6 +1440,7 @@ class EveryRecordingProtectsTheFront(DikteTest):
             lambda *_a: self.order.append("microphone"))
         # Nothing muted, so a cue plays at once.
         dikte._muted, dikte._unmuting, dikte._meeting_pending = False, 0, False
+        dikte.output_mute.holding.return_value = False
         dikte._cue = lambda name: self.dikte.Dikte._cue(dikte, name)
         dikte._play = lambda name, run: self.dikte.Dikte._play(dikte, name, run)
         dikte._start_meeting_now = (

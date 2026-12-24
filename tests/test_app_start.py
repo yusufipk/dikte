@@ -136,6 +136,20 @@ class Wiring(DikteTest):
         self.addCleanup(dikte.update_ticker.stop)
         listener.failed.connect.assert_called_once_with(dikte._on_listener_error)
 
+    def test_a_recovery_that_failed_at_the_start_is_said(self):
+        """Until it lands it counts as an unmute, which a meeting waits for."""
+        with mock.patch.object(app.hotkey, "listener", return_value=mock.Mock()), \
+                mock.patch.object(app.audio, "OutputMute") as output_mute, \
+                only_these_tools():
+            dikte = app.Dikte(_app)
+        self.addCleanup(dikte.tray.hide)
+        self.addCleanup(dikte.update_ticker.stop)
+        self.assertEqual(dikte._unmuting, 1)
+        with mock.patch.object(dikte, "tray") as tray:
+            output_mute.return_value.recover.call_args.kwargs["then"](False)
+        self.assertEqual(dikte._unmuting, 0)
+        self.assertIn("could not be unmuted", tray.showMessage.call_args.args[1])
+
 
 class ADictationRecording:
     """The controller, built without a tray or a microphone, recording a
@@ -147,8 +161,9 @@ class ADictationRecording:
         target.conf = {"mic_target": "", "max_seconds": 300,
                        "mute_output_while_recording": False}
         target.meeting_state = app.M_IDLE
+        target._restarting = False
         target._muted, target._unmuting, target._held_cues = False, 0, []
-        target._meeting_pending = False
+        target._start_cue_run, target._meeting_pending = None, False
         target.state, target.ask_state = app.RECORDING, app.IDLE
         target.paused, target._paused_ms, target._paused_at = False, 0, 0
         target._stop_held_since = None
@@ -163,6 +178,7 @@ class ADictationRecording:
                      "output_mute"):
             setattr(target, name, mock.Mock())
         target.recorder.active = True
+        target.output_mute.holding.return_value = False
         target._refresh_tray = mock.Mock()
         target._give_the_front_back = mock.Mock()
         target._the_front = mock.Mock(side_effect=AssertionError("asked the front again"))
@@ -393,10 +409,48 @@ class MuteWhileRecording(ADictationRecording, unittest.TestCase):
     def test_quitting_mid_recording_unmutes_and_waits(self):
         self.start()
         self.target.evdev = mock.Mock()
+        self.target.pipeline = mock.Mock()
         with mock.patch.object(app.ggml, "stop_all"):
             self.target.shutdown()
         self.target.output_mute.restore.assert_called_once()
         self.target.output_mute.wait.assert_called_once_with(timeout=5)
+        self.target.tray.showMessage.assert_not_called()
+
+    def test_quitting_with_an_output_still_held_says_so(self):
+        """Headphones are in, say, and the speakers come back muted."""
+        self.target.evdev = mock.Mock()
+        self.target.pipeline = mock.Mock()
+        self.target.output_mute.holding.return_value = True
+        with mock.patch.object(app.ggml, "stop_all"):
+            self.target.shutdown()
+        self.assertIn("is still muted",
+                      self.target.tray.showMessage.call_args.args[1])
+        self.target.output_mute.restore.assert_called_once_with(quitting=True)
+        self.target.output_mute.holding.assert_called_with(untold=True)
+        self.target.output_mute.told.assert_called_once()
+
+    def test_a_restart_leaves_an_output_still_held_to_the_new_process(self):
+        self.target.evdev = mock.Mock()
+        self.target.pipeline = mock.Mock()
+        self.target.settings_window = None
+        self.target.server = self.target.instance_lock = None
+        self.target.output_mute.holding.return_value = True
+        with mock.patch.object(app.ggml, "stop_all"), \
+                mock.patch.object(app, "QLocalServer"), \
+                mock.patch.object(app, "QApplication"), \
+                mock.patch.object(app.ipc, "respawn") as respawn:
+            self.target.restart()
+        respawn.assert_called_once()
+        self.target.output_mute.restore.assert_called_once()
+        self.target.tray.showMessage.assert_not_called()
+        self.target.output_mute.told.assert_not_called()
+
+    def test_quitting_with_nothing_recording_gives_back_what_is_still_held(self):
+        self.target.evdev = mock.Mock()
+        self.target.pipeline = mock.Mock()
+        with mock.patch.object(app.ggml, "stop_all"):
+            self.target.shutdown()
+        self.target.output_mute.restore.assert_called_once()
 
     def test_no_mute_while_a_meeting_is_being_recorded(self):
         """The person in the call would stop hearing the other side."""
@@ -425,6 +479,74 @@ class MuteWhileRecording(ADictationRecording, unittest.TestCase):
         # The dictation goes on, muted as it was.
         self.assertEqual(self.target.output_mute.mute.call_count, 2)
         self.assertTrue(self.target._muted)
+
+    def ask_for_a_meeting(self, cmd):
+        replies = []
+        self.target._meeting_request(cmd, {"wait": True}, replies.append)
+        return replies
+
+    def test_a_waiter_on_a_meeting_that_waits_for_the_speakers_is_kept(self):
+        self.start()
+        self.meeting_fakes()
+        replies = self.ask_for_a_meeting("meeting-start")
+        self.assertEqual(replies, [])
+        self.land_the_unmute()
+        self.assertEqual(self.target.meeting_state, app.M_RECORDING)
+        self.assertEqual(replies, [])
+        self.target.cancel_meeting()
+        self.assertEqual([reply["error"] for reply in replies], ["cancelled"])
+
+    def test_a_meeting_that_waits_for_the_speakers_can_be_called_off(self):
+        self.meeting_fakes()
+        for call_off in (self.target.cancel_meeting, self.target.stop_meeting,
+                         self.target._toggle_meeting):
+            with self.subTest(call_off=call_off.__name__):
+                self.target.state = app.IDLE
+                self.target._muted = False
+                self.start()
+                replies = self.ask_for_a_meeting("meeting-start")
+                call_off()
+                self.assertEqual([reply["error"] for reply in replies], ["cancelled"])
+                self.target.output_mute.mute.reset_mock()
+                self.land_the_unmute()
+                self.target.meeting_recorder.start.assert_not_called()
+                self.assertEqual(self.target.meeting_state, app.M_IDLE)
+                # The dictation goes on, muted as it was.
+                self.target.output_mute.mute.assert_called_once_with()
+
+    def test_a_meeting_asked_for_again_waits_for_its_own_unmute(self):
+        self.start()
+        self.meeting_starts()
+        self.target.cancel_meeting()
+        self.target._mute_for(self.target._run_id)      # a start cue's timer, say
+        self.target.start_meeting()
+        first, second = [call.kwargs["then"] for call
+                         in self.target.output_mute.restore.call_args_list]
+        first(True)
+        self.target.meeting_recorder.start.assert_not_called()
+        second(True)
+        self.target.meeting_recorder.start.assert_called_once()
+
+    def test_a_failed_unmute_is_said_for_a_meeting_called_off_too(self):
+        self.start()
+        self.meeting_starts()
+        self.target.cancel_meeting()
+        self.land_the_unmute(ok=False)
+        self.assertIn("Turn the sound back on",
+                      self.target.tray.showMessage.call_args.args[1])
+
+    def test_a_meeting_after_a_failed_unmute_tries_it_again_first(self):
+        self.start()
+        self.target.stop()
+        self.land_the_unmute(ok=False)
+        self.target.state = app.IDLE
+        self.target.recorder.active = False
+        self.target.output_mute.holding.return_value = True
+        self.meeting_starts()
+        self.assertEqual(self.target.output_mute.restore.call_count, 2)
+        self.target.meeting_recorder.start.assert_not_called()
+        self.land_the_unmute()
+        self.target.meeting_recorder.start.assert_called_once()
 
     def test_a_meeting_that_could_not_start_mutes_the_dictation_again(self):
         self.start()
@@ -494,6 +616,44 @@ class MuteWhileRecording(ADictationRecording, unittest.TestCase):
         self.target._tick()
         self.target.output_mute.mute.assert_called_once_with()
 
+    def test_a_start_cue_that_comes_after_the_fallback_mute_is_heard(self):
+        """A microphone that takes longer to open than the mute waits for it."""
+        self.target.cues.enabled = True
+        later = []
+        with mock.patch.object(app.QTimer, "singleShot",
+                               side_effect=lambda ms, fn: later.append(fn)):
+            self.start()
+            self.target._heard = False
+            self.target.elapsed.elapsed.return_value = 2000
+            self.target._tick()
+            self.target._on_level(0.5)
+            self.assertEqual(self.order.mock_calls, [
+                mock.call.mute(), mock.call.restore(then=mock.ANY)])
+            self.land_the_unmute()
+        self.assertEqual(self.order.mock_calls[2:], [mock.call.play("start")])
+        later[0]()
+        self.assertEqual(self.order.mock_calls[2:],
+                         [mock.call.play("start"), mock.call.mute()])
+
+    def test_the_fallback_mute_does_not_cut_off_a_start_cue_that_was_held(self):
+        """An unmute that took over two seconds lets the cue go just before a
+        tick that is past the fallback already."""
+        self.target.cues.enabled = True
+        later = []
+        with mock.patch.object(app.QTimer, "singleShot",
+                               side_effect=lambda ms, fn: later.append(fn)):
+            self.start()
+            self.target._heard = False
+            self.target._unmuting = 1
+            self.target._on_level(0.5)
+            self.target._unmuted(True)
+        self.target.elapsed.elapsed.return_value = 2500
+        self.target._tick()
+        self.assertEqual(self.order.mock_calls, [mock.call.play("start")])
+        later[0]()
+        self.assertEqual(self.order.mock_calls,
+                         [mock.call.play("start"), mock.call.mute()])
+
     def test_the_fallback_mute_waits_for_speakers_on_their_way_back(self):
         self.target.cues.enabled = True
         self.start()
@@ -562,6 +722,10 @@ class MuteWhileRecording(ADictationRecording, unittest.TestCase):
         self.target.output_mute.restore.assert_not_called()
 
     def meeting_starts(self):
+        self.meeting_fakes()
+        self.target.start_meeting()
+
+    def meeting_fakes(self):
         target = self.target
         conf = target.conf
         target.conf = mock.MagicMock()
@@ -572,7 +736,6 @@ class MuteWhileRecording(ADictationRecording, unittest.TestCase):
         for name in ("meeting_elapsed", "meeting_ticker"):
             setattr(target, name, mock.Mock())
         target._the_front = mock.Mock(return_value=None)
-        target._settle = mock.Mock()
         target._set_meeting_state = (
             lambda state: setattr(target, "meeting_state", state))
         for patch in (mock.patch.object(app.api, "gives_times", return_value=True),
@@ -581,7 +744,6 @@ class MuteWhileRecording(ADictationRecording, unittest.TestCase):
                                         return_value=("m.json", "m.wav"))):
             patch.start()
             self.addCleanup(patch.stop)
-        target.start_meeting()
 
 
 if __name__ == "__main__":

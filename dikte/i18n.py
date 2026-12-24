@@ -188,6 +188,10 @@ TR = {
         "Hoparlörün sesi geri açılamadı. Sesi sistemin ses ayarlarından açın.",
     "The speakers could not be unmuted, so the meeting was not recorded.":
         "Hoparlörün sesi geri açılamadı, bu yüzden toplantı kaydedilmedi.",
+    "An output muted for a recording is still muted. Start Dikte again, or "
+    "turn it back on in the system's sound settings.":
+        "Kayıt için susturulan bir ses çıkışı hâlâ kapalı. Dikte'yi yeniden "
+        "başlatın ya da sesi sistemin ses ayarlarından açın.",
     "Whisper answers silence with things like “Thanks for watching”.":
         "Whisper sessizliğe “Altyazı M.K.” gibi şeylerle karşılık verir.",
     "Speech also has to rise {margin} dB above the recording's own noise "

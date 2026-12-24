@@ -1482,6 +1482,7 @@ class App(DikteTest):
         target.conf = self.config(selection_assist=enabled)
         target._muted, target._unmuting, target._held_cues = False, 0, []
         target._meeting_pending, target._run_id = False, 0
+        target._start_cue_run = None
         target.ask_state = app.IDLE
         target.state = app.IDLE
         target.recorder_owner = None

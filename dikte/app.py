@@ -238,8 +238,11 @@ class Dikte:
         self._muted = False
         self._unmuting = 0
         self._held_cues = []
+        # The run whose start cue is still sounding, which its mute waits for.
+        self._start_cue_run = None
         self._meeting_pending = False
         self._stop_held_since = None
+        self._restarting = False
         self.settings_window = None
         self.home_window = None
         self.home_messages = {}
@@ -302,7 +305,10 @@ class Dikte:
                                theme_name=self.conf["theme"])
         self.recorder = audio.Recorder()
         self.output_mute = audio.OutputMute()
-        self.output_mute.recover()
+        # An unmute like any other: cues and a meeting wait for it, and a
+        # failure is said.
+        self._unmuting += 1
+        self.output_mute.recover(then=self._unmuted)
         self.cues = cues.AudioCues()
         self.pipeline = Pipeline(self.conf)
         self.ask_pipeline = Pipeline(self.conf)
@@ -758,7 +764,9 @@ class Dikte:
             self.start_meeting()
         else:
             self.stop_meeting()
-        self._answer(MEETING, before, self.meeting_state, request, reply)
+        # One that waits for the speakers to come back is on its way.
+        moved = self.meeting_state != before or self._meeting_pending
+        self._answer(MEETING, before, self.meeting_state, request, reply, moved)
 
     def _answer(self, kind, before, after, request, reply, moved=None):
         """Reply now, or once the run this request set going is over."""
@@ -1129,11 +1137,12 @@ class Dikte:
         the person in the call would stop hearing the other side, nor while
         one waits for the speakers to come back. Not once the recording is
         stopping either, a stop held for the selection's preview included: a
-        start cue's timer can still be pending then.
+        start cue's timer can still be pending then. And not under a start cue
+        still sounding, whose timer comes back here.
         """
         if (run != self._run_id or not self.recorder.active
                 or self._stop_held_since is not None or self._muted
-                or self._meeting_pending
+                or self._meeting_pending or run == self._start_cue_run
                 or not self.conf["mute_output_while_recording"]
                 or self.meeting_state == M_RECORDING):
             return
@@ -1167,11 +1176,14 @@ class Dikte:
         if then is not None:
             then(ok)
         elif not ok:
-            self.tray.showMessage(
-                "Dikte",
-                t("The speakers could not be unmuted. Turn the sound back on "
-                  "in the system's sound settings."),
-                QSystemTrayIcon.MessageIcon.Warning, 8000)
+            self._say_still_muted()
+
+    def _say_still_muted(self):
+        self.tray.showMessage(
+            "Dikte",
+            t("The speakers could not be unmuted. Turn the sound back on "
+              "in the system's sound settings."),
+            QSystemTrayIcon.MessageIcon.Warning, 8000)
 
     def _cue(self, name):
         """Play a cue now, or once the speakers are back if they are on their
@@ -1186,7 +1198,13 @@ class Dikte:
         # With a start cue to be heard first, the mute waits for it: the system
         # plays it after play() has returned, and a mute meanwhile cuts it off.
         if name == "start" and self.cues.enabled:
-            QTimer.singleShot(START_CUE_MS, lambda: self._mute_for(run))
+            self._start_cue_run = run
+            QTimer.singleShot(START_CUE_MS, lambda: self._start_cue_over(run))
+
+    def _start_cue_over(self, run):
+        if self._start_cue_run == run:
+            self._start_cue_run = None
+        self._mute_for(run)
 
     def _give_the_front_back(self, was_in_front):
         """Hand the front back to whoever had it when the recording started.
@@ -1435,6 +1453,10 @@ class Dikte:
             self._heard = True
             self.elapsed.restart()
             self._paused_ms = 0
+            # A microphone slow to open is heard after _tick has muted the
+            # speakers, which come back for the cue.
+            if self.cues.enabled:
+                self._unmute()
             self._cue("start")
         self._recording_overlay().push_level(level)
 
@@ -1450,7 +1472,9 @@ class Dikte:
     # ---- meetings ---------------------------------------------------------
 
     def _toggle_meeting(self):
-        if self.meeting_state == M_IDLE:
+        if self._meeting_pending:
+            self.cancel_meeting()
+        elif self.meeting_state == M_IDLE:
             self.start_meeting()
         elif self.meeting_state == M_RECORDING:
             self.stop_meeting()
@@ -1466,8 +1490,8 @@ class Dikte:
             return
         # A dictation already running gives the speakers back, and the capture
         # waits until they are: the meeting is about to record them. See
-        # _mute_for.
-        if self._muted or self._unmuting:
+        # _mute_for. So does one after an unmute that failed, tried again here.
+        if self._muted or self._unmuting or self.output_mute.holding():
             if not self._meeting_pending:
                 self._meeting_pending = True
                 self._unmute(then=self._start_meeting_unmuted)
@@ -1475,8 +1499,14 @@ class Dikte:
         self._start_meeting_now()
 
     def _start_meeting_unmuted(self, ok):
-        self._meeting_pending = False
-        if self.meeting_state != M_IDLE:
+        if self._meeting_pending and self._unmuting:
+            return      # called off and asked for again: the last unmute decides
+        pending, self._meeting_pending = self._meeting_pending, False
+        if not pending or self.meeting_state != M_IDLE:
+            # Called off meanwhile: a dictation still on is muted again.
+            if not ok:
+                self._say_still_muted()
+            self._mute_for(self._run_id)
             return
         if not ok:
             self._on_meeting_error(t(
@@ -1511,6 +1541,9 @@ class Dikte:
         self._set_meeting_state(M_RECORDING)
 
     def stop_meeting(self):
+        if self._meeting_pending:
+            self.cancel_meeting()   # nothing recorded yet to write up
+            return
         if self.meeting_state != M_RECORDING:
             return
         self.meeting_ticker.stop()
@@ -1519,6 +1552,11 @@ class Dikte:
         self.meeting_recorder.stop()
 
     def cancel_meeting(self):
+        if self._meeting_pending:
+            # Not started yet: _start_meeting_unmuted finds it called off.
+            self._meeting_pending = False
+            self._settle(MEETING, {"ok": False, "cancelled": True, "error": "cancelled"})
+            return
         if self.meeting_state != M_RECORDING:
             return
         self.meeting_ticker.stop()
@@ -2146,6 +2184,7 @@ class Dikte:
         """Replace this process with a fresh one, picking up code and settings."""
         if self.settings_window is not None:
             self.settings_window.close()
+        self._restarting = True
         self.shutdown()
         # Stop answering before the replacement is started, not just afterwards.
         # execv leaves nothing behind to answer, but a Windows restart is two
@@ -2182,8 +2221,18 @@ class Dikte:
             self.recorder.cancel()
         # Waited for, but no longer than one command may take: a daemon thread
         # does not outlive the process, and the marker covers one cut short.
-        self._unmute()
+        # Asked for even when this recording muted nothing: an earlier one's
+        # output may still be held.
+        self.output_mute.restore(quitting=True)
         self.output_mute.wait(timeout=5)
+        # A restart's new process sees to it instead.
+        if self.output_mute.holding(untold=True) and not self._restarting:
+            self.output_mute.told()
+            self.tray.showMessage(
+                "Dikte",
+                t("An output muted for a recording is still muted. Start Dikte "
+                  "again, or turn it back on in the system's sound settings."),
+                QSystemTrayIcon.MessageIcon.Warning, 8000)
         # A meeting in progress is closed properly rather than thrown away: the
         # WAV ends up valid and listed, ready to be written up after the restart.
         if self.meeting_state == M_RECORDING:
