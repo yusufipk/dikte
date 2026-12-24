@@ -242,6 +242,7 @@ class Headers(unittest.TestCase):
 class Transcribe(DikteTest):
     def setUp(self):
         super().setUp()
+        self.patch_attr(api, "_REFUSED_DICTIONARIES", {})
         self.wav = str(self.path("clip.wav"))
         os.makedirs(self.root, exist_ok=True)
         with open(self.wav, "wb") as fh:
@@ -321,6 +322,60 @@ class Transcribe(DikteTest):
         self.assertEqual(multipart_values(calls[1], "keyterms[]"), [])
         self.assertEqual(multipart_fields(calls[1])["language"], "tr")
         self.assertIn("too many keyterms", said.getvalue())
+
+    def test_a_refused_prompt_does_not_cost_the_dictation_either(self):
+        """OpenAI's models behind OpenRouter get the dictionary as a prompt."""
+        with fake_urlopen(http_error(400), {"text": "Merhaba"}) as calls, \
+                contextlib.redirect_stderr(io.StringIO()):
+            text = api.transcribe(OPENROUTER, self.wav, prompt="Paraşüt")
+        self.assertEqual(text, "Merhaba")
+        self.assertIn("prompt", multipart_fields(calls[0]))
+        self.assertNotIn("prompt", multipart_fields(calls[1]))
+
+    def test_a_refused_dictionary_is_not_sent_again_until_it_changes(self):
+        target = OPENROUTER._replace(model="deepgram/nova-3")
+        with fake_urlopen(http_error(400), {"text": "Merhaba"}) as calls, \
+                contextlib.redirect_stderr(io.StringIO()):
+            for prompt in ("Paraşüt", "Paraşüt", "OpenFrame"):
+                api.transcribe(target, self.wav, prompt=prompt)
+        self.assertEqual([multipart_values(req, "keyterms[]") for req in calls],
+                         [["Paraşüt"], [], [], ["OpenFrame"]])
+
+    def test_a_refused_dictionary_is_tried_again_after_a_while(self):
+        target = OPENROUTER._replace(model="deepgram/nova-3")
+        with fake_urlopen(http_error(400), {"text": "Merhaba"}) as calls, \
+                contextlib.redirect_stderr(io.StringIO()):
+            for _ in range(2):
+                api.transcribe(target, self.wav, prompt="Paraşüt")
+            for asked in api._REFUSED_DICTIONARIES:
+                api._REFUSED_DICTIONARIES[asked] -= api.REFUSED_DICTIONARY_SECONDS
+            api.transcribe(target, self.wav, prompt="Paraşüt")
+        self.assertEqual([multipart_values(req, "keyterms[]") for req in calls],
+                         [["Paraşüt"], [], [], ["Paraşüt"]])
+
+    def test_a_refusal_at_openrouter_says_nothing_about_another_service(self):
+        """The same model id is served elsewhere, and takes the dictionary there."""
+        with fake_urlopen(http_error(400), {"text": "Merhaba"}) as calls, \
+                contextlib.redirect_stderr(io.StringIO()):
+            api.transcribe(OPENROUTER, self.wav, prompt="Paraşüt")
+            api.transcribe(OPENAI._replace(model=OPENROUTER.model), self.wav,
+                           prompt="Paraşüt")
+        self.assertEqual(multipart_fields(calls[2])["prompt"], "Paraşüt")
+
+    def test_a_400_about_something_else_does_not_switch_the_dictionary_off(self):
+        target = OPENROUTER._replace(model="deepgram/nova-3")
+        with fake_urlopen(http_error(400)) as calls, \
+                contextlib.redirect_stderr(io.StringIO()):
+            for _ in range(2):
+                with self.assertRaises(api.ApiError):
+                    api.transcribe(target, self.wav, prompt="Paraşüt")
+        self.assertEqual([multipart_values(req, "keyterms[]") for req in calls],
+                         [["Paraşüt"], [], ["Paraşüt"], []])
+
+    def test_openai_itself_is_not_asked_again_without_the_prompt(self):
+        with fake_urlopen(http_error(400)) as calls, self.assertRaises(api.ApiError):
+            api.transcribe(OPENAI, self.wav, prompt="Paraşüt")
+        self.assertEqual(len(calls), 1)
 
     def test_only_a_refusal_is_asked_again_without_the_terms(self):
         target = OPENROUTER._replace(model="deepgram/nova-3")

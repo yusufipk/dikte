@@ -36,6 +36,7 @@ import secrets
 import socket
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -116,6 +117,13 @@ OPENROUTER_KEYTERMS = {
 
 def supports_mai_clean(provider, model):
     return provider == "openrouter" and model in MAI_CLEAN_MODELS
+
+
+# Requests OpenRouter answered with a 400 and took without the dictionary, and
+# when, so a refusal costs one more upload and not one on every dictation. Only
+# for a while: a passing fault answers the same way.
+_REFUSED_DICTIONARIES = {}
+REFUSED_DICTIONARY_SECONDS = 3600
 
 
 def keyterms(target, prompt):
@@ -600,10 +608,17 @@ def _transcribe_request(target, audio_path, language, prompt, response_format,
     # so do OpenAI's models behind OpenRouter. The others there ignore the field,
     # and some take the same words as a list of terms instead. For a model that
     # takes neither they still reach the cleanup model as a glossary.
+    asked = (target.model, prompt, language, mai_clean)
+    refused = _REFUSED_DICTIONARIES.get(asked)
+    if (target.provider == "openrouter" and refused is not None
+            and time.monotonic() - refused < REFUSED_DICTIONARY_SECONDS):
+        prompt = ""
     terms = keyterms(target, prompt)
+    hinted = bool(terms)
     if prompt and (target.provider != "openrouter"
                    or target.model.startswith("openai/")):
         fields.append(("prompt", prompt))
+        hinted = target.provider == "openrouter"
     for level in granularity or ():
         fields.append(("timestamp_granularities[]", level))
     fields.extend(extra)
@@ -627,15 +642,18 @@ def _transcribe_request(target, audio_path, language, prompt, response_format,
     except ApiError as exc:
         if target.provider == "local":
             raise local_failure(target.service, ggml.whisper, exc) from None
-        if terms and exc.status == 400:
-            # A provider has limits of its own on the terms, and a model can
-            # stop taking them. Spelling is not worth losing the words over.
+        if hinted and exc.status == 400:
+            # A provider has limits of its own on the dictionary, and a model can
+            # stop taking it. Spelling is not worth losing the words over.
             print(f"dikte: asking {target.model} again without the dictionary: {exc}",
                   file=sys.stderr)
-            return _transcribe_request(
+            data = _transcribe_request(
                 target, audio_path, language, "", response_format,
                 granularity=granularity, timeout=timeout, aborter=aborter,
                 detect_language=detect_language, extra=extra, mai_clean=mai_clean)
+            # Only now is it known that the dictionary was what it refused.
+            _REFUSED_DICTIONARIES[asked] = time.monotonic()
+            return data
         raise explain(exc, target.service) from None
 
 
