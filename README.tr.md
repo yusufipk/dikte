@@ -65,7 +65,7 @@ dikte
 Fedora, Ubuntu, macOS ve Windows'un adımları
 [docs/install.tr.md](docs/install.tr.md)'de. KDE'de kısayollar bir sonraki
 oturum açışında çalışmaya başlar; o zamana kadar Ayarlar → Kısayollar'dan
-**Oturumu yenilemeden hemen çalıştır**'ı işaretle, bunun için kullanıcının `input` grubunda olması gerekir.
+**Kısayollar yeniden oturum açmadan çalışsın**'ı işaretle, bunun için kullanıcının `input` grubunda olması gerekir.
 
 ## Kullanım
 

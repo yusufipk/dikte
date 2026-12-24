@@ -111,6 +111,28 @@ def _row(*widgets):
     return row
 
 
+# Programs whose own spelling a capital letter does not give.
+_PROGRAMS = {"kmail": "KMail", "code": "VS Code", "vscode": "VS Code", "libreoffice": "LibreOffice",
+             "whatsapp": "WhatsApp", "gimp": "GIMP", "phpstorm": "PhpStorm", "pycharm": "PyCharm"}
+
+
+def program_title(name):
+    """What a program is called by its name in the process list
+    ("telegram-desktop" is Telegram), for a list to be read rather than
+    matched against."""
+    short = name.strip()
+    if short.lower().endswith(".exe"):
+        short = short[:-4]
+    if short.count(".") > 1:  # org.kde.kate
+        short = short.rsplit(".", 1)[1]
+    for tail in ("-desktop", "-bin", "-stable"):
+        short = short.removesuffix(tail)
+    if short.lower() in _PROGRAMS:
+        return _PROGRAMS[short.lower()]
+    # One with capitals of its own already says how it is written.
+    return short if short != short.lower() else short[:1].upper() + short[1:]
+
+
 def style_summary(style):
     """"Formality: Casual, Sentence length: Short", for a set of preferences."""
     parts = []
@@ -164,6 +186,27 @@ class EntryDialog(QDialog):
         self.setMinimumWidth(420)
 
 
+class _Heads(QWidget):
+    """What the two columns of an inline list hold, over them: the first is as
+    wide as the delegate makes it (RowDelegate.COLUMN)."""
+
+    def __init__(self, first, second, inset, parent=None):
+        super().__init__(parent)
+        self.inset = inset
+        row = QHBoxLayout(self)
+        row.setContentsMargins(inset, 4, inset, 0)
+        row.setSpacing(0)
+        self.first = QLabel(first)
+        for label in (self.first, QLabel(second)):
+            label.setObjectName("meta")
+            row.addWidget(label, 0 if label is self.first else 1)
+
+    def resizeEvent(self, event):
+        self.first.setFixedWidth(int((self.width() - 2 * self.inset)
+                                     * widgets.RowDelegate.COLUMN))
+        super().resizeEvent(event)
+
+
 class DictionaryEditor(QWidget):
     """The personal dictionary as a list of records, with learning's switch."""
 
@@ -171,11 +214,14 @@ class DictionaryEditor(QWidget):
 
     FILTERS = (("All", ""), ("Auto-added", dictionary.AUTO),
                ("Manually added", dictionary.MANUAL))
-    # The rows the list grows to before it scrolls: a few when it is stacked
-    # above the instructions, so they stay in view, and more in a column of
-    # its own (set_max_rows).
-    MAX_ROWS = 5
+    # The rows the list grows to before it scrolls: fewer when it is stacked
+    # above the instructions, and more in a column of its own (set_max_rows).
+    MAX_ROWS = 8
     WIDE_ROWS = 11
+    # How far the marked row reaches past the words on either side: the list's
+    # edge and the padding of its rows. Everything else is set in by as much,
+    # so all of it starts at one x.
+    INSET = widgets.RowDelegate.PAD_H + 2
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -185,6 +231,7 @@ class DictionaryEditor(QWidget):
         self._cleared = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        inset = (self.INSET, 0, self.INSET, 0)
         # One sentence on screen; how it is used is in the tooltip.
         intro = _label(t("Names and terms you use; they help transcription and cleanup."))
         intro.setToolTip(t(
@@ -192,6 +239,7 @@ class DictionaryEditor(QWidget):
             "as a hint, and to the cleanup model as a glossary, so it can "
             "repair the ones that still come out wrong. Every profile uses "
             "the same dictionary, and so do audio files and meetings."))
+        intro.setContentsMargins(*inset)
         layout.addWidget(intro)
 
         self.search = QLineEdit()
@@ -216,7 +264,7 @@ class DictionaryEditor(QWidget):
         more.setMenu(menu)
         self.toolbar = QWidget()
         top = QHBoxLayout(self.toolbar)
-        top.setContentsMargins(0, 0, 0, 0)
+        top.setContentsMargins(*inset)
         top.setSpacing(6)
         top.addWidget(self.search, 1)
         top.addWidget(self.filter)
@@ -224,9 +272,11 @@ class DictionaryEditor(QWidget):
         top.addWidget(more)
         layout.addWidget(self.toolbar)
 
-        # Rows like the history's: the word as it is written, and under it,
-        # muted, what it is heard as and whether it was learned.
-        # One line each and no avatar: a word list, not a list of people.
+        # One line each: the word as it is written, what it is heard as in a
+        # column of its own, named over the list, and at the end whether it
+        # was learned.
+        self.heads = _Heads(t("Word"), t("When heard as"), self.INSET)
+        layout.addWidget(self.heads)
         self.list = widgets.row_list(QListWidget(), lines=1, actions=(
             ("edit", t("Edit…"), self._edit_row),
             ("trash", t("Delete"), self._delete_row)), badges=False, inline=True)
@@ -241,11 +291,12 @@ class DictionaryEditor(QWidget):
         delete_key.activated.connect(self.delete_selected)
         layout.addWidget(self.list)
         self.empty = _muted(t("No results."))
+        self.empty.setContentsMargins(*inset)
         layout.addWidget(self.empty)
         # With no word at all there is nothing to search: one way in, said.
         self.first_row = QWidget()
         first = QHBoxLayout(self.first_row)
-        first.setContentsMargins(0, 6, 0, 6)
+        first.setContentsMargins(self.INSET, 6, self.INSET, 6)
         self.first = widgets.GlyphAction("plus", t("Add a word"))
         self.first.clicked.connect(self._add)
         first.addWidget(self.first)
@@ -254,7 +305,10 @@ class DictionaryEditor(QWidget):
 
         self.learning = QCheckBox(t("Learn names and terms from my dictations"))
         self.learning.toggled.connect(lambda *_: self.changed.emit())
-        layout.addWidget(self.learning)
+        learn = QHBoxLayout()
+        learn.setContentsMargins(*inset)
+        learn.addWidget(self.learning, 1)
+        layout.addLayout(learn)
         layout.addStretch(1)
         self.column = layout
         self.learning.setToolTip(t("Learns after three dictations, on this computer.") + " " + t(
@@ -436,16 +490,9 @@ class DictionaryEditor(QWidget):
 
     @staticmethod
     def describe(record):
-        """What a row says after the word: what is heard and how it is
-        written ("klod kod → Claude Code"), and whether it was learned rather
-        than added by hand."""
-        heard = (f"{record['term']} \u2192 {record['spelling']}"
-                 if record["spelling"] and record["spelling"] != record["term"] else "")
-        if record["source"] == dictionary.AUTO:
-            # Manual is what an entry is unless it says otherwise; only the
-            # learned ones carry a mark.
-            return widgets.meta_line(t("Auto"), heard) if heard else t("Auto")
-        return heard
+        """What a row says after the word it writes: what is heard for it,
+        when that is something else."""
+        return record["term"] if record["spelling"] not in ("", record["term"]) else ""
 
     def _show(self, *_):
         shown = self.visible()
@@ -454,12 +501,17 @@ class DictionaryEditor(QWidget):
             record = self._entries[index]
             written = record["spelling"] or record["term"]
             meta = self.describe(record)
-            item = QListWidgetItem(widgets.meta_line(written, meta))
+            # By hand is what an entry is unless it says otherwise; only the
+            # learned ones carry a mark.
+            tag = t("Auto") if record["source"] == dictionary.AUTO else ""
+            item = QListWidgetItem(widgets.meta_line(written, meta, tag))
             item.setData(Qt.ItemDataRole.UserRole, index)
             item.setData(widgets.BODY_ROLE, written)
             item.setData(widgets.META_ROLE, meta)
-            item.setToolTip(meta or written)
+            item.setData(widgets.TAG_ROLE, tag)
+            item.setToolTip(f"{meta} \u2192 {written}" if meta else written)
             self.list.addItem(item)
+        self.heads.setVisible(any(self.describe(self._entries[index]) for index in shown))
         self.clear_auto_button.setEnabled(
             any(r["source"] == dictionary.AUTO for r in self._entries))
         self.toolbar.setVisible(bool(self._entries))
@@ -564,7 +616,7 @@ class ProfilesEditor(QWidget):
         self.detection.set(self.detection_text())
         layout.addWidget(self.detection)
 
-        self.use_style = QCheckBox(t("Use styles in every profile"))
+        self.use_style = QCheckBox(t("Apply profile styles"))
         self.use_style.setToolTip(t(
             "Adds the profile's preferences to the dictation cleanup "
             "instruction. A cleanup instruction of your own replaces the "
@@ -576,7 +628,7 @@ class ProfilesEditor(QWidget):
             "The program in front is looked up when a recording starts. "
             "When it cannot be found out or no profile lists it, the Default "
             "profile is used, and the history names the profile and the program."))
-        self.translation = QCheckBox(t("Allow translation"))
+        self.translation = QCheckBox(t("Apply profile translations"))
         self.translation.setToolTip(t(
             "The translation is made after the recording, by the cleanup "
             "model, before the text is pasted. It is not live. If it fails, "
@@ -1159,11 +1211,14 @@ class ProfilesEditor(QWidget):
     def _list_item(self, item, profile):
         """A profile's row: its name, and what it is matched by as muted meta."""
         if profile is self._default:
-            name, meta = t("Default"), t("When nothing else matches")
+            name, meta, shown = t("Default"), t("When nothing else matches"), []
         else:
             name = profile["name"]
-            meta = ", ".join(profile.get("apps", []) + profile.get("sites", []))
-            meta = meta or t("Chosen by hand")
+            # As names to read, and in the tooltip as they are matched.
+            matched = profile.get("apps", []) + profile.get("sites", [])
+            shown = ([program_title(app) for app in profile.get("apps", [])]
+                     + profile.get("sites", []))
+            meta = ", ".join(matched) or t("Chosen by hand")
         # Picked by program, no single one is in use.
         active = self.active_profile() is profile and not (
             profile is self._default and self.automatic())
@@ -1172,7 +1227,7 @@ class ProfilesEditor(QWidget):
         item.setData(Qt.ItemDataRole.AccessibleTextRole,
                      widgets.meta_line(name, meta, t("In use") if active else ""))
         item.setData(widgets.BODY_ROLE, name)
-        item.setData(widgets.META_ROLE, meta)
+        item.setData(widgets.META_ROLE, shown or meta)
         item.setData(widgets.KIND_ROLE, "profile")
         item.setData(widgets.LETTER_ROLE, name)
         item.setData(widgets.CHECK_ROLE, active)
@@ -1328,6 +1383,9 @@ class ProfilesEditor(QWidget):
         self._filling = True
         self.editor_title.setText(t("{name} profile", name=profile["name"]) if named
                                   else t("Default profile"))
+        if named:
+            self.matching.heading.setText(t("Where the {name} profile is used",
+                                            name=profile["name"]))
         self.apps.setText(", ".join(profile.get("apps", [])))
         self.apps.setCursorPosition(0)
         matching = self.matching_available()
@@ -1395,10 +1453,10 @@ class ProfilesEditor(QWidget):
     def _sync_switches(self):
         self.writing_form.setRowVisible(self.style_off, not self.use_style.isChecked())
         self.writing_form.setRowVisible(self.translation_off, not self.translation.isChecked())
-        for box in self.style_boxes.values():
-            box.setEnabled(self.use_style.isChecked())
-        self.instruction.setEnabled(self.use_style.isChecked())
-        self.target.setEnabled(self.translation.isChecked())
+        for field, switch in [(field, self.use_style) for field in (
+                *self.style_boxes.values(), self.instruction)] + [(self.target, self.translation)]:
+            field.setEnabled(switch.isChecked())
+            self.writing_form.labelForField(field).setEnabled(switch.isChecked())
         self.teach.setVisible(self.style_learning.isChecked())
         widgets.relayout(self.teach)
 

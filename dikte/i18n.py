@@ -300,7 +300,7 @@ TR = {
     "Indicator screen": "Gösterge ekranı",
     "The screen the recording starts on": "Kaydın başladığı ekran",
     "{name} (not connected)": "{name} (bağlı değil)",
-    "Go along to another active screen while recording":
+    "Follow the active screen while recording":
         "Kayıt sırasında etkin ekrana geç",
     "Indicator corner": "Gösterge köşesi",
     "bottom-left": "sol-alt",
@@ -624,8 +624,8 @@ TR = {
     # --- asking Claude Code -------------------------------------------------
     "Ask {name}": "{name} sor",
     "Stop and ask {name}": "Kaydı bitir ve {name} sor",
-    "Start a new conversation": "Yeni konuşma başlat",
-    "Start a new conversation now": "Şimdi yeni konuşma başlat",
+    "Start a new conversation": "Yeni sohbet başlat",
+    "Start a new conversation now": "Şimdi yeni sohbet başlat",
     "Stop {name}": "{name} durdur",
     "Stopping…": "Durduruluyor…",
     "{name} starts fresh next time.": "{name} bir sonrakine sıfırdan başlayacak.",
@@ -704,7 +704,7 @@ TR = {
     "another one above.":
         "{binary} PATH'te değil, dolayısıyla bu henüz çalışamaz. Kur ya da "
         "yukarıdan başka birini seç.",
-    "The conversation": "Konuşma",
+    "The conversation": "Sohbet",
     "The answer": "Cevap",
     "Found: {path}": "Bulundu: {path}",
     "No KDE shortcut installed. The tray menu asks it too.":
@@ -742,10 +742,10 @@ TR = {
     "Commands within this long of each other are one conversation, so “and move "
     "that to Thursday” knows what “that” is. After it, the next command starts "
     "fresh.":
-        "Birbirinden bu kadar süre içinde gelen komutlar tek bir konuşmadır; "
+        "Birbirinden bu kadar süre içinde gelen komutlar tek bir sohbettir; "
         "böylece “onu perşembeye al” dediğinde “o”nun ne olduğu bilinir. Bu "
         "sürenin ardından bir sonraki komut sıfırdan başlar.",
-    "No conversation going.": "Süren bir konuşma yok.",
+    "No conversation going.": "Süren bir sohbet yok.",
     "Last used {minutes} min ago.": "En son {minutes} dk önce kullanıldı.",
     "Paste it into the focused window": "Odaktaki pencereye yapıştır",
     "It is copied to the clipboard either way.": "Panoya her hâlükârda kopyalanır.",
@@ -832,7 +832,7 @@ TR = {
     "Thinking level (this machine)": "Düşünme düzeyi (bu bilgisayar)",
     "Sound": "Ses",
     "Same as dictation": "Diktedekiyle aynı",
-    "Current output": "Geçerli çıkış",
+    "This computer's sound output": "Bilgisayarın ses çıkışı",
     "The other participants": "Karşı tarafın sesi",
     "macOS does not offer what the speakers are playing as something to "
     "record. Install BlackHole or Loopback, send the meeting's sound through "
@@ -1019,6 +1019,8 @@ TR = {
     "This machine (whisper.cpp)": "Bu bilgisayar (whisper.cpp)",
     "This machine (llama.cpp)": "Bu bilgisayar (llama.cpp)",
     "Graphics: {name}.": "Ekran kartı: {name}.",
+    "Uses the graphics card.": "Ekran kartını kullanır.",
+    "Delete the model": "Modeli sil",
     "No graphics interface found, so this runs on the processor.":
         "Ekran kartı arayüzü bulunamadı, bu yüzden işlemcide çalışıyor.",
     "Memory: {size}.": "Bellek: {size}.",
@@ -1367,7 +1369,6 @@ TR = {
     # --- interface overhaul (sidebar, chips, list pages) --------------------
     "Replace selection": "Seçimi değiştir",
     "Close": "Kapat",
-    "Phone": "Telefon",
     "Android app": "Android uygulaması",
     "Show QR code": "QR kodunu göster",
     "Scan it with Scan QR in the Android app to give the phone these "
@@ -1375,8 +1376,10 @@ TR = {
         "Android uygulamasında QR tara ile okutunca telefon bu sağlayıcıları, "
         "anahtarları, modelleri ve sözlüğü alır.",
     "Transfer to the phone": "Telefona aktar",
-    "In Dikte on the phone, tap Scan QR. The code holds your API keys.":
-        "Telefonda Dikte'de QR tara'ya dokun. Kod API anahtarlarını taşır.",
+    "Connect the phone": "Telefonu bağla",
+    "Open Dikte on the phone and tap Scan QR.":
+        "Telefonda Dikte'yi aç, QR tara düğmesine dokun.",
+    "The code holds your API keys.": "Kod, API anahtarlarını taşır.",
     "Do not share a picture of it.": "Fotoğrafını paylaşma.",
     "The dictionary is too long for one code and was left out.":
         "Sözlük tek koda sığmadığı için dışarıda kaldı.",
@@ -1402,7 +1405,7 @@ TR = {
     "Key": "Anahtar",
     "{service} key": "{service} anahtarı",
     "{seconds} s": "{seconds} sn",
-    "Stop and copy": "Durdur ve kopyala",
+    "Stop, copy to the clipboard": "Durdur, panoya kopyala",
     "Stop and send": "Bitir ve gönder",
     "Stop and write up": "Bitir ve tutanağı yaz",
     "The transcript will appear here.": "Metin burada görünecek.",
@@ -1534,9 +1537,10 @@ TR = {
     "Original": "Orijinal",
     "Cleanup instructions": "Temizleme talimatları",
     "All profiles": "Bütün profiller",
-    "Use styles in every profile": "Üslupları bütün profillerde kullan",
+    "Apply profile styles": "Profil üsluplarını uygula",
     "Match by program": "Programa göre eşleştir",
-    "Allow translation": "Çeviriye izin ver",
+    "Apply profile translations": "Profil çevirilerini uygula",
+    "Where the {name} profile is used": "{name} profili nerede kullanılsın",
     "Use learned styles": "Öğrenilen üslubu kullan",
     "Default (automatic unavailable)": "Varsayılan (otomatik kullanılamıyor)",
     "Not used on this desktop.": "Bu masaüstünde kullanılmıyor.",
@@ -1553,12 +1557,12 @@ TR = {
     "{shortcut} pastes into your app. This button copies.":
         "{shortcut} metni uygulamana yapıştırır. Bu düğme kopyalar.",
     "This button copies the text.": "Bu düğme metni kopyalar.",
-    "Conversation": "Konuşma",
+    "Conversation": "Sohbet",
     "You asked: {question}": "Sorun: {question}",
     "Copy this reply": "Bu yanıtı kopyala",
     "System audio": "Sistem sesi",
     "{when} meeting": "{when} toplantısı",
-    "New conversation": "Yeni konuşma",
+    "New conversation": "Yeni sohbete geç",
     "No sound from either side. Check the sources in Settings.":
         "İki taraftan da ses gelmiyor. Kaynakları Ayarlar'dan kontrol et.",
     "No sound from the microphone.": "Mikrofondan ses gelmiyor.",
@@ -1574,7 +1578,7 @@ TR = {
     "The recording is gone; dictate it again.": "Kayıt yok; yeniden dikte et.",
     "Recording now": "Şu an kaydediliyor",
     "Ask by voice; the conversation shows here.":
-        "Sesle sor; konuşma burada görünür.",
+        "Sesle sor, sohbet burada görünür.",
     "Transcription failed. {reason}": "Yazıya çevrilemedi. {reason}",
     "{model} (default)": "{model} (varsayılan)",
     "Assistant request failed": "Asistan isteği başarısız oldu",
@@ -1661,11 +1665,12 @@ TR = {
     "{service} rejected this key. Check the key.":
         "{service} bu anahtarı reddetti. Anahtarı kontrol et.",
     "Free, your voice stays here.":
-        "Ücretsizdir, sesin burada kalır.",
+        "Ücretsiz, sesin burada kalır.",
     "works after you log in again": "yeniden oturum açınca çalışır",
     "is not installed yet": "henüz kurulmadı",
     "Please wait": "Lütfen bekle",
-    "to stop and paste": "durdurur ve yapıştırır",
+    "to stop and paste where you are writing":
+        "durdurur, yazdığın programa yapıştırır",
     "to stop and copy": "durdurur ve kopyalar",
     "Picks a profile by the program in front.": "Profili öndeki programa göre seçer.",
     "Next dictation uses: {profile}": "Sonraki dikte bunu kullanır: {profile}",
@@ -1698,7 +1703,6 @@ TR = {
     "1 meeting": "1 toplantı",
     "{count} meetings": "{count} toplantı",
     "New meeting": "Yeni toplantı",
-    "writing the minutes": "tutanak çıkarılıyor",
     "You can close this window; the minutes will show up here.":
         "Bu pencereyi kapatabilirsin, tutanak burada görünecek.",
     "The recording is kept.": "Ses kaydı saklandı, kaybolmadı.",
@@ -1713,6 +1717,9 @@ TR = {
     "Stopping here copies the text.": "Buradan durdurursan metin panoya kopyalanır.",
     "Recording discarded.": "Kayıt silindi.",
     "Undo": "Geri al",
+    "Keep the recording after all and write its minutes.":
+        "Kaydı yine de saklar ve tutanağını çıkarır.",
+    "Take the discarded meeting back": "Silinen toplantı kaydını geri al",
     "Transcribe it after all; the text is copied.":
         "Kaydı yine de yazıya çevirir ve metni kopyalar.",
     "The text was pasted without cleanup.": "Metin temizlenmeden yapıştırıldı.",
@@ -1734,12 +1741,15 @@ TR = {
     "Save as…": "Farklı kaydet…",
     "Text (.txt)": "Metin (.txt)",
     "Subtitles (.srt)": "Altyazı (.srt)",
-    "Work right away, without logging in again": "Oturumu yenilemeden hemen çalıştır",
+    "Shortcuts work without logging in again":
+        "Kısayollar yeniden oturum açmadan çalışsın",
+    "Make it work now": "Hemen çalıştır",
+    "After login": "Oturum açınca",
     "For when the {desktop} shortcut is not active yet. Dikte reads the keys itself, from /dev/input. The only difference: the key combination also reaches the focused application.":
         "{desktop} kısayolu henüz etkin değilken kullanılır. Dikte tuşları /dev/input üzerinden kendisi okur. Tek farkı, tuş kombinasyonunun odaktaki uygulamaya da gitmesidir.",
     "KWin only reads shortcut settings at startup. A shortcut applied here shows up under System Settings → Shortcuts, but it will not fire until you log out and back in. Until then, tick the box above.":
         "KWin kısayol ayarlarını yalnızca açılışta okur. Burada uygulanan kısayol Sistem Ayarları → Kısayollar altında görünür, ama oturumu kapatıp açana kadar çalışmaz. O zamana kadar yukarıdaki kutuyu işaretle.",
-    "Press the keys or pick one": "Tuşlara bas veya seç",
+    "Press or pick keys": "Tuşlara bas veya seç",
     "Installed": "Kurulu",
     "Profile": "Profil",
     "Press the combination, pick one from the list or type it.":
@@ -1751,6 +1761,8 @@ TR = {
     "Yes": "Evet",
     "No": "Hayır",
     "No results.": "Sonuç yok.",
+    "Word": "Kelime",
+    "When heard as": "Böyle duyulursa",
     "Profile in use": "Kullanılan profil",
     "Automatic, by program": "Otomatik, programa göre",
     "Profile styles are off.": "Profil üslupları kapalı.",

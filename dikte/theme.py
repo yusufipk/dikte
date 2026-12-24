@@ -124,12 +124,16 @@ QTextBrowser:focus, QListWidget:focus { border: 2px solid @accent; }
 QPushButton:disabled { color: @disabled_text; background: @disabled_bg; }
 QPushButton#primary { background: @accent; color: @accent_text; font-weight: 600; }
 QPushButton#primary:hover { background: @accent; border-color: @text; }
-QPushButton#primary:disabled { background: transparent; color: @disabled_text; border: 1px solid @border; }
-QPushButton#primary[footer="true"] { padding: 7px 16px; }
-QPushButton#primary[footer="true"]:disabled {
+/* Still shaped as the primary button: a pale fill until it can be pressed. */
+QPushButton#primary:disabled {
     background: @primary_idle; color: @disabled_text; border: 1px solid @primary_idle;
 }
+QPushButton#primary[footer="true"] { padding: 7px 16px; }
+/* The next step, on a page whose primary action is something else. */
+QPushButton#accent { background: transparent; color: @accent; border-color: @accent; font-weight: 600; }
+QPushButton#accent:hover { background: @tab; }
 QPushButton[roomy="true"] { padding: 6px 16px; }
+QPushButton#accent[roomy="true"] { padding: 2px 14px; }
 QPushButton[opens="true"] { padding-right: 32px; }
 QToolButton#tool[roomy="true"] { padding: 5px 14px 5px 11px; }
 QPushButton#ghost {
@@ -160,6 +164,8 @@ QPushButton#capture {
     border-radius: 56px; padding: 0;
     min-width: 100px; max-width: 100px; min-height: 100px; max-height: 100px;
 }
+QPushButton#capture[live="rec"] { background: @rec; }
+QPushButton#capture[live="warn"] { background: @warn; }
 QPushButton#capture:focus { border-color: @text; }
 QPushButton#capture:disabled { background: @capture_disabled; }
 QPushButton#mode {
@@ -331,10 +337,10 @@ QLabel#badgeText {
 QFrame#dropzone { background: transparent; border: none; }
 QLabel#chiptext { color: @muted; font-size: {-1}; }
 QToolButton#chiplink {
-    background: transparent; border: 1px solid transparent; border-radius: 6px;
-    color: @accent; font-size: {-1}; padding: 1px 6px; text-decoration: @link_line;
+    background: @surface; border: 1px solid @border; border-radius: 12px;
+    color: @text; font-size: {-1}; padding: 2px 5px 2px 8px;
 }
-QToolButton#chiplink:hover { background: @hover; }
+QToolButton#chiplink:hover { background: @hover; border-color: @outline; }
 QToolButton#profilechip {
     background: @surface; border: 1px solid @border; border-radius: 13px;
     color: @text; font-size: {-1}; padding: 3px 24px 3px 8px;
@@ -348,6 +354,7 @@ QToolButton#profilechip::menu-indicator {
 QToolButton#chiplink:focus { border: 1px solid @accent; }
 QPushButton#destructive { color: @danger; border-color: @danger; background: transparent; }
 QPushButton#destructive:hover { background: @danger_tint; }
+QPushButton#destructive:disabled { color: @disabled_text; border-color: @border; background: transparent; }
 QToolButton#round {
     background: @surface; border: 1px solid @outline; border-radius: 21px;
     min-width: 40px; max-width: 40px; min-height: 40px; max-height: 40px; padding: 0;

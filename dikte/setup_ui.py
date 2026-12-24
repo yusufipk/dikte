@@ -13,7 +13,7 @@ import threading
 from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
 
@@ -125,10 +125,11 @@ class SetupDialog(QDialog):
     # ---- a service and its key ------------------------------------------
 
     def _cloud(self, column):
-        form = QFormLayout()
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form.setVerticalSpacing(10)
-        form.setHorizontalSpacing(14)
+        # A grid, so that both fields end where the column after them starts.
+        grid = QGridLayout()
+        grid.setVerticalSpacing(10)
+        grid.setHorizontalSpacing(12)
+        grid.setColumnStretch(1, 1)
         self.service = QComboBox()
         for name in CLOUD:
             self.service.addItem(service_name(name), name)
@@ -141,11 +142,9 @@ class SetupDialog(QDialog):
         get_key.setAutoDefault(False)
         get_key.setToolTip(t("Opens the service's key page in your browser."))
         get_key.clicked.connect(self._get_key)
-        row = QHBoxLayout()
-        row.setSpacing(12)
-        row.addWidget(self.service, 1)
-        row.addWidget(get_key)
-        form.addRow(t("Service"), row)
+        grid.addWidget(QLabel(t("Service")), 0, 0)
+        grid.addWidget(self.service, 0, 1)
+        grid.addWidget(get_key, 0, 2)
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
         self.key.setPlaceholderText(t("Paste your key"))
@@ -154,14 +153,12 @@ class SetupDialog(QDialog):
         self.test = QPushButton(t("Test"))
         self.test.setAutoDefault(False)
         self.test.clicked.connect(self._test)
-        keys = QHBoxLayout()
-        keys.setSpacing(8)
-        keys.addWidget(self.key, 1)
-        keys.addWidget(self.test)
-        form.addRow(t("Key"), keys)
+        grid.addWidget(QLabel(t("Key")), 1, 0)
+        grid.addWidget(self.key, 1, 1)
+        grid.addWidget(self.test, 1, 2)
         self.answer = widgets.StatusLine()
-        form.addRow("", self.answer)
-        column.addLayout(form)
+        grid.addWidget(self.answer, 2, 1, 1, 2)
+        column.addLayout(grid)
 
     def provider(self):
         return self.service.currentData() if self.route == "cloud" else "local"
@@ -294,6 +291,7 @@ class SetupDialog(QDialog):
         top.addWidget(self.model_name)
         self.recommended = QLabel(t("Recommended"))
         self.recommended.setObjectName("badgeText")
+        self.recommended.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.recommended.setToolTip(t("The model this computer runs best."))
         top.addWidget(self.recommended)
         top.addStretch(1)

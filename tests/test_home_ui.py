@@ -6,9 +6,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QFont
+from PyQt6.QtGui import QFont, QFontMetrics
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QMessageBox, QPushButton
+from PyQt6.QtWidgets import (
+    QAbstractButton, QApplication, QLabel, QLineEdit, QMessageBox, QPushButton,
+)
 
 from dikte import config as cfg, home_ui, i18n, meeting, theme, widgets
 from dikte.app import Dikte
@@ -121,14 +123,15 @@ class Home(HomeFixture):
         self.assertLessEqual(self.settings.minutes_view.width(), 680)
 
     def test_wide_windows_center_every_task_and_settings_page(self):
-        """Dictation puts its recent entries beside it and the assistant how
-        it runs, and the list pages use the width for a list beside a reader,
-        centred too. Settings pages are centred in their pane."""
+        """Dictation puts its recent entries beside it, and the list pages use
+        the width for a list beside a reader, centred too. Settings pages are
+        centred in their pane, every one of them starting at the same x."""
         cfg.append_history({"ts": "2026-11-08 10:00:00", "text": "An entry"})
+        cfg.append_history({"ts": "2026-11-08 11:00:00", "text": "The latest"})
         self.save_meeting()
         self.window.refresh_results()
         self.window.resize(1900, 1000)
-        sides = {"dictation": self.window.recent_panel, "ask": self.window.ask_side_panel}
+        sides = {"dictation": self.window.recent_panel, "ask": self.window.ask_pane}
         splits = {"file": self.settings.file_split, "meeting": self.settings.minutes_split}
         for mode, area in self.window.mode_pages.items():
             self.window.show_mode(mode)
@@ -149,6 +152,7 @@ class Home(HomeFixture):
                                        area.viewport().rect().center().x(), delta=1)
         self.settings.resize(1900, 1000)
         self.settings.show()
+        starts = set()
         for index in range(self.settings.tabs.count()):
             self.settings.tabs.setCurrentIndex(index)
             QApplication.processEvents()
@@ -158,6 +162,8 @@ class Home(HomeFixture):
                 self.assertAlmostEqual(area.widget().geometry().center().x(),
                                        area.viewport().rect().center().x(), delta=1)
                 self.assertLess(area.widget().width(), area.viewport().width())
+                starts.add((area.widget().x(), area.widget().width()))
+        self.assertEqual(len(starts), 1)
 
     def test_meeting_and_assistant_actions_share_one_row(self):
         self.save_meeting()
@@ -600,8 +606,8 @@ class Round4(HomeFixture):
             self.controller.recording = True
         self.controller.start.side_effect = start
         self.window._capture()
-        self.assertEqual(self.window.capture_button.accessibleName(), "Stop and copy")
-        self.assertEqual(self.window.capture_action.text(), "Stop and copy")
+        self.assertEqual(self.window.capture_button.accessibleName(), "Stop, copy to the clipboard")
+        self.assertEqual(self.window.capture_action.text(), "Stop, copy to the clipboard")
         self.assertEqual(self.window.capture_button.toolTip(), "Stopping here copies the text.")
 
     def test_a_failure_offers_its_own_retry(self):
@@ -654,7 +660,11 @@ class Round4(HomeFixture):
         self.controller.overlay = SimpleNamespace(levels=[0.5] * 22, levels2=[0.0] * 22)
         self.window.show_mode("meeting")
         self.window._feed_meters()
-        self.assertEqual(self.settings.minutes_list.item(0).text(), "Recording now")
+        # The heading says that it records; the row, like any other, when.
+        self.assertEqual(self.window.meeting_status.text(), "Recording now")
+        row = self.settings.minutes_list.item(0)
+        self.assertEqual(row.text(), "New meeting")
+        self.assertRegex(row.data(widgets.META_ROLE), r"^(Today|Yesterday) \d\d:\d\d$")
         # The live row comes in picked, and the reader shows it live.
         self.assertIs(self.settings.minutes_list.currentItem(),
                       self.settings.minutes_list.item(0))
@@ -664,8 +674,7 @@ class Round4(HomeFixture):
         self.assertIn("system audio", self.window.meeting_silence.text())
         self.controller.meeting_state = "idle"
         self.window.refresh()
-        self.assertNotEqual(self.settings.minutes_list.count() and
-                            self.settings.minutes_list.item(0).text(), "Recording now")
+        self.assertEqual(self.settings.minutes_list.count(), 0)
 
     def test_state_titles_are_named_without_their_clock(self):
         self.controller.state = "recording"
@@ -690,7 +699,7 @@ class Round6(HomeFixture):
         self.conf["shortcut"] = "ctrl+space"
         self.conf["auto_paste"] = True
         self.record(from_button=False)
-        self.assertEqual(self.window.capture_hint.text(), "Ctrl + Space to stop and paste")
+        self.assertEqual(self.window.capture_hint.text(), "Ctrl + Space to stop and paste where you are writing")
         self.record(from_button=True)
         self.assertEqual(self.window.capture_hint.text(), "Ctrl + Space to stop and copy")
 
@@ -699,7 +708,7 @@ class Round6(HomeFixture):
             self.record(from_button)
             button = self.window.capture_button
             self.assertEqual(self.window.capture_action.text(), button.accessibleName())
-            self.assertEqual(button.accessibleName(), "Stop and copy")
+            self.assertEqual(button.accessibleName(), "Stop, copy to the clipboard")
             self.assertEqual(button.toolTip(), "Stopping here copies the text.")
 
     def test_while_transcribing_the_hint_keeps_its_place(self):
@@ -1303,6 +1312,59 @@ class StartOverButton(HomeFixture):
         self.assertAlmostEqual(centre, row.rect().center().x(), delta=2)
 
 
+class LiveCapture(HomeFixture):
+    def test_the_disc_says_whether_it_records(self):
+        button = self.window.capture_button
+        for state, paused, role in (("idle", False, ""), ("recording", False, "rec"),
+                                    ("recording", True, "warn"), ("busy", False, "")):
+            self.controller.state, self.controller.paused = state, paused
+            self.controller.recording = state == "recording"
+            self.window.refresh()
+            self.assertEqual(button.property("live") or "", role)
+
+    def test_a_narrow_window_keeps_the_tabs_names_whole(self):
+        window = self.window
+        window.show()
+        window.resize(440, 560)
+        for button, name in zip(window.mode_buttons.values(),
+                                ("Dictation", "File", "Meeting", "Assistant", "History")):
+            button.setText(name)
+        window._center_navigation()
+        self.settle(8)
+        for button in window.mode_buttons.values():
+            bold = QFont(button.font())
+            bold.setWeight(QFont.Weight.DemiBold)
+            with self.subTest(tab=button.text()):
+                # Its border and padding, 5 px on each side.
+                self.assertGreaterEqual(button.width() - 10,
+                                        QFontMetrics(bold).horizontalAdvance(button.text()))
+
+    def test_the_state_stays_on_the_chips_line(self):
+        self.conf["profiles"] = [{"name": "Mail", "apps": ["kmail"]}]
+        self.conf["profile_by_app"] = True
+        window = self.window
+        window.resize(720, 620)
+        lines = []
+        for state in ("recording", "busy"):
+            self.controller.state, self.controller.recording = state, state == "recording"
+            window.refresh()
+            self.settle(8)
+            title = window.capture_status
+            lines.append(title.mapTo(window, title.rect().center()).y())
+            chip = window.profile_chip
+            self.assertTrue(chip.isVisible())
+            self.assertAlmostEqual(lines[-1], chip.mapTo(window, chip.rect().center()).y(), delta=1)
+        self.assertEqual(*lines)
+
+    def test_the_latest_text_is_not_listed_beside_itself(self):
+        for hour in range(8, 12):
+            cfg.append_history({"ts": f"2026-11-08 {hour:02}:00:00", "text": f"Text {hour}"})
+        self.window.refresh_results()
+        listed = [self.window.recent_list.item(row).text()
+                  for row in range(self.window.recent_list.count())]
+        self.assertEqual(listed, ["Text 10", "Text 9", "Text 8"])
+
+
 class CaptureArea(HomeFixture):
     """The record button is where it was pressed, whatever the page says."""
 
@@ -1393,7 +1455,7 @@ class FirstRun(HomeFixture):
     def test_the_invitation_says_what_the_key_waits_for(self):
         for state, words, offered in (
                 ("live", "in any program and start talking.", False),
-                ("login", "works after you log in again", False),
+                ("login", "works after you log in again", True),
                 ("missing", "is not installed yet", True)):
             with self.subTest(state=state), \
                     mock.patch.object(self.settings, "shortcut_state", return_value=state), \
@@ -1401,10 +1463,40 @@ class FirstRun(HomeFixture):
                 self.window._set_up()
                 self.assertIn(words, self.window.capture_hint.accessibleName())
                 self.assertEqual(self.window.setup_shortcut.isHidden(), not offered)
-        # Once there is something else to say, the button goes with the line.
-        self.controller.home_messages["dictation"] = "Transcript ready"
-        self.window.refresh()
-        self.assertTrue(self.window.setup_shortcut.isHidden())
+
+    def test_a_key_that_does_not_work_yet_is_said_after_the_first_recording_too(self):
+        window = self.window
+        with mock.patch.object(self.settings, "shortcut_state", return_value="missing"), \
+                mock.patch.object(window, "_keys", return_value=["Ctrl", "Space"]):
+            window._set_up()
+            self.controller.state, self.controller.recording = "recording", True
+            window.refresh()
+            # It cannot stop this recording, so nothing says that it would.
+            self.assertFalse(window.capture_hint.isVisible())
+            self.assertTrue(window.setup_shortcut.isHidden())
+            self.controller.state, self.controller.recording = "idle", False
+            self.controller.home_messages["dictation"] = "Transcript ready"
+            window.refresh()
+            self.assertIn("is not installed yet", window.capture_hint.text())
+            self.assertFalse(window.setup_shortcut.isHidden())
+            with mock.patch.object(self.settings, "_install_shortcut") as install:
+                window.setup_shortcut.click()
+            install.assert_called_once_with("toggle")
+
+    def test_a_key_that_waits_for_the_login_can_work_now(self):
+        window = self.window
+        with mock.patch.object(self.settings, "shortcut_state", return_value="login"), \
+                mock.patch.object(window, "_keys", return_value=["Ctrl", "Space"]), \
+                mock.patch.object(self.settings, "work_now") as now:
+            window._refresh_setup_hint()
+            self.assertEqual(window.setup_shortcut.text(), "Make it work now")
+            window.setup_shortcut.click()
+        now.assert_called_once_with()
+
+    def test_a_key_taken_off_on_purpose_is_not_asked_for(self):
+        with mock.patch.object(self.window, "_keys", return_value=[]):
+            self.window._refresh_setup_hint()
+            self.assertTrue(self.window.setup_shortcut.isHidden())
 
 
 class EmptyLists(HomeFixture):
@@ -1601,19 +1693,59 @@ class Minutes(HomeFixture):
             tops.append(listing.mapTo(self.window, listing.rect().topLeft()).y())
         self.assertEqual(*tops)
 
-    def test_a_small_window_shows_two_meetings_and_that_there_are_more(self):
+    def test_a_small_window_shows_whole_meetings(self):
         for day in range(1, 6):
             self.save_meeting(base=f"2026110{day}-140000")
         self.window.resize(640, 580)
         self.window.show_mode("meeting")
         self.settle(8)
         listing = self.settings.minutes_list
-        second, third = (listing.visualItemRect(listing.item(row)) for row in (1, 2))
+        third, fourth = (listing.visualItemRect(listing.item(row)) for row in (2, 3))
         height = listing.viewport().height()
-        self.assertLessEqual(second.bottom(), height)
-        # Cut in the middle: a list ending between two rows looks finished.
-        self.assertGreater(height, third.top() + third.height() * 0.3)
-        self.assertLess(height, third.top() + third.height() * 0.8)
+        self.assertAlmostEqual(height, third.bottom(), delta=3)
+        self.assertLess(height, fourth.top() + 3)
+        self.assertGreater(listing.verticalScrollBar().maximum(), 0)
+
+    def test_the_meeting_going_on_leaves_the_height_to_its_meters(self):
+        for day in range(1, 6):
+            self.save_meeting(base=f"2026110{day}-140000")
+        self.window.resize(640, 580)
+        self.window.show_mode("meeting")
+        self.settle(8)
+        listing = self.settings.minutes_list
+        before = listing.height()
+        self.controller.meeting_state = "recording"
+        self.window.refresh()
+        self.settle(8)
+        self.assertLess(listing.height(), before / 2)
+        first = listing.visualItemRect(listing.item(0))
+        self.assertGreaterEqual(listing.viewport().height(), first.bottom() - 3)
+        # Reading another one meanwhile brings the list back.
+        listing.setCurrentRow(1)
+        self.settle(8)
+        self.assertAlmostEqual(listing.height(), before, delta=2)
+
+    def test_a_discarded_meeting_can_be_taken_back(self):
+        window = self.window
+        self.save_meeting()
+        window.show_mode("meeting")
+        self.controller.meeting_state = "recording"
+        window.refresh()
+        self.settle()
+        # Not beside the button that ends the meeting and keeps it.
+        self.assertTrue(window.meeting_live.isAncestorOf(window.meeting_cancel))
+        self.assertTrue(window.meeting_cancel.isVisible())
+        self.controller.meeting_state = "idle"
+        self.controller.discarded_meeting = lambda: True
+        self.controller.restore_meeting = mock.Mock()
+        window.refresh()
+        self.assertEqual(window.meeting_error.text(), "Recording discarded.")
+        self.assertTrue(window.meeting_undo.isVisible())
+        window.meeting_undo.click()
+        self.controller.restore_meeting.assert_called_once_with()
+        self.controller.discarded_meeting = lambda: False
+        window.refresh()
+        self.assertFalse(window.meeting_error.isVisible())
 
 
 class CaptureStrip(HomeFixture):
@@ -1669,6 +1801,7 @@ class PageEdges(HomeFixture):
                 last.mapTo(self.window, last.rect().topRight()).x())
 
     def test_the_card_and_the_notice_share_the_tab_bars_edges(self):
+        cfg.append_history({"ts": "2026-11-08 09:00:00", "text": "An earlier one."})
         cfg.append_history({"ts": "2026-11-08 10:00:00", "text": "A few words."})
         self.window.refresh_results()
         window = self.window
@@ -1694,6 +1827,7 @@ class PageEdges(HomeFixture):
 
     def test_beside_recent_the_profile_chip_is_in_the_corner(self):
         self.conf["profiles"] = [{"name": "Mail"}]
+        cfg.append_history({"ts": "2026-11-08 09:00:00", "text": "An earlier one."})
         cfg.append_history({"ts": "2026-11-08 10:00:00", "text": "A few words."})
         self.window.refresh_results()
         for width, corner in ((1440, True), (640, False), (1440, True)):
@@ -1812,18 +1946,20 @@ class Outcomes(HomeFixture):
         self.window.refresh()
         self.assertTrue(self.window.capture_undo.isHidden())
 
-    def test_starting_over_is_a_link_away_from_the_round_buttons(self):
+    def test_starting_over_stands_with_what_throws_the_recording_away(self):
         self.controller.state, self.controller.recording = "recording", True
         self.window.refresh()
         self.settle()
         restart = self.window.restart_button
         self.assertTrue(restart.isVisible())
-        self.assertEqual(restart.objectName(), "link")
+        self.assertEqual(restart.objectName(), self.window.cancel_button.objectName())
+        self.assertIn("Discard", restart.toolTip())
 
         def middle(widget):
             return widget.mapTo(self.window, widget.rect().center())
         stop = middle(self.window.capture_button)
-        self.assertGreater(middle(restart).y(), stop.y() + self.window.capture_button.height() / 2)
+        self.assertEqual(middle(restart).y(), middle(self.window.cancel_button).y())
+        self.assertGreater(middle(restart).x(), middle(self.window.cancel_button).x())
         self.assertAlmostEqual(stop.x() - middle(self.window.pause_button).x(),
                                middle(self.window.cancel_button).x() - stop.x(), delta=2)
 
@@ -1839,20 +1975,41 @@ class AssistantLayout(HomeFixture):
                 self.assertTrue(window.ask_empty.isVisible())
                 self.assertFalse(window.ask_thread.isVisible())
                 self.assertFalse(window.ask_new.isVisible())
-                self.assertFalse(window.ask_side_new.isVisible())
                 bottom = window.ask_empty.mapTo(
                     window, window.ask_empty.rect().bottomLeft()).y()
                 top = window.ask_button.mapTo(window, window.ask_button.rect().topLeft()).y()
                 self.assertLess(0 <= top - bottom and top - bottom, 60)
                 self.assertLess(top, window.height() * 0.65)
 
-    def test_wide_the_conversation_and_its_facts_share_their_edges(self):
+    def test_what_it_runs_with_leads_to_where_it_is_chosen(self):
+        window = self.window
+        self.conf["assistant_provider"] = "claude"
+        window.show_mode("ask")
+        window.refresh()
+        narrow = len(window.ask_scope.chips)
+        window.resize(1440, 800)
+        self.settle()
+        chips = window.ask_scope.chips
+        # Wide, the model as well, and the conversation as wide as the page.
+        self.assertEqual(len(chips), narrow + 1)
+        self.assertIn("Claude", chips[0].text())
+        self.assertGreater(window.ask_pane.width(), 1100)
+        for chip, page in zip(chips, ("assistant", "assistant", "shortcuts", "assistant")):
+            self.settings.show_page("general")
+            chip.click()
+            self.assertEqual(self.settings.current_page(), page)
+
+    def test_a_long_answer_keeps_all_of_its_lines(self):
+        thread = self.window.ask_thread
         self.window.resize(1440, 800)
         self.window.show_mode("ask")
-        self.settle()
-        edges = [(part.mapTo(self.window, part.rect().topLeft()).y(), part.height())
-                 for part in (self.window.ask_pane, self.window.ask_side)]
-        self.assertEqual(edges[0], edges[1])
+        thread.setVisible(True)
+        text = "A sentence that goes on for a while. " * 12
+        thread.set_thread([("A question", text, "10:00")])
+        self.settle(8)
+        label = next(part for part in thread.findChildren(QLabel) if part.text() == text)
+        self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+        self.assertLessEqual(label.width(), widgets.READING_MAX)
 
     def test_the_next_question_is_asked_under_the_newest_answer(self):
         cfg.append_history({"ts": "2026-11-08 10:00:00", "mode": "ask", "question": "First",

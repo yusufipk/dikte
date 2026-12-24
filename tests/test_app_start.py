@@ -6,7 +6,8 @@ from unittest import mock
 from PyQt6.QtCore import QRect
 from PyQt6.QtWidgets import QApplication, QWidget
 
-from dikte import app
+from dikte import app, config as cfg
+from tests.support import DikteTest
 
 _app = QApplication.instance() or QApplication([])
 
@@ -122,6 +123,78 @@ class Present(unittest.TestCase):
                 mock.patch.object(self.window, "hide") as hide:
             self.present(active=self.left, current=self.left)
         hide.assert_not_called()
+
+
+class DiscardedMeeting(DikteTest):
+    """A meeting thrown away by hand keeps its file until it cannot be taken
+    back any more."""
+
+    def setUp(self):
+        super().setUp()
+        self.later = []
+        patch = mock.patch.object(app.QTimer, "singleShot",
+                                  side_effect=lambda ms, fn: self.later.append((ms, fn)))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.target = app.Dikte.__new__(app.Dikte)
+        self.target._discarded_meeting = None
+        for name in ("meeting_ticker", "meeting_recorder", "overlay", "meetings", "tray", "cues",
+                     "_settle", "_refresh_tray"):
+            setattr(self.target, name, mock.Mock())
+        self.target._quitting = False
+        self.target.meeting_base = "20261111-140000"
+        self.target.meeting_state = app.M_RECORDING
+        self.wav = cfg.meeting_paths(self.target.meeting_base)[1]
+        self.wav.parent.mkdir(parents=True, exist_ok=True)
+        self.wav.write_bytes(b"sound")
+        self.target.meeting_recorder.cancel.return_value = 1800.0
+
+    def files(self):
+        return sorted(path.name for path in cfg.MEETINGS_DIR.glob("*.wav"))
+
+    def test_it_can_be_taken_back_and_is_then_written_up(self):
+        self.target.cancel_meeting()
+        self.target.meeting_recorder.cancel.assert_called_once_with(keep=True)
+        self.assertEqual(self.target.meeting_state, app.M_IDLE)
+        self.assertTrue(self.target.discarded_meeting())
+        self.assertEqual(self.files(), ["20261111-140000.discarded.wav"])
+        self.target.restore_meeting()
+        self.assertFalse(self.target.discarded_meeting())
+        self.assertEqual(self.files(), ["20261111-140000.wav"])
+        self.assertEqual(self.target.meeting_state, app.M_WORKING)
+        entry = self.target.meetings.run.call_args.args[0]
+        self.assertEqual((entry["base"], entry["duration"]), ("20261111-140000", 1800.0))
+        # The timer of the discard has nothing left to delete.
+        self.later[0][1]()
+        self.assertEqual(self.files(), ["20261111-140000.wav"])
+
+    def test_its_file_goes_after_a_while(self):
+        self.target.cancel_meeting()
+        ms, forget = self.later[0]
+        self.assertEqual(ms, app.MEETING_UNDO_FOR * 1000)
+        forget()
+        self.assertFalse(self.target.discarded_meeting())
+        self.assertEqual(self.files(), [])
+        self.target.restore_meeting()
+        self.target.meetings.run.assert_not_called()
+
+    def test_one_with_nothing_in_it_is_gone_at_once(self):
+        self.target.meeting_recorder.cancel.return_value = 0
+        self.target.cancel_meeting()
+        self.assertFalse(self.target.discarded_meeting())
+
+    def test_the_tray_takes_it_back_too(self):
+        self.target._discard_or_restore_meeting()
+        self.assertTrue(self.target.discarded_meeting())
+        self.target._discard_or_restore_meeting()
+        self.assertEqual(self.files(), ["20261111-140000.wav"])
+
+    def test_what_a_crash_left_behind_is_deleted(self):
+        self.target.cancel_meeting()
+        kept = cfg.MEETINGS_DIR / "20261110-090000.wav"
+        kept.write_bytes(b"sound")
+        app.meeting.drop_discarded()
+        self.assertEqual(self.files(), [kept.name])
 
 
 class Discarded(unittest.TestCase):

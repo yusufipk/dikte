@@ -1191,7 +1191,7 @@ class KdeSettings(Settings):
 
     def shown(self, window, which):
         """Which of a row's state, Install and clearing cross are there."""
-        state, install, clear = window._shortcut_buttons[which]
+        state, install, clear, _now = window._shortcut_buttons[which]
         return [not state.isHidden(), not install.isHidden(), clear.isVisible()]
 
     def test_a_shortcut_row_offers_the_one_thing_left_to_do(self):
@@ -1300,19 +1300,27 @@ class KdeSettings(Settings):
                 mock.patch.object(QMessageBox, "information") as modal:
             box.setCurrentText("Ctrl+Alt+P")
             window._install_shortcut("pause")
-            self.assertEqual(status.text(), "Works after you log in again.")
             self.assertEqual(window.shortcut_state("pause"), "login")
-            self.assertEqual(window._shortcut_buttons["pause"][0].text(), "Installed")
-            # The way round the wait is what the page starts with.
-            columns = window._shortcut_buttons["pause"][0].parentWidget()
-            while not isinstance(columns, widgets.Columns):
-                columns = columns.parentWidget()
-            keys = next(cell for cell in columns.order if cell.isAncestorOf(box))
-            self.assertEqual(columns.order.index(keys), 1)
+            # One word for the state, and the way round the wait under it.
+            state, _install, _clear, now = window._shortcut_buttons["pause"]
+            self.assertEqual((state.text(), state.objectName()), ("After login", "warning"))
+            self.assertEqual(status.text(), "")
+            self.assertFalse(now.isHidden())
+            # Saved by the install itself: nothing is left for Apply.
+            self.assertFalse(window.apply_button.isEnabled())
+            self.assertEqual(told, [True])
+            applied = []
+            window.applied.connect(lambda: applied.append(True))
+            window.audio_cues.toggle()  # an edit of another page, not applied yet
+            now.click()
+            self.assertTrue(cfg.Config()["evdev_hotkey"])
+            self.assertTrue(window.evdev_enabled.isChecked())
+            self.assertEqual(applied, [True])
+            self.assertEqual((state.text(), state.objectName()), ("Installed", "muted"))
+            self.assertTrue(now.isHidden())
+            self.assertEqual(window._dirty_pages, {"general"})
+            self.assertNotEqual(cfg.Config()["audio_cues"], window.audio_cues.isChecked())
         modal.assert_not_called()
-        self.assertEqual(told, [True])
-        # Saved by the install itself: nothing is left for Apply.
-        self.assertFalse(window.apply_button.isEnabled())
 
     def test_the_shortcut_tab_talks_about_this_session_and_no_other(self):
         window = self.window(cfg.Config())
@@ -2552,16 +2560,16 @@ class LocalModels(DikteTest):
         # theirs, and the model rather than the file deciding the order.
         self.assertEqual(rows[rows.index("medium"):],
                          ["medium",
-                          widgets.meta_line("Whisper Medium", "540 MB", "5-bit"),
-                          widgets.meta_line("Whisper Medium", "820 MB", "8-bit"),
+                          widgets.meta_line("Whisper Medium", "540 MB"),
+                          widgets.meta_line("Whisper Medium", "820 MB"),
                           "large-v3-turbo",
                           widgets.meta_line("Whisper Large v3 Turbo", "570 MB",
-                                            "recommended", "5-bit"),
-                          widgets.meta_line("Whisper Large v3 Turbo", "1.6 GB", "16-bit")])
-        # The file is a detail, in the row's tooltip.
+                                            "recommended"),
+                          widgets.meta_line("Whisper Large v3 Turbo", "1.6 GB")])
+        # The file and its bits are details, in the row's tooltip.
         self.assertEqual(box.model.itemData(rows.index("medium") + 1,
                                             Qt.ItemDataRole.ToolTipRole),
-                         "ggml-medium-q5_0.bin")
+                         widgets.meta_line("ggml-medium-q5_0.bin", "5-bit"))
         # A heading is not a model, and nothing can be saved from one.
         self.assertIsNone(box.model.itemData(rows.index("medium")))
 
@@ -3094,7 +3102,10 @@ class LocalModels(DikteTest):
         with mock.patch.object(ggml, "accelerator", return_value="Vulkan"), \
                 mock.patch.object(ggml, "total_memory", return_value=32 << 30):
             box._show_machine()
-        self.assertIn("Vulkan", box.machine_label.text())
+        self.assertIn("graphics card", box.machine_label.text())
+        # What it is reached through is a detail.
+        self.assertNotIn("Vulkan", box.machine_label.text())
+        self.assertIn("Vulkan", box.machine_label.toolTip())
         self.assertIn("32 GB", box.machine_label.text())
 
     def test_the_machine_summary_separates_selection_from_availability(self):
@@ -3774,7 +3785,10 @@ class Round6(Settings):
         editor._entries.append(dictionary.entry("teo", "Teo", dictionary.MANUAL))
         editor._show()
         item = editor.list.item(0)
-        self.assertEqual(item.data(widgets.META_ROLE), "teo → Teo")
+        self.assertEqual((item.data(widgets.BODY_ROLE), item.data(widgets.META_ROLE)),
+                         ("Teo", "teo"))
+        self.assertEqual(item.toolTip(), "teo → Teo")
+        self.assertFalse(editor.heads.isHidden())
         self.assertIsNone(item.data(widgets.LETTER_ROLE))
         delegate = editor.list.itemDelegate()
         self.assertFalse(delegate.badges)
@@ -3896,11 +3910,11 @@ class FieldParts(DikteTest):
         self.assertGreater(button.y(), zone.title.geometry().bottom())
         for part in (zone.badge, button):
             self.assertAlmostEqual(part.geometry().center().x(), zone.rect().center().x(), delta=1)
-        # With a file in it there is nothing left to aim at.
-        zone.set_loaded(True)
-        self.assertLessEqual(zone.maximumHeight(), 180)
-        zone.set_loaded(False)
-        self.assertEqual(zone.maximumHeight(), zone.TALL)
+        # It takes the height it is given, with a file in it as without.
+        for loaded in (True, False):
+            zone.set_loaded(loaded)
+            self.assertGreaterEqual(zone.minimumHeight(), zone.TALL)
+            self.assertGreater(zone.maximumHeight(), 2000)
         zone.set_tall(False)
         self.assertLessEqual(zone.maximumHeight(), 180)
 
@@ -3989,32 +4003,6 @@ class ColumnsGrid(DikteTest):
         tops = [box.y() for box in (a, c, b, d)]
         self.assertEqual(tops, sorted(tops))
         self.assertEqual(len({box.x() for box in (a, b, c, d)}), 1)
-
-    def test_a_page_that_shows_whole_in_one_column_stays_one(self):
-        a, b = self.sections(3, 3)
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        columns = widgets.Columns([(a, b)], single=600)
-        layout.addWidget(columns)
-        layout.addStretch(1)
-        area = QScrollArea()
-        area.setWidgetResizable(True)
-        self.addCleanup(area.deleteLater)
-        area.setWidget(page)
-        area.resize(1200, 900)
-        area.show()
-        self.addCleanup(area.hide)
-        for _ in range(8):
-            QApplication.processEvents()
-        self.assertFalse(columns.wide)
-        self.assertLessEqual(a.width(), 601)
-        self.assertAlmostEqual(a.mapTo(page, a.rect().center()).x(), page.width() / 2, delta=8)
-        # Too tall to be seen whole: side by side after all.
-        area.resize(1200, 260)
-        for _ in range(8):
-            QApplication.processEvents()
-        self.assertTrue(columns.wide)
-        self.assertGreater(b.x(), a.x())
 
     def test_the_sections_can_be_paired_another_way(self):
         a, b, c = self.sections(4, 1, 1)

@@ -56,9 +56,10 @@ class PhoneDialog(QDialog):
         column = QVBoxLayout(self)
         column.setContentsMargins(*[widgets.DIALOG_PAD] * 4)
         column.setSpacing(10)
-        # Said on screen, not only in a tooltip: a photo of this window is
-        # the way the keys would leak, and nobody hovers before taking one.
-        self.hint = QLabel(t("In Dikte on the phone, tap Scan QR. The code holds your API keys."))
+        heading = QLabel(t("Connect the phone"))
+        heading.setObjectName("editortitle")
+        column.addWidget(heading)
+        self.hint = QLabel(t("Open Dikte on the phone and tap Scan QR."))
         self.hint.setObjectName("muted")
         self.hint.setWordWrap(True)
         column.addWidget(self.hint)
@@ -72,14 +73,19 @@ class PhoneDialog(QDialog):
         self._draw(parent.devicePixelRatioF() if parent is not None else 1.0)
         column.addWidget(self.code)
 
+        # Said on screen, not only in a tooltip: a photo of this window is
+        # the way the keys would leak, and nobody hovers before taking one.
+        self.secret = widgets.Notice()
+        self.secret.set(t("The code holds your API keys."), t("Do not share a picture of it."))
+        column.addWidget(self.secret)
+
         self.status = widgets.StatusLine()
         said = notes(conf, trimmed, unsaved)
         if said:
-            self.status.set(warning=" ".join(said))
+            self.status.set(" ".join(said))
         column.addWidget(self.status)
 
         close = QPushButton(t("Close"))
-        close.setObjectName("primary")
         close.setDefault(True)
         close.clicked.connect(self.accept)
         column.addLayout(widgets.dialog_buttons(close))

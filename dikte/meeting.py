@@ -49,6 +49,9 @@ ECHO_SIMILARITY = 0.72
 # A pause this long inside one person's turn starts a new line instead.
 TURN_GAP = 8.0
 
+# How the recording of a discarded meeting ends while it can be taken back.
+DISCARDED = ".discarded.wav"
+
 # How much of a channel is read at a time when levels are measured, matched to
 # the block the dictation level meter uses so the silence thresholds mean the
 # same thing here.
@@ -409,6 +412,25 @@ def length_label(seconds):
 def new_base():
     """The stem the recording, the document and the index row all share."""
     return time.strftime("%Y%m%d-%H%M%S")
+
+
+def set_aside(base):
+    """Rename a discarded meeting's recording, so that nothing takes it for a
+    kept one while it can still be taken back. Returns where it is now."""
+    path = cfg.meeting_paths(base)[1]
+    aside = path.with_name(base + DISCARDED)
+    try:
+        path.replace(aside)
+    except OSError:
+        return path
+    return aside
+
+
+def drop_discarded():
+    """Delete what set_aside left behind, a crash included."""
+    for path in cfg.MEETINGS_DIR.glob("*" + DISCARDED):
+        with contextlib.suppress(OSError):
+            path.unlink()
 
 
 def new_entry(base, duration):

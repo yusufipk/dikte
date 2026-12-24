@@ -351,8 +351,10 @@ class CorrectionEntries(DikteTest):
         editor.load(self.config())
         editor._entries.append(dictionary.entry("klod kod", "Claude Code", dictionary.AUTO))
         editor._show()
-        self.assertEqual(editor.list.item(0).data(widgets.META_ROLE),
-                         widgets.meta_line("Auto", "klod kod \u2192 Claude Code"))
+        item = editor.list.item(0)
+        self.assertEqual([item.data(role) for role in (
+            widgets.BODY_ROLE, widgets.META_ROLE, widgets.TAG_ROLE)],
+            ["Claude Code", "klod kod", "Auto"])
         editor.edit_entry(0, "klod kod", "Claude-Code")
         self.assertEqual(editor.entries()[0]["spelling"], "Claude-Code")
         editor.delete_entries([0])
@@ -599,3 +601,30 @@ class ProfilesLayout(DikteTest):
         top = editor.writing.mapTo(area.viewport(), editor.writing.rect().topLeft()).y()
         self.assertGreaterEqual(top, 0)
         self.assertLess(top, area.viewport().height() / 2)
+
+
+class ProgramNames(DikteTest):
+    def test_a_program_is_listed_by_the_name_people_read(self):
+        for name, title in (("telegram-desktop", "Telegram"), ("kmail", "KMail"),
+                            ("thunderbird", "Thunderbird"), ("OUTLOOK.EXE", "OUTLOOK"),
+                            ("org.kde.kate", "Kate"), ("Slack", "Slack")):
+            self.assertEqual(profiles_ui.program_title(name), title)
+
+    def test_a_row_shows_whole_names_and_how_many_more(self):
+        class Metrics:
+            @staticmethod
+            def horizontalAdvance(text):
+                return len(text)
+        parts = ["Thunderbird", "KMail", "Gmail", "Outlook"]
+        self.assertEqual(widgets.fitting(parts, Metrics, 100), ", ".join(parts))
+        self.assertEqual(widgets.fitting(parts, Metrics, 22), "Thunderbird, KMail +2")
+        self.assertEqual(widgets.fitting(parts, Metrics, 3), "Thunderbird")
+
+    def test_a_switch_that_is_off_greys_the_labels_too(self):
+        editor = profiles_ui.ProfilesEditor()
+        self.addCleanup(editor.deleteLater)
+        editor.load(self.config())
+        for on in (False, True):
+            editor.use_style.setChecked(on)
+            label = editor.writing_form.labelForField(editor.instruction)
+            self.assertEqual(label.isEnabled(), on)

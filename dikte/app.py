@@ -211,6 +211,9 @@ MIC_OPEN_GRACE = 5.0
 # this long (seconds): the sound stays in memory only, and then goes.
 UNDO_FROM = 15
 UNDO_FOR = 20
+# A meeting is longer than that and cannot be held again, so whatever its
+# length its file stays for this long.
+MEETING_UNDO_FOR = 60
 
 class Dikte:
     def __init__(self, app):
@@ -409,7 +412,7 @@ class Dikte:
         self.menu.addAction(self.meeting_action)
 
         self.meeting_cancel_action = QAction(t("Discard the meeting"), self.menu)
-        self.meeting_cancel_action.triggered.connect(self.cancel_meeting)
+        self.meeting_cancel_action.triggered.connect(self._discard_or_restore_meeting)
         self.meeting_cancel_action.setEnabled(False)
         self.menu.addAction(self.meeting_cancel_action)
         self.menu.addSeparator()
@@ -585,7 +588,10 @@ class Dikte:
         }
         self.meeting_action.setText(t(meeting_labels[self.meeting_state]))
         self.meeting_action.setEnabled(self.meeting_state != M_WORKING)
-        self.meeting_cancel_action.setEnabled(self.meeting_state == M_RECORDING)
+        undo = self.meeting_state == M_IDLE and self.discarded_meeting()
+        self.meeting_cancel_action.setText(t("Take the discarded meeting back") if undo
+                                           else t("Discard the meeting"))
+        self.meeting_cancel_action.setEnabled(undo or self.meeting_state == M_RECORDING)
 
         # A meeting speaks last: it runs for an hour and then works for minutes,
         # so it would otherwise own the icon for most of the day.
@@ -1443,6 +1449,7 @@ class Dikte:
         )
         if not self.meeting_recorder.active:
             return  # start() has already said what went wrong
+        self._forget_discarded_meeting()
         self._give_the_front_back(was_in_front)
         self.meeting_base = base
         self.meeting_elapsed.restart()
@@ -1463,11 +1470,55 @@ class Dikte:
         if self.meeting_state != M_RECORDING:
             return
         self.meeting_ticker.stop()
-        self.meeting_recorder.cancel()
+        seconds = self.meeting_recorder.cancel(keep=True)
+        if seconds:
+            self._keep_discarded_meeting(self.meeting_base, seconds)
         if self.overlay.state == "meeting":
             self.overlay.dismiss()
         self._set_meeting_state(M_IDLE)
         self._settle(MEETING, {"ok": False, "cancelled": True, "error": "cancelled"})
+
+    def _keep_discarded_meeting(self, base, seconds):
+        kept = self._discarded_meeting = (base, meeting.set_aside(base), seconds)
+
+        def forget():
+            if self._discarded_meeting is kept:
+                self._forget_discarded_meeting()
+                self._refresh_tray()
+        QTimer.singleShot(MEETING_UNDO_FOR * 1000, forget)
+
+    def _forget_discarded_meeting(self):
+        """Now it is gone for good."""
+        kept, self._discarded_meeting = getattr(self, "_discarded_meeting", None), None
+        if kept is not None:
+            with contextlib.suppress(OSError):
+                kept[1].unlink()
+
+    def discarded_meeting(self):
+        """Whether the meeting thrown away last can still be taken back."""
+        return getattr(self, "_discarded_meeting", None) is not None
+
+    def restore_meeting(self):
+        """Take back the meeting thrown away last: it goes on as if it had
+        been stopped, and its minutes are written."""
+        if self.meeting_state != M_IDLE or not self.discarded_meeting():
+            return
+        (base, aside, seconds), self._discarded_meeting = self._discarded_meeting, None
+        path = cfg.meeting_paths(base)[1]
+        try:
+            aside.replace(path)
+        except OSError:
+            self._on_meeting_error(t("The recording is gone: {path}", path=aside))
+            return
+        self.meeting_base = base
+        self._set_meeting_state(M_WORKING)
+        self._on_meeting_recorded(str(path), seconds)
+
+    def _discard_or_restore_meeting(self):
+        if self.meeting_state == M_RECORDING:
+            self.cancel_meeting()
+        else:
+            self.restore_meeting()
 
     def _conceal_meeting_overlay(self):
         if self.overlay.state == "meeting":
@@ -2127,6 +2178,7 @@ class Dikte:
         if self.meeting_state == M_RECORDING:
             self.meeting_ticker.stop()
             self.meeting_recorder.stop()
+        self._forget_discarded_meeting()
         self.overlay.dismiss()
         self.ask_overlay.dismiss()
         # Also on the restart path, which replaces the process without ever
@@ -2394,6 +2446,7 @@ def run_app(args):
     if not QSystemTrayIcon.isSystemTrayAvailable():
         print("dikte: no system tray found, running anyway")
 
+    meeting.drop_discarded()
     dikte = Dikte(app)
     # Handed over so that restart() can let go of it before the replacement
     # tries to take it.

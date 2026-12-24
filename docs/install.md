@@ -105,7 +105,7 @@ Windows. On Linux and macOS, the file is written with mode 600.
 
 KWin only reads `kglobalshortcutsrc` at startup, so the shortcuts `install.sh`
 writes will not fire until you log out and back in. Until then, Settings →
-Shortcuts → **Work right away** makes Dikte's own listener read `/dev/input` and catch the combination
+Shortcuts → **Shortcuts work without logging in again** makes Dikte's own listener read `/dev/input` and catch the combination
 itself. The difference: it does not swallow the key, so `Ctrl+Space` also reaches
 the focused application (some editors will pop up autocomplete). The listener
 needs your user in the `input` group: `sudo usermod -aG input $USER`. On GNOME

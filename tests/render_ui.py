@@ -194,6 +194,7 @@ def application(name, filled=True, prepare=None, **values):
             meeting_elapsed=SimpleNamespace(elapsed=lambda: MEETING_LENGTH * 1000),
             _recorded_seconds=lambda: RECORDED, open_settings=settings.show,
             discarded=lambda: False, restore_discarded=mock.Mock(),
+            discarded_meeting=lambda: False, restore_meeting=mock.Mock(),
         )
         for method in ("reset_conversation", "_toggle_pause", "_cancel", "_start_over", "cancel_ask",
                        "cancel_meeting", "_toggle_meeting", "start", "stop", "start_ask", "stop_ask"):
@@ -287,6 +288,11 @@ def home_screens(app):
     yield "meeting-busy", home, HOME
     yield "meeting-busy-wide", home, DESKTOP
     controller.meeting_state = "idle"
+    home.refresh()
+    settings.minutes_list.setCurrentRow(0)
+    controller.discarded_meeting = lambda: True
+    yield "meeting-discarded", home, HOME
+    controller.discarded_meeting = lambda: False
 
     home.show_mode("ask")
     yield "ask", home, (680, 640)
@@ -335,6 +341,12 @@ def empty_screens(app):
     with mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value=""):
         app.settings.shortcuts_changed.emit()
         yield "dictation-invite-install", app.home, HOME
+    app.settings.shortcuts_changed.emit()
+    with mock.patch.object(settings_ui, "_JUST_INSTALLED", {"toggle"}), \
+            mock.patch.object(settings_ui.hotkey, "shortcut_needs_restart", return_value=True):
+        app.settings.shortcuts_changed.emit()
+        yield "dictation-invite-login", app.home, HOME
+    app.settings.shortcuts_changed.emit()
     app.settings.show_page("editing")
     yield "settings-editing-empty", app.settings, (940, None)
     app.settings.show_page("profiles")

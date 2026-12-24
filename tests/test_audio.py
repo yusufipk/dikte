@@ -845,6 +845,23 @@ class MacMeetingRecorder(OnMacOS, DikteTest):
             self.assertEqual(wav.getframerate(), audio.RATE)
             self.assertEqual(wav.getnframes(), audio.RATE)
 
+    def test_a_discarded_meeting_is_kept_only_when_asked_and_worth_it(self):
+        for keep, seconds, left in ((False, 1.0, False), (True, 1.0, True), (True, 0.1, False)):
+            with self.subTest(keep=keep, seconds=seconds):
+                path = str(self.path("meeting.wav"))
+                recorder = audio.MeetingRecorder()
+                stopped = []
+                recorder.stopped.connect(lambda *args: stopped.append(args))
+                with only_these_tools("ffmpeg"), self.devices(), \
+                        mock.patch.object(subprocess, "Popen", side_effect=[
+                            FakeProcess(tone(seconds)), FakeProcess(tone(seconds))]):
+                    recorder.start(path, "MacBook Pro Microphone", "BlackHole 2ch")
+                    recorder._thread.join(timeout=5)
+                    length = recorder.cancel(keep=keep)
+                self.assertEqual(stopped, [])
+                self.assertEqual(os.path.exists(path), left)
+                self.assertAlmostEqual(length, 1.0 if left else 0, delta=0.1)
+
     def test_each_avfoundation_device_is_opened_by_a_different_process(self):
         _, _, _, _, _, popen = self.record(tone(0.5), tone(0.5))
         commands = [call.args[0] for call in popen.call_args_list]
