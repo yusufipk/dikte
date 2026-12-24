@@ -64,9 +64,9 @@ dikte
 ```
 
 Fedora, Ubuntu, macOS and Windows have their own steps in
-[docs/install.md](docs/install.md). On KDE the shortcuts start working after
-your next login; until then, turn on the built-in listener under Settings →
-Shortcuts, which needs your user in the `input` group.
+[docs/install.md](docs/install.md). If KDE makes a shortcut wait for your
+next login, the installer says so; until then, turn on the built-in listener under
+Settings → Shortcuts, which needs your user in the `input` group.
 
 ## Using it
 

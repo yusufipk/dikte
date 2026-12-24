@@ -98,10 +98,10 @@ Linux'ta `~/.config/dikte` (tanımlıysa `$XDG_CONFIG_HOME/dikte`), macOS'ta
 `~/Library/Application Support/Dikte`, Windows'ta `%APPDATA%\Dikte` altında.
 Linux ve macOS'ta dosya 600 izinleriyle yazılır.
 
-## Global kısayollar ve KDE'nin istediği oturum kapatma
+## Global kısayollar ve KDE'nin isteyebileceği oturum kapatma
 
-KWin `kglobalshortcutsrc` dosyasını yalnızca açılışta okur, yani `install.sh`'ın
-yazdığı kısayollar oturumu yeniden açana kadar tetiklenmez. O zamana kadar Ayarlar →
+KDE'de `install.sh`'ın yazdığı kısayollar normalde hemen çalışır. Yeni bir oturum
+gerektiğini söylerse KWin onları o zaman okur. O zamana kadar Ayarlar →
 Kısayollar → **yerleşik dinleyici** `/dev/input` üzerinden kombinasyonu kendisi
 yakalar. Tek farkı: tuşu yutmaz, yani `Ctrl+Space` odaktaki uygulamaya da iletilir
 (bazı editörlerde otomatik tamamlama açılabilir). Dinleyici kullanıcının `input`

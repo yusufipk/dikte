@@ -3262,12 +3262,11 @@ class SettingsWindow(QDialog):
             self.evdev_enabled.hide()
 
         if hotkey.shortcut_needs_restart():
-            line = t("Installed shortcuts start working after you log in again.")
+            line = t("Installed shortcuts normally work right away.")
             explanation = t(
-                "KWin only reads shortcut settings at startup. After 'Install' the "
-                "shortcut shows up under System Settings → Shortcuts, but it will "
-                "not fire until you log out and back in. Until then, use the "
-                "built-in listener."
+                "If KDE cannot take a shortcut while it is running, the message "
+                "after 'Install' says so and the shortcut waits for your next "
+                "login. Until then, use the built-in listener."
             )
         elif hotkey.installs_shortcuts():
             line = explanation = t("The shortcut starts working as soon as it is installed.")
@@ -4702,7 +4701,11 @@ class SettingsWindow(QDialog):
             combo, ipc.command_for(spec.verb), name=spec.name,
             desktop_id=spec.desktop_id,
         )
-        QMessageBox.information(self, t("Shortcut"), message)
+        # The message can quote the name another program gave its shortcut.
+        note = QMessageBox(QMessageBox.Icon.Information, t("Shortcut"), message, parent=self)
+        note.setTextFormat(Qt.TextFormat.PlainText)
+        note.exec()
+        note.deleteLater()
         if ok:
             self.conf[spec.setting] = combo
             try:
@@ -4711,6 +4714,9 @@ class SettingsWindow(QDialog):
                 QMessageBox.warning(self, "Dikte",
                                     t("Could not save the settings: {error}",
                                       error=exc))
+        else:
+            # Left in the box, the next Save would store it all the same.
+            box.setCurrentText(self.conf[spec.setting])
         self._refresh_shortcut_status(which)
 
     def _remove_shortcut(self, which):

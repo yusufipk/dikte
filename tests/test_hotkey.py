@@ -14,16 +14,18 @@ from PyQt6.QtCore import Qt
 
 from dikte import config as cfg
 from dikte import hotkey
+from dikte import i18n
 from tests.support import DikteTest, FakeCompleted, linux_only
 
 SHORTCUTS_RC = """[services][dikte-toggle.desktop]
 _launch=Ctrl+Space
 
 [services][org.kde.spectacle.desktop]
-RectangularRegionScreenShot=Meta+Shift+Print\tMeta+Shift+Print\t
+RectangularRegionScreenShot=Meta+Shift+X\\tMeta+Shift+Print
 
 [kwin]
 Overview=Meta+W,Meta+W,Toggle Overview
+ExposeAll=Launch (C)\\tCtrl+F10,Launch (C)\\tCtrl+F10\\tMeta+F10,Toggle Present Windows
 Switch Window Down=Meta+Alt+Down,Meta+Alt+Down,Switch to Window Below
 """
 
@@ -299,6 +301,7 @@ class Chooser(DikteTest):
         rc = self.path("kglobalshortcutsrc")
         rc.write_text(SHORTCUTS_RC, encoding="utf-8")
         self.patch_attr(hotkey, "SHORTCUTS_FILE", rc)
+        self.patch_attr(hotkey, "_kglobalaccel_call", lambda *_args: (False, None))
         with self.under("KDE"):
             self.assertTrue(hotkey.conflicting_shortcuts("Meta+W"))
         with self.under("i3"):
@@ -456,6 +459,7 @@ class KdeShortcut(DikteTest):
         self.dbus_calls = []
         self.dbus_handler = self._accept_dbus
         self.patch_attr(hotkey, "_kglobalaccel_call", self._fake_dbus_call)
+        self.patch_attr(hotkey.time, "sleep", lambda _seconds: None)
 
     def _fake_dbus_call(self, method, typed_args):
         self.dbus_calls.append((method, typed_args))
@@ -466,8 +470,10 @@ class KdeShortcut(DikteTest):
         if method == "setShortcut":
             keys = typed_args[1][1]
             return True, [list(keys)]
-        if method == "unregister":
+        if method in ("unregister", "isGlobalShortcutAvailable"):
             return True, [True]
+        if method == "action":
+            return True, [[]]
         return True, []
 
     def test_kde_keycode_maps_supported_combinations(self):
@@ -495,6 +501,9 @@ class KdeShortcut(DikteTest):
         action_id = [hotkey.DESKTOP_ID, "_launch", "Dikte",
                      "Dikte: start/stop recording"]
         self.assertEqual(self.dbus_calls, [
+            ("action", [("i", 67108896)]),
+            ("isGlobalShortcutAvailable",
+             [("i", 67108896), ("s", hotkey.DESKTOP_ID)]),
             ("doRegister", [("as", action_id)]),
             ("setShortcut", [
                 ("as", action_id),
@@ -511,17 +520,286 @@ class KdeShortcut(DikteTest):
         self.assertIn("Ctrl+Space", message)
         self.assertIn("log out", message)
 
-    def test_installing_falls_back_when_kglobalaccel_refuses_the_shortcut(self):
-        def refuse(method, _args):
+    def test_installing_falls_back_when_kglobalaccel_does_not_know_the_action(self):
+        """No keys in the answer is not a refusal: the desktop file is too new
+        for the running session, and the next login finds it."""
+        def unknown(method, args):
             if method == "setShortcut":
                 return True, [[]]
-            return True, []
+            return self._accept_dbus(method, args)
 
-        self.dbus_handler = refuse
+        self.dbus_handler = unknown
         with mock.patch.object(subprocess, "run", return_value=FakeCompleted()):
             ok, message = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
         self.assertTrue(ok)
         self.assertIn("log out", message)
+        self.assertEqual(
+            [method for method, _args in self.dbus_calls].count("setShortcut"), 2)
+
+    def test_a_desktop_file_kde_has_not_seen_yet_is_tried_again(self):
+        """KDE looks for new desktop files at most every 1.5 seconds, so the
+        second key of a first install is not found at once."""
+        answers = [[[]], [[67108896]]]
+        waits = []
+
+        def late(method, args):
+            if method == "setShortcut":
+                return True, answers.pop(0)
+            return self._accept_dbus(method, args)
+
+        self.dbus_handler = late
+        with mock.patch.object(subprocess, "run", return_value=FakeCompleted()), \
+                mock.patch.object(hotkey.time, "sleep", side_effect=waits.append):
+            ok, message = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+        self.assertTrue(ok)
+        self.assertNotIn("log out", message)
+        self.assertGreater(sum(waits), 1.5)
+        self.assertEqual([method for method, _args in self.dbus_calls][-4:],
+                         ["doRegister", "setShortcut"] * 2)
+
+    def test_the_login_notice_names_the_key_that_waits(self):
+        """install.sh prints it without the first line, after both keys."""
+        self.dbus_handler = lambda _method, _args: (False, None)
+        for language in ("en", "tr"):
+            i18n.set_language(language)
+            with mock.patch.object(subprocess, "run", return_value=FakeCompleted()):
+                _ok, message = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+            self.assertIn("Ctrl+Space", message.partition("\n")[2])
+
+    def test_installing_a_key_that_already_works_changes_nothing(self):
+        """Dropping it and asking again would lose its place in front of a
+        program that took the same key later."""
+        def ours(method, args):
+            if method == "action":
+                return True, [[hotkey.DESKTOP_ID, "_launch", "Dikte", "Dikte"]]
+            if method == "isGlobalShortcutAvailable":
+                return True, [False]
+            return self._accept_dbus(method, args)
+
+        self.dbus_handler = ours
+        # With a second key from System Settings, which has to survive too.
+        for entry in ("Ctrl+Space", "Meta+J\\tCtrl+Space"):
+            self.rc.write_text(f"[services][dikte-toggle.desktop]\n_launch={entry}\n",
+                               encoding="utf-8")
+            with mock.patch.object(subprocess, "run",
+                                   return_value=FakeCompleted()) as run:
+                ok, message = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+            self.assertTrue(ok)
+            self.assertEqual(message, "Shortcut saved: Ctrl+Space")
+            self.assert_nothing_was_changed(run)
+
+    def test_a_live_key_the_file_does_not_have_is_written_there(self):
+        """The file still holds a key that waited for a login, and it is what
+        the next login goes by."""
+        def ours(method, args):
+            if method == "action":
+                return True, [[hotkey.DESKTOP_ID, "_launch", "Dikte", "Dikte"]]
+            return self._accept_dbus(method, args)
+
+        self.dbus_handler = ours
+        self.rc.write_text("[services][dikte-toggle.desktop]\n_launch=Meta+J\n",
+                           encoding="utf-8")
+        with mock.patch.object(subprocess, "run", return_value=FakeCompleted()) as run:
+            answer = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+        self.assertEqual(answer, (True, "Shortcut saved: Ctrl+Space"))
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][-3:], ["--key", "_launch", "Ctrl+Space"])
+        self.assert_session_was_only_asked()
+
+    def test_a_changed_command_waits_for_a_login(self):
+        """The running KGlobalAccel starts the command it read at first, for the
+        key it has as well as for a new one."""
+        ours = [hotkey.DESKTOP_ID, "_launch", "Dikte", "Dikte"]
+        for held, before, waits in ((ours, "old toggle", True), ([], "old toggle", True),
+                                    (ours, "dikte toggle", False),
+                                    ([], "dikte toggle", False)):
+            self.dbus_handler = lambda method, args, held=held: (
+                (True, [held]) if method == "action" else self._accept_dbus(method, args))
+            for language, notice in (("en", "log out"), ("tr", "Oturumu yeniden açana")):
+                i18n.set_language(language)
+                (self.apps / hotkey.DESKTOP_ID).write_text(
+                    f"[Desktop Entry]\nExec={before}\nName=Dikte\n", encoding="utf-8")
+                with self.subTest(held=held, before=before, language=language), \
+                        mock.patch.object(subprocess, "run", return_value=FakeCompleted()):
+                    ok, message = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+                    self.assertTrue(ok)
+                    # install.sh prints the notice without the first line.
+                    rest = message.partition("\n")[2]
+                    self.assertEqual(notice in rest and "Ctrl+Space" in rest, waits)
+                    self.assertEqual(bool(rest), waits)
+
+    def test_a_refusal_does_not_hide_that_the_command_changed(self):
+        """The next key has to come with the login notice all the same."""
+        desktop_file = self.apps / hotkey.DESKTOP_ID
+        desktop_file.write_text("[Desktop Entry]\nExec=old toggle\n", encoding="utf-8")
+        self.dbus_handler = lambda _method, _args: (True, [False])
+        with mock.patch.object(subprocess, "run", return_value=FakeCompleted()):
+            self.assertFalse(hotkey.install_kde_shortcut("Meta+W", "dikte toggle")[0])
+            self.dbus_handler = self._accept_dbus
+            ok, message = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+        self.assertTrue(ok)
+        self.assertIn("log out", message)
+
+    def test_the_holders_name_is_one_printable_line(self):
+        self.dbus_handler = lambda method, _args: (True, {
+            "action": [["x", "y", "Bad\x1b[31m\nName", "Do\u202e  it"]],
+            "isGlobalShortcutAvailable": [False], "shortcut": [[]]}[method])
+        answer = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+        self.assert_told_the_key_is_taken(*answer, holder="Bad [31m Name → Do it")
+
+    def test_a_key_the_file_gives_us_but_the_session_does_not_is_refused(self):
+        def behind(method, args):
+            if method == "action":
+                return True, [["other.desktop", "_launch", "Other", "Other"]]
+            if method == "isGlobalShortcutAvailable":
+                return True, [False]
+            if method == "shortcut":
+                return True, [[0]]
+            return self._accept_dbus(method, args)
+
+        self.dbus_handler = behind
+        (self.apps / hotkey.DESKTOP_ID).write_text("[Desktop Entry]", encoding="utf-8")
+        self.rc.write_text(SHORTCUTS_RC, encoding="utf-8")
+        with mock.patch.object(subprocess, "run", return_value=FakeCompleted()) as run:
+            answer = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+        self.assert_told_the_key_is_taken(*answer, holder="Other")
+        self.assert_nothing_was_changed(run)
+
+    def test_a_key_we_share_with_an_older_holder_can_be_installed_again(self):
+        """That holder may not be running, and a press then reaches Dikte."""
+        keycode = hotkey.kde_keycode("Meta+W")
+
+        def shared(method, args):
+            return True, {"action": [["kwin", "Overview", "KWin", "Overview"]],
+                          "isGlobalShortcutAvailable": [False],
+                          "shortcut": [[keycode]]}[method]
+
+        self.dbus_handler = shared
+        self.rc.write_text(SHORTCUTS_RC.replace("=Ctrl+Space", "=Meta+W"), encoding="utf-8")
+        # Asked about when it was first installed, so not again.
+        self.assertEqual(hotkey.conflicting_shortcuts("Meta+W"), [])
+        self.assertIn(("shortcut", [("as", [hotkey.DESKTOP_ID, "_launch", "Dikte",
+                                            "Dikte"])]), self.dbus_calls)
+        desktop_file = self.apps / hotkey.DESKTOP_ID
+        for before, notes in (("old toggle", 2), ("dikte toggle", 1)):
+            for language in ("en", "tr"):
+                i18n.set_language(language)
+                desktop_file.write_text(f"[Desktop Entry]\nExec={before}\n", encoding="utf-8")
+                with self.subTest(before=before, language=language), \
+                        mock.patch.object(subprocess, "run",
+                                          return_value=FakeCompleted()) as run:
+                    ok, message = hotkey.install_kde_shortcut("Meta+W", "dikte toggle")
+                    self.assertTrue(ok)
+                    # install.sh prints these without the first line.
+                    said = message.split("\n")[1:]
+                    self.assertEqual(len(said), notes)
+                    self.assertTrue(all("Meta+W" in line for line in said))
+                    self.assertIn("KWin → Overview", said[-1])
+                    self.assertIn("Exec=dikte toggle", desktop_file.read_text("utf-8"))
+                    self.assert_nothing_was_changed(run)
+
+    def test_the_desktop_file_is_swapped_so_that_kde_sees_a_changed_folder(self):
+        """Written over in place, the folder keeps its time and KDE its old
+        list of applications, with the old command in it."""
+        desktop_file = self.apps / hotkey.DESKTOP_ID
+        desktop_file.write_text("[Desktop Entry]\nExec=old toggle\n", encoding="utf-8")
+        os.utime(self.apps, (1, 1))
+        with mock.patch.object(subprocess, "run", return_value=FakeCompleted()):
+            hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+        self.assertGreater(self.apps.stat().st_mtime, 1)
+        self.assertIn("Exec=dikte toggle", desktop_file.read_text("utf-8"))
+        self.assertEqual(list(self.apps.iterdir()), [desktop_file])
+
+    def assert_session_was_only_asked(self):
+        self.assertLessEqual({method for method, _args in self.dbus_calls},
+                             {"action", "isGlobalShortcutAvailable", "shortcut"})
+
+    def assert_nothing_was_changed(self, run):
+        """Neither in the session nor in kglobalshortcutsrc."""
+        self.assert_session_was_only_asked()
+        run.assert_not_called()
+
+    def assert_told_the_key_is_taken(self, ok, message, holder="another shortcut",
+                                     shortcut="Ctrl+Space"):
+        self.assertFalse(ok)
+        self.assertIn(f"KDE would not give Dikte {shortcut}; "
+                      f"it is already used by: {holder}.", message)
+        self.assertNotIn("saved", message)
+        self.assertNotIn("log out", message)
+        # install.sh prints the first line of an error and no more.
+        self.assertNotIn("\n", message)
+
+    def test_a_refusal_names_the_holder(self):
+        """Another Dikte key is one like any other, and has to be freed first
+        when two of them trade places."""
+        for action, holder in (
+                ([hotkey.CANCEL_DESKTOP_ID, "_launch", "Dikte: discard the recording",
+                  "Dikte: discard the recording"], "Dikte: discard the recording"),
+                (["kwin", "Overview", "KWin", "Toggle Overview"],
+                 "KWin → Toggle Overview")):
+            answers = {"action": [action], "isGlobalShortcutAvailable": [False],
+                       "shortcut": [[]]}
+            self.dbus_handler = lambda method, _args, said=answers: (True, said[method])
+            with mock.patch.object(subprocess, "run",
+                                   return_value=FakeCompleted()) as run:
+                answer = hotkey.install_kde_shortcut("Meta+W", "dikte toggle")
+            self.assert_told_the_key_is_taken(*answer, holder=holder, shortcut="Meta+W")
+            self.assert_nothing_was_changed(run)
+
+    def test_a_key_held_by_another_program_is_not_registered_or_promised(self):
+        def held(method, args):
+            if method == "isGlobalShortcutAvailable":
+                return True, [False]
+            return self._accept_dbus(method, args)
+
+        self.dbus_handler = held
+        with mock.patch.object(subprocess, "run", return_value=FakeCompleted()):
+            answer = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+        self.assert_told_the_key_is_taken(*answer)
+        methods = [method for method, _args in self.dbus_calls]
+        self.assertNotIn("doRegister", methods)
+        self.assertNotIn("setShortcut", methods)
+
+    def test_a_key_lost_while_registering_leaves_no_action_behind(self):
+        """KGlobalAccel answers a refusal with key 0."""
+        def refuse(method, args):
+            if method == "setShortcut":
+                return True, [[0]]
+            return self._accept_dbus(method, args)
+
+        self.dbus_handler = refuse
+        with mock.patch.object(subprocess, "run", return_value=FakeCompleted()) as run:
+            answer = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+        self.assert_told_the_key_is_taken(*answer)
+        self.assertEqual(self.dbus_calls[-1][0], "unregister")
+        # Nor an entry that the next login would bring back.
+        self.assertIn("--delete", run.call_args.args[0])
+        self.assertFalse((self.apps / hotkey.DESKTOP_ID).exists())
+
+    def test_a_refused_key_leaves_the_previous_one_working(self):
+        """Asked before anything is dropped, and the file keeps the key that
+        KGlobalAccel goes on holding."""
+        def held(method, args):
+            if method == "isGlobalShortcutAvailable":
+                return True, [False]
+            return self._accept_dbus(method, args)
+
+        self.dbus_handler = held
+        (self.apps / hotkey.DESKTOP_ID).write_text("[Desktop Entry]", encoding="utf-8")
+        self.rc.write_text(SHORTCUTS_RC, encoding="utf-8")
+        with mock.patch.object(subprocess, "run", return_value=FakeCompleted()) as run:
+            answer = hotkey.install_kde_shortcut("Meta+K", "dikte toggle")
+        self.assert_told_the_key_is_taken(*answer, shortcut="Meta+K")
+        self.assertEqual(hotkey.kde_shortcut_status(), "Ctrl+Space")
+        self.assert_nothing_was_changed(run)
+
+    def test_nothing_is_waited_for_when_the_key_is_taken(self):
+        self.dbus_handler = lambda _method, _args: (True, [False])
+        with mock.patch.object(subprocess, "run", return_value=FakeCompleted()), \
+                mock.patch.object(hotkey.time, "sleep") as sleep:
+            answer = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+        self.assert_told_the_key_is_taken(*answer)
+        sleep.assert_not_called()
 
     def test_installing_falls_back_when_shortcut_has_no_qt_keycode(self):
         with mock.patch.object(subprocess, "run", return_value=FakeCompleted()):
@@ -540,8 +818,9 @@ class KdeShortcut(DikteTest):
         self.assertEqual(cmd[0], "kwriteconfig6")
         self.assertIn(hotkey.ASK_DESKTOP_ID, cmd)
         self.assertEqual(cmd[-1], "Meta+D")
-        self.assertEqual(self.dbus_calls[0][1][0][1][0], hotkey.ASK_DESKTOP_ID)
-        self.assertEqual(self.dbus_calls[1][1][1][1],
+        calls = dict(self.dbus_calls)
+        self.assertEqual(calls["doRegister"][0][1][0], hotkey.ASK_DESKTOP_ID)
+        self.assertEqual(calls["setShortcut"][1][1],
                          [hotkey.kde_keycode("Meta+D")])
 
     def test_each_verb_gets_its_own_entry(self):
@@ -557,7 +836,7 @@ class KdeShortcut(DikteTest):
             ok, message = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
         self.assertFalse(ok)
         self.assertIn("kglobalshortcutsrc", message)
-        self.assertEqual(self.dbus_calls, [])
+        self.assert_session_was_only_asked()
 
     def test_removing_takes_the_desktop_file_and_unregisters_live(self):
         (self.apps / hotkey.DESKTOP_ID).write_text("[Desktop Entry]", encoding="utf-8")
@@ -619,6 +898,15 @@ class KdeShortcut(DikteTest):
         self.assertIn("kwin", hits[0])
         self.assertIn("Overview", hits[0])
 
+    def test_a_key_the_session_refuses_is_left_to_the_refusal(self):
+        self.rc.write_text(SHORTCUTS_RC, encoding="utf-8")
+        self.dbus_handler = lambda _method, _args: (True, [False])
+        self.assertEqual(hotkey.conflicting_shortcuts("Meta+W"), [])
+        self.assert_session_was_only_asked()
+        # Without an answer the file is all there is to go by.
+        self.dbus_handler = lambda _method, _args: (False, None)
+        self.assertEqual(len(hotkey.conflicting_shortcuts("Meta+W")), 1)
+
     def test_our_own_entry_is_not_a_conflict(self):
         self.rc.write_text(SHORTCUTS_RC, encoding="utf-8")
         self.assertEqual(hotkey.conflicting_shortcuts("Ctrl+Space"), [])
@@ -633,8 +921,78 @@ class KdeShortcut(DikteTest):
         self.assertEqual(len(hits), 1)
         self.assertIn("spectacle", hits[0])
 
+    def test_a_default_that_is_not_in_use_is_no_conflict(self):
+        self.rc.write_text(SHORTCUTS_RC, encoding="utf-8")
+        self.assertEqual(len(hotkey.conflicting_shortcuts("Ctrl+F10")), 1)
+        self.assertEqual(hotkey.conflicting_shortcuts("Meta+F10"), [])
+
+    def test_only_the_first_of_our_keys_is_read_back(self):
+        (self.apps / hotkey.DESKTOP_ID).write_text("[Desktop Entry]", encoding="utf-8")
+        self.rc.write_text("[services][dikte-toggle.desktop]\n"
+                           "_launch=Ctrl+Space\\tMeta+J\n", encoding="utf-8")
+        self.assertEqual(hotkey.kde_shortcut_status(), "Ctrl+Space")
+
     def test_no_shortcuts_file_means_no_conflicts(self):
         self.assertEqual(hotkey.conflicting_shortcuts("Ctrl+Space"), [])
+
+
+@linux_only
+class InstallerShortcuts(DikteTest):
+    """The part of install.sh that registers the keys, run for real with a
+    stand-in for the Python it calls."""
+
+    def install(self, answer="", code=0, error=""):
+        script = (pathlib.Path(__file__).parents[1] / "install.sh").read_text("utf-8")
+        helpers = "\n".join(re.findall(r"^(?:say|ok|warn)\(\).*$", script, re.M))
+        section = script[script.index('KDE_NOTES=""'):script.index('\necho\nok "Done.')]
+        tools = self.path("tools")
+        tools.mkdir()
+        # Called as `python3 -c ...` for the checks and as
+        # `python3 ENTRY shortcut install NAME --combo KEYS` to install.
+        fake = tools / "python3"
+        fake.write_text(
+            '#!/bin/sh\n[ "$1" = -c ] && { echo kde; exit 0; }\n'
+            f'printf "{error}" "$6" >&2\nprintf "{answer}" "$6"\nexit {code}\n',
+            encoding="utf-8")
+        fake.chmod(0o755)
+        env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}",
+               "PY": str(fake), "ENTRY": "entry", "DIR": str(tools),
+               "SHORTCUT": "Ctrl+Space", "CANCEL_SHORTCUT": "Meta+X"}
+        done = subprocess.run(
+            ["bash", "-c", f"set -euo pipefail\n{helpers}\n{section}"],
+            env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_live_keys_come_with_no_warning(self):
+        said = self.install("Shortcut saved: %s")
+        self.assertIn("Start and stop: Ctrl+Space", said)
+        self.assertIn("Discard the recording: Meta+X", said)
+        self.assertNotIn("!", said)
+
+    def test_the_login_notice_is_printed_for_every_key_that_waits(self):
+        said = self.install("Shortcut saved: %s\\n$6 waits for a login.")
+        self.assertEqual(said.count("Ctrl+Space waits for a login."), 1)
+        self.assertEqual(said.count("Meta+X waits for a login."), 1)
+
+    def test_what_qt_says_about_the_locale_is_not_a_notice(self):
+        said = self.install("Shortcut saved: %s\\n",
+                            error="Detected locale C\\nQt depends on UTF-8\\n")
+        self.assertNotIn("!", said)
+        self.assertNotIn("locale", said)
+
+    def test_an_error_that_is_not_dikte_s_own_is_shown_by_its_last_line(self):
+        said = self.install(error="Traceback\\nImportError: no PyQt6\\n", code=1)
+        self.assertIn("ImportError: no PyQt6", said)
+        self.assertNotIn("Traceback", said)
+
+    def test_a_taken_key_is_named_and_no_login_is_promised(self):
+        said = self.install(code=1, error="Detected locale C\\n"
+                                          "dikte: Another program holds it: %s\\n")
+        self.assertIn("Another program holds it: Ctrl+Space", said)
+        self.assertIn("Another program holds it: Meta+X", said)
+        self.assertNotIn("Start and stop", said)
+        self.assertNotIn("login", said)
 
 
 @linux_only

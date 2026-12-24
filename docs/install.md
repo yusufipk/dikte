@@ -101,10 +101,10 @@ Settings and any keys entered in the app are saved in `config.json`: under
 `~/Library/Application Support/Dikte` on macOS, and `%APPDATA%\Dikte` on
 Windows. On Linux and macOS, the file is written with mode 600.
 
-## The global shortcuts, and the logout KDE needs
+## The global shortcuts, and the logout KDE may need
 
-KWin only reads `kglobalshortcutsrc` at startup, so the shortcuts `install.sh`
-writes will not fire until you log out and back in. Until then, Settings →
+On KDE the shortcuts `install.sh` writes normally work at once. If it asks
+for a new login, KWin reads them then; until that login, Settings →
 Shortcuts → **built-in listener** reads `/dev/input` and catches the combination
 itself. The difference: it does not swallow the key, so `Ctrl+Space` also reaches
 the focused application (some editors will pop up autocomplete). The listener

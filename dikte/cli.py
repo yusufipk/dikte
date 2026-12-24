@@ -1390,7 +1390,7 @@ def build_parser():
                          choices=tuple(hotkey.SHORTCUTS))
     install.add_argument("--combo", help="e.g. Ctrl+Alt+Space")
     install.add_argument("--force", action="store_true",
-                         help="install it even if something else uses it")
+                         help="install it even if another entry lists the same keys")
     install.set_defaults(func=cmd_shortcut)
     remove = leaf(inner, "remove", "unregister one")
     remove.add_argument("which", nargs="?", default="toggle",

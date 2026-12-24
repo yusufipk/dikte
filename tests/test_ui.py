@@ -183,6 +183,7 @@ class Settings(DikteTest):
         self.enterContext(mock.patch.dict(
             os.environ, {"XDG_CURRENT_DESKTOP": self.desktop}))
         self.enterContext(mock.patch.object(QMessageBox, "information"))
+        self.enterContext(mock.patch.object(QMessageBox, "exec"))
         self.enterContext(mock.patch.object(settings_ui.SettingsWindow,
                                             "_load_models"))
         self.enterContext(mock.patch.object(settings_ui.SettingsWindow,
@@ -822,6 +823,30 @@ class Settings(DikteTest):
                          hotkey.CANCEL_DESKTOP_ID)
         self.assertEqual(conf["cancel_shortcut"], "Meta+Shift+Space")
 
+    def test_a_refused_key_is_not_stored_by_install_or_by_a_later_save(self):
+        conf = cfg.Config()
+        conf["cancel_shortcut"] = "Meta+X"
+        window = self.window(conf)
+        window._shortcut_rows["cancel"][0].setCurrentText("Ctrl+Space")
+        with mock.patch.object(settings_ui.hotkey, "install_shortcut",
+                               return_value=(False, "taken")):
+            window._install_shortcut("cancel")
+        self.assertEqual(conf["cancel_shortcut"], "Meta+X")
+        window._save()
+        self.assertEqual(conf["cancel_shortcut"], "Meta+X")
+
+    def test_a_name_from_another_program_is_shown_as_plain_text(self):
+        window = self.window(cfg.Config())
+        window._shortcut_rows["cancel"][0].setCurrentText("Ctrl+Space")
+        message = 'used by: <a href="https://example.org">free the key</a>'
+        shown = []
+        with mock.patch.object(settings_ui.hotkey, "install_shortcut",
+                               return_value=(False, message)), \
+                mock.patch.object(QMessageBox, "exec", lambda box: shown.append(
+                    (box.text(), box.textFormat()))):
+            window._install_shortcut("cancel")
+        self.assertEqual(shown, [(message, Qt.TextFormat.PlainText)])
+
     def test_a_prompt_left_at_its_default_is_stored_as_empty(self):
         """So that switching the interface language switches the prompt too."""
         conf = cfg.Config()
@@ -1151,7 +1176,7 @@ class MacSettings(Settings):
 
 
 class KdeSettings(Settings):
-    """The same window on the one desktop that keeps a registry and makes you
+    """The same window on the one desktop that keeps a registry and may make you
     wait for it. Nothing here is about KDE: it is the rest of the window,
     checked on the platform where Install, Remove and the listener's own
     checkbox are all on screen."""
@@ -1162,15 +1187,33 @@ class KdeSettings(Settings):
     def test_the_shortcut_tab_talks_about_this_session_and_no_other(self):
         window = self.window(cfg.Config())
         text = self.shortcut_tab_text(window)
-        self.assertIn("KWin only reads shortcut settings at startup", text)
+        self.assertIn("Installed shortcuts normally work right away.", text)
+        self.assertIn("the message after 'Install' says so", text)
+        self.assertNotIn("after you log in again", text)
         self.assertIn("Install as a KDE shortcut", text)
         self.assertNotIn("keeps no shortcut registry", text)
         self.assertNotIn(ipc.command_for("toggle"), text)
-        # Here it is a choice: the wait for the next login, or the key press
+        # Here it is a choice: a possible wait for the next login, or the key press
         # reaching the focused application as well.
         self.assertFalse(window.evdev_enabled.isHidden())
 
-
+    def test_a_key_the_session_refuses_is_not_offered_to_install_anyway(self):
+        self.path("kglobalshortcutsrc").write_text(
+            "[kwin]\nOverview=Meta+W,Meta+W,Toggle Overview\n", encoding="utf-8")
+        answers = {"action": [["kwin", "Overview", "KWin", "Toggle Overview"]],
+                   "isGlobalShortcutAvailable": [False], "shortcut": [[]]}
+        window = self.window(cfg.Config())
+        window._shortcut_rows["cancel"][0].setCurrentText("Meta+W")
+        shown = []
+        with mock.patch.object(settings_ui.hotkey, "_kglobalaccel_call",
+                               lambda method, _args: (True, answers[method])), \
+                mock.patch.object(QMessageBox, "question") as question, \
+                mock.patch.object(QMessageBox, "exec",
+                                  lambda box: shown.append(box.text())):
+            window._install_shortcut("cancel")
+        question.assert_not_called()
+        self.assertEqual(len(shown), 1)
+        self.assertIn("KWin → Toggle Overview", shown[0])
 
 
 class FakeAppKit:

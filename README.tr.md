@@ -63,8 +63,8 @@ dikte
 ```
 
 Fedora, Ubuntu, macOS ve Windows'un adımları
-[docs/install.tr.md](docs/install.tr.md)'de. KDE'de kısayollar bir sonraki
-oturum açışında çalışmaya başlar; o zamana kadar Ayarlar → Kısayollar'dan
+[docs/install.tr.md](docs/install.tr.md)'de. KDE bir kısayolu sonraki
+oturum açılışına bırakırsa kurulum bunu söyler; o zamana kadar Ayarlar → Kısayollar'dan
 yerleşik dinleyiciyi aç, bunun için kullanıcının `input` grubunda olması gerekir.
 
 ## Kullanım
