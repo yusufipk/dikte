@@ -3293,6 +3293,78 @@ class LocalModels(DikteTest):
         box = self.window(cfg.Config()).local_whisper
         self.assertFalse(box.install_button.isVisibleTo(box))
 
+    def test_a_mac_offers_the_command_where_there_is_no_download(self):
+        self.patch_attr(sys, "platform", "darwin")
+        path = ggml.whisper_model_path("ggml-small.bin")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"not really a model")
+        box = self.window(self.config(local_model="ggml-small.bin")).local_whisper
+        self.assertFalse(box.install_button.isVisibleTo(box))
+        self.assertTrue(box.command_button.isVisibleTo(box))
+        self.assertIn("brew install whisper.cpp", box.program_label.text())
+        self.assertNotIn("Download", box.status.text())
+        QApplication.clipboard().clear()
+        box.command_button.click()
+        self.assertEqual(QApplication.clipboard().text(), "brew install whisper.cpp")
+
+    def test_the_command_goes_once_the_program_is_found(self):
+        self.patch_attr(sys, "platform", "darwin")
+        box = self.window(cfg.Config()).local_whisper
+        self.assertTrue(box.command_button.isVisibleTo(box))
+        self.patch_attr(ggml, "_macos_homebrew_program",
+                        lambda program: "/opt/homebrew/opt/whisper.cpp/bin/whisper-server")
+        box.load("")
+        self.assertFalse(box.command_button.isVisibleTo(box))
+        self.assertFalse(box.install_button.isVisibleTo(box))
+        self.assertNotIn("brew install", box.program_label.text())
+
+    def test_the_command_goes_on_reopening_with_unsaved_edits_too(self):
+        self.patch_attr(sys, "platform", "darwin")
+        window = self.window(cfg.Config())
+        window.cleanup_enabled.toggle()
+        self.assertNotEqual(window._form_values(), window._saved_form)
+        edited = window._form_values()
+        self.patch_attr(ggml, "_macos_homebrew_program",
+                        lambda program: "/opt/homebrew/opt/whisper.cpp/bin/whisper-server")
+        window.refresh_configuration()
+        box = window.local_whisper
+        self.assertFalse(box.command_button.isVisibleTo(box))
+        self.assertNotIn("brew install", box.program_label.text())
+        self.assertEqual(window._form_values(), edited)
+
+    def test_a_custom_build_on_a_mac_offers_no_download_either(self):
+        self.patch_attr(sys, "platform", "darwin")
+        own = self.path("whisper-server")
+        own.write_text("#!/bin/sh\n", encoding="utf-8")
+        own.chmod(0o755)
+        box = self.window(self.config(local_binary=str(own))).local_whisper
+        self.assertIn("Using custom build", box.program_label.text())
+        self.assertFalse(box.install_button.isVisibleTo(box))
+        self.assertFalse(box.command_button.isVisibleTo(box))
+        self.assertTrue(box.automatic_button.isVisibleTo(box))
+
+    def test_a_broken_custom_path_on_a_mac_leads_to_the_copy_that_is_there(self):
+        self.patch_attr(sys, "platform", "darwin")
+        self.patch_attr(ggml, "_macos_homebrew_program",
+                        lambda program: "/opt/homebrew/opt/whisper.cpp/bin/whisper-server")
+        box = self.window(self.config(local_binary="/nowhere/server")).local_whisper
+        self.assertIn("/nowhere/server", box.program_label.text())
+        self.assertNotIn("brew install", box.program_label.text())
+        self.assertFalse(box.command_button.isVisibleTo(box))
+        self.assertFalse(box.install_button.isVisibleTo(box))
+        self.assertTrue(box.automatic_button.isVisibleTo(box))
+
+    def test_a_missing_program_with_a_download_keeps_its_button(self):
+        for platform, name in (("linux", "local_whisper"), ("win32", "local_whisper"),
+                               ("linux", "local_llm"), ("darwin", "local_llm")):
+            with self.subTest(platform=platform, box=name):
+                box = getattr(self.window(cfg.Config()), name)
+                with mock.patch.object(sys, "platform", platform):
+                    box._show_program()
+                self.assertTrue(box.install_button.isVisibleTo(box))
+                self.assertFalse(box.command_button.isVisibleTo(box))
+                self.assertEqual(box.program_label.text(), "Not installed.")
+
     def test_only_the_chosen_transcriber_is_on_screen(self):
         window = self.window(self.config(transcribe_provider="openai"))
         self.assertTrue(window.stt_form.isRowVisible(window.transcribe_model_row))

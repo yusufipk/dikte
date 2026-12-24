@@ -11,11 +11,11 @@ link away.
 import re
 import threading
 
-from PyQt6.QtCore import Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import QEvent, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-    QProgressBar, QPushButton, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel,
+    QLineEdit, QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
 
 from . import api, ggml, theme, widgets
@@ -318,6 +318,7 @@ class SetupDialog(QDialog):
         self._chain = False
         self._step = ""
         self._chose_best = False
+        self._command_shown = False
         # Folded away, the box is never shown and would never ask for its
         # list; the summary above needs it now.
         if self.box._pending:
@@ -441,12 +442,28 @@ class SetupDialog(QDialog):
         return bool(name and self.box._program_path()
                     and ggml.have_model(ggml.whisper_model_path(name)))
 
+    def _engine_command(self):
+        """What installs the missing engine where Dikte cannot download it."""
+        return "" if self.box._program_path() else ggml.install_command(ggml.WHISPER)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        # Back from the terminal the command was run in.
+        if (event.type() == QEvent.Type.ActivationChange and self.isActiveWindow()
+                and getattr(self, "_command_shown", False)):
+            self.box.refresh_program()
+            self._sync()
+
     def _local_next(self):
         """One press for the whole way: the program, then the model, then use
         it. Each download reports back through the box (_local_progress)."""
         box = self.box
         if self._local_ready():
             self._save_local()
+            return
+        command = self._engine_command()
+        if command:
+            QApplication.clipboard().setText(command)
             return
         self._chain = True
         if not box._program_path():
@@ -529,7 +546,15 @@ class SetupDialog(QDialog):
         else:
             busy = self.box._downloading or not self.box.install_button.isEnabled()
             self.go.setEnabled(not busy)
-            self.go.setText(t("Use this model") if self._local_ready()
+            command = "" if busy else self._engine_command()
+            if command:
+                self.local_status.set("", t("whisper.cpp is not installed. Install it with: "
+                                            "{command}", command=command))
+            elif self._command_shown:
+                self.local_status.set()
+            self._command_shown = bool(command)
+            self.go.setText(t("Copy command") if command
+                            else t("Use this model") if self._local_ready()
                             else t("Download and use"))
 
     def busy(self):

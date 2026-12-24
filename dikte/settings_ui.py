@@ -404,8 +404,16 @@ class LocalModelBox(QGroupBox):
         self.program_label = WrappedLabel()
         self.install_button = QPushButton(t("Download"))
         self.install_button.clicked.connect(self._install_program)
+        # Stands in for Download where there is nothing to download.
+        self.command_button = QPushButton(t("Copy"))
+        self.command_button.setToolTip(
+            t("Run the command in Terminal, then reopen Settings."))
+        self.command_button.clicked.connect(
+            lambda: QGuiApplication.clipboard().setText(
+                ggml.install_command(self.program)))
         form.addRow(t("Speech engine") if program is ggml.WHISPER else t("Program"),
-                    self._side_by_side(self.program_label, self.install_button))
+                    self._side_by_side(self.program_label, self.install_button,
+                                       self.command_button))
 
         self.automatic_button = QPushButton(t("Use automatic selection"))
         self.automatic_button.clicked.connect(self._use_automatic_program)
@@ -560,6 +568,12 @@ class LocalModelBox(QGroupBox):
     def _program_path(self):
         return ggml.program_path(self.program, self.custom_binary)
 
+    def refresh_program(self):
+        """Look again: it may have been installed outside Dikte meanwhile."""
+        if self.install_button.isEnabled():     # not in the middle of a download
+            self._show_program()
+            self._refresh_buttons()
+
     def _show_program(self):
         # The row, not just the button: a hidden button in a visible row
         # still leaves a row's worth of gap under the program.
@@ -569,13 +583,19 @@ class LocalModelBox(QGroupBox):
         # Installed and selected are independent: a download never changes an
         # explicit override, and automatic resolution still prefers PATH.
         self.install_button.setText(t("Download again") if installed else t("Download"))
-        self.install_button.setVisible(bool(self.custom_binary)
-                                       or not ggml.system_program(self.program))
+        command = ggml.install_command(self.program)
+        self.install_button.setVisible(not command and (
+            bool(self.custom_binary) or not ggml.system_program(self.program)))
+        self.command_button.hide()
         if not path:
-            self.program_label.setText(
-                t("Custom program unavailable: {path}", path=self.custom_binary)
-                if self.custom_binary else t("Not installed."))
-            self.install_button.setVisible(True)
+            missing = (t("Custom program unavailable: {path}", path=self.custom_binary)
+                       if self.custom_binary else t("Not installed."))
+            # A custom path that broke can hide a copy that is already there,
+            # and then automatic selection is the way out, not the command.
+            if command and not ggml.system_program(self.program):
+                missing += "\n" + t("Install it with: {command}", command=command)
+                self.command_button.show()
+            self.program_label.setText(missing)
             return
         managed = bool(installed and pathlib.Path(path).resolve()
                        == pathlib.Path(installed).resolve())
@@ -1044,9 +1064,12 @@ class LocalModelBox(QGroupBox):
         elif here and not self._program_path():
             # The model alone runs nothing, and "Ready" over a missing program
             # reads as though it does.
-            self.status.warn(t("The program above is missing. Download it first."),
-                             t("{name} is here, but the program above is "
-                               "not. Download it first.", name=name))
+            if ggml.install_command(self.program):
+                self.status.warn(t("The program above is missing."))
+            else:
+                self.status.warn(t("The program above is missing. Download it first."),
+                                 t("{name} is here, but the program above is "
+                                   "not. Download it first.", name=name))
         elif here:
             self.status.setText(t("Ready: {name}.", name=name))
         elif item is None:
@@ -1551,6 +1574,9 @@ class SettingsWindow(QDialog):
             self._load()
             self._saved_form = self._form_values()
             self._show_dirty()
+        else:
+            for box in (self.local_whisper, self.local_llm):
+                box.refresh_program()
 
     def refresh_sources(self):
         """Discover new devices without replacing an in-progress selection."""
