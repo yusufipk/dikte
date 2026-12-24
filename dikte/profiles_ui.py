@@ -14,11 +14,11 @@ import html
 import itertools
 import threading
 
-from PyQt6.QtCore import QEvent, QObject, QRect, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog,
-    QFormLayout, QFrame, QHBoxLayout, QInputDialog,
+    QFormLayout, QHBoxLayout, QInputDialog,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit,
     QPushButton, QScrollArea, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget,
 )
@@ -31,10 +31,14 @@ from .i18n import t
 
 _OWNED = "dikte_editor"
 
-# The rows the list of profiles shows before it scrolls, stacked.
+# The rows the list of profiles shows before it scrolls: stacked, and the
+# least it asks for beside the editor, whose height it otherwise takes.
 LIST_ROWS = 6
-# The least the editor beside the list is squeezed to before the page scrolls.
-EDITOR_MIN = 220
+SIDE_ROWS = 4
+# How much of the editor comes into view when a profile is picked above it.
+OPENED = 230
+# Between two boxes side by side, as on the other pages (widgets.Columns).
+PAIR_GAP = 22
 # The stretch of a part that takes the room up to its own maximum, over the 1
 # of the empty space after it, which gets the rest.
 FILL = 1000
@@ -227,7 +231,7 @@ class DictionaryEditor(QWidget):
             ("edit", t("Edit…"), self._edit_row),
             ("trash", t("Delete"), self._delete_row)), badges=False, inline=True)
         self.max_rows = self.MAX_ROWS
-        self.list.setProperty("card", True)
+        self.list.setProperty("card", False)  # the box around it is the one frame
         self.list.setAccessibleName(t("Dictionary"))
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -545,11 +549,9 @@ class ProfilesEditor(QWidget):
         self._countdown_timer = QTimer(self)
         self._countdown_timer.setInterval(1000)
         self._countdown_timer.timeout.connect(self._tick)
-        # Fills the pane rather than growing with the editor: the editor
-        # scrolls on its own, so the list beside it stays in view.
-        layout = widgets.FitColumn(self)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(4)
 
         # The profile dictation uses is one choice, over the list, and marked
         # in it; picking a row only opens it for editing. "" is the Default
@@ -562,7 +564,7 @@ class ProfilesEditor(QWidget):
         self.detection.set(self.detection_text())
         layout.addWidget(self.detection)
 
-        self.use_style = QCheckBox(t("Use profile styles"))
+        self.use_style = QCheckBox(t("Use styles in every profile"))
         self.use_style.setToolTip(t(
             "Adds the profile's preferences to the dictation cleanup "
             "instruction. A cleanup instruction of your own replaces the "
@@ -574,7 +576,7 @@ class ProfilesEditor(QWidget):
             "The program in front is looked up when a recording starts. "
             "When it cannot be found out or no profile lists it, the Default "
             "profile is used, and the history names the profile and the program."))
-        self.translation = QCheckBox(t("Enable translation"))
+        self.translation = QCheckBox(t("Allow translation"))
         self.translation.setToolTip(t(
             "The translation is made after the recording, by the cleanup "
             "model, before the text is pasted. It is not live. If it fails, "
@@ -594,18 +596,12 @@ class ProfilesEditor(QWidget):
         # part says so (_off_note).
         self.in_use, self.use_form = widgets.section(t("Profile in use"))
         self.use_form.addRow(t("Profile"), self.use)
-        switches = QWidget()
-        both = QHBoxLayout(switches)
-        both.setContentsMargins(0, 0, 0, 0)
-        both.setSpacing(28)
-        both.addWidget(self.use_style)
-        both.addWidget(self.translation)
-        both.addStretch(1)
-        self.use_form.addRow(QLabel(), switches)
+        self.use_form.addRow(self.use_style)
+        self.use_form.addRow(self.translation)
         layout.addWidget(self.in_use)
 
-        # The list of profiles in a box of its own, the way to add one under
-        # it. What can be done to a profile is on its row.
+        # The list of profiles and under it the way to add one. What can be
+        # done to a profile is on its row.
         self.list = QListWidget()
         self.list.setAccessibleName(t("Profiles"))
         self.list.setToolTip(t(
@@ -614,10 +610,12 @@ class ProfilesEditor(QWidget):
             "program in front when the recording starts. Files, meetings and "
             "the assistant are never changed by a profile."))
         self.list.currentRowChanged.connect(self._selected)
+        for opened in (self.list.itemClicked, self.list.itemActivated):
+            opened.connect(self._show_editor)
         # A name with its programs under it, muted, as the history lists them,
         # its initial in the badge and a check on the one in use.
         widgets.row_list(self.list, lines=1, marks=True, slots=1, actions=self._row_actions)
-        self.list.setProperty("card", True)
+        self.list.setProperty("card", False)  # the box around it is the one frame
         self.add_button = widgets.GlyphAction("plus", t("New profile"))
         self.add_button.clicked.connect(self._add)
         widgets.roomy(self.add_button)
@@ -638,7 +636,14 @@ class ProfilesEditor(QWidget):
         # box has left over it goes under the button.
         side.inside.insertWidget(0, self.list, FILL)
         side.inside.insertSpacing(1, 8)
-        side.inside.insertWidget(2, self.add_button, 0, Qt.AlignmentFlag.AlignLeft)
+        under = QHBoxLayout()
+        under.setContentsMargins(10, 0, 0, 0)
+        under.addWidget(self.add_button)
+        under.addStretch(1)
+        side.inside.insertLayout(2, under)
+        # The rows bring a margin of their own, so the marked one can be wider
+        # than its words; the button lines up with the other boxes' content.
+        side.inside.setContentsMargins(6, 6, 6, 12)
 
         # Matching: when this profile is the one used. Its rules live in a form
         # of their own, so that where nothing can say which program is in
@@ -669,7 +674,7 @@ class ProfilesEditor(QWidget):
             "here, ready to be listed in a profile."))
         self.find_button.setAccessibleName(t("Find the program name"))
         self.find_button.clicked.connect(self._find_program)
-        self.programs_box = widgets.FieldRow(self.apps, self.find_button, least=140)
+        self.programs_box = widgets.FieldRow(self.apps, self.find_button)
         form.addRow(self.apps_label, self.programs_box)
         self.found = _muted()
         form.addRow(QLabel(), self.found)
@@ -793,30 +798,17 @@ class ProfilesEditor(QWidget):
         self.writing.inside.insertSpacing(1, 8)
         self.writing.inside.insertWidget(2, self.learning)
 
-        detail = self.editor = QWidget()
-        detail_column = QVBoxLayout(detail)
-        detail_column.setContentsMargins(0, 0, 0, 0)
-        detail_column.setSpacing(4)
-        detail_column.addWidget(self.writing)
-        detail_column.addWidget(self.matching)
         widgets.label_column(self.forms())
-        # Side by side the editor scrolls by itself, so the list stays put;
-        # stacked it is as tall as its content and only the page scrolls.
-        scroller = self.editor_scroll = QScrollArea()
-        scroller.setWidgetResizable(True)
-        scroller.setFrameShape(QFrame.Shape.NoFrame)
-        scroller.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroller.setWidget(detail)
-        scroller.setMinimumHeight(EDITOR_MIN)
-        self.split = widgets.Split(side, scroller, side=270, threshold=660, fit_first=True,
-                                   spacing=widgets.GROUP_GAP)
+        # The list beside how a profile writes, both boxes of one height, and
+        # under the pair what the profile is matched by, over the whole width.
+        # Only the page scrolls, as every other page does.
+        self.split = widgets.Split(side, self.writing, side=290, threshold=660, fit_first=True)
         self.split.arranged = self._arranged
-        # As tall as what is in it (_align) and no taller than the window.
-        layout.addWidget(self.split, FILL)
+        layout.addWidget(self.split)
+        layout.addWidget(self.matching)
         layout.addStretch(1)
         self._aligning = False
-        for watched in (detail, scroller.viewport(), side):
-            watched.installEventFilter(self)
+        self.list.installEventFilter(self)
 
         self._find_timer = QTimer(self)
         self._find_timer.setSingleShot(True)
@@ -1197,14 +1189,25 @@ class ProfilesEditor(QWidget):
         self.list.setCurrentRow(max(0, min(row, len(self._named))))
         self._selected(self.list.currentRow())
 
-    def _arranged(self, _wide):
-        """Side by side or stacked: the list and the pair sized again."""
-        self.editor_scroll.setMinimumHeight(EDITOR_MIN)
+    def _arranged(self, wide):
+        """Side by side or stacked: the list sized again."""
+        self.split.box.setSpacing(PAIR_GAP if wide else 4)
         self._queue_align()
 
+    def _show_editor(self, *_):
+        """Stacked, the editor is under the list and mostly below the fold: a
+        profile picked with the mouse or Enter brings its start into view."""
+        area = self.parentWidget()
+        while area is not None and not isinstance(area, QScrollArea):
+            area = area.parentWidget()
+        if area is None or self.split.wide:
+            return
+        top = self.writing.mapTo(area.widget(), QPoint(0, 0)).y()
+        area.ensureVisible(0, top + OPENED, 0, 0)
+        area.ensureVisible(0, top, 0, 0)
+
     def eventFilter(self, watched, event):
-        if event.type() in (QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.Hide,
-                            QEvent.Type.LayoutRequest):
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
             self._queue_align()
         return super().eventFilter(watched, event)
 
@@ -1214,36 +1217,19 @@ class ProfilesEditor(QWidget):
             QTimer.singleShot(0, self._align)
 
     def _align(self):
-        """The list with all its rows, or up to LIST_ROWS of them stacked,
-        and the list and the editor together as tall as the taller of the two,
-        their last boxes ending on one line."""
+        """The list as tall as its rows: stacked up to LIST_ROWS of them, and
+        beside the editor as many as its height has room for, which is never
+        fewer than SIDE_ROWS."""
         self._aligning = False
         try:
             wide = self.split.wide
             rows = max(1, self.list.count())
             whole = widgets.rows_height(self.list, rows if wide else min(LIST_ROWS, rows))
-            least = widgets.rows_height(self.list, min(3, rows)) if wide else whole
+            least = widgets.rows_height(self.list, min(SIDE_ROWS, rows)) if wide else whole
             if (self.list.minimumHeight(), self.list.maximumHeight()) != (least, whole):
                 self.list.setMinimumHeight(least)
                 self.list.setMaximumHeight(whole)
             self._fit_sites()
-            column = self.editor.layout()
-            # A gap between the boxes and the scroll bar, while there is one.
-            bar = self.editor_scroll.verticalScrollBar().isVisible()
-            column.setContentsMargins(0, 0, 8 if bar else 0, 0)
-            width = self.editor_scroll.viewport().width()
-            editor = (column.totalHeightForWidth(width) if column.hasHeightForWidth()
-                      else column.totalSizeHint().height())
-            side = self.side.minimumSizeHint().height() - least + whole
-            if wide:
-                height = max(editor, side)
-            else:
-                # The page scrolls, not the editor in it.
-                if self.editor_scroll.minimumHeight() != editor:
-                    self.editor_scroll.setMinimumHeight(editor)
-                height = side + self.split.box.spacing() + editor
-            if self.split.maximumHeight() != height:
-                self.split.setMaximumHeight(height)
         except RuntimeError:
             pass  # the editor went while the timer ran
 

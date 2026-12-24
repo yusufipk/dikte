@@ -600,8 +600,8 @@ class Round4(HomeFixture):
             self.controller.recording = True
         self.controller.start.side_effect = start
         self.window._capture()
-        self.assertEqual(self.window.capture_button.accessibleName(), "Stop")
-        self.assertEqual(self.window.capture_action.text(), "Stop")
+        self.assertEqual(self.window.capture_button.accessibleName(), "Stop and copy")
+        self.assertEqual(self.window.capture_action.text(), "Stop and copy")
         self.assertEqual(self.window.capture_button.toolTip(), "Stopping here copies the text.")
 
     def test_a_failure_offers_its_own_retry(self):
@@ -699,7 +699,7 @@ class Round6(HomeFixture):
             self.record(from_button)
             button = self.window.capture_button
             self.assertEqual(self.window.capture_action.text(), button.accessibleName())
-            self.assertEqual(button.accessibleName(), "Stop")
+            self.assertEqual(button.accessibleName(), "Stop and copy")
             self.assertEqual(button.toolTip(), "Stopping here copies the text.")
 
     def test_while_transcribing_the_hint_keeps_its_place(self):
@@ -986,6 +986,15 @@ class LocalSetup(HomeFixture):
         dialog = self.dialog()
         self.assertEqual(dialog.privacy.text(), "Nothing leaves this computer.")
         self.assertTrue(dialog.cleanup_keep.isHidden())
+
+    def test_the_dialog_has_one_button_that_downloads(self):
+        dialog = self.dialog()
+        dialog.advanced.set_expanded(True)
+        dialog.box._show_program()
+        dialog.box._refresh_buttons()
+        QApplication.processEvents()
+        for button in (dialog.box.install_button, dialog.box.download_button):
+            self.assertTrue(button.isHidden())
 
     def test_the_expert_box_is_folded_away(self):
         dialog = self.dialog()
@@ -1508,14 +1517,14 @@ class Minutes(HomeFixture):
         self.assertNotIn("HTTP", notice.text())
         self.assertIn("HTTP 402", notice.toolTip())
         self.assertIn("kept", self.settings.minutes_trouble.kept.text())
-        # Credit is added outside Dikte, and then the same try goes through.
+        # Trying again without credit fails the same way: another model first.
         self.assertEqual([button.text() for button in self.buttons()
-                          if button.objectName() == "primary"], ["Try again"])
-        self.assertIn("Open model settings", [button.text() for button in self.buttons()])
+                          if button.objectName() == "primary"], ["Open model settings"])
+        self.assertIn("Try again", [button.text() for button in self.buttons()])
         # One block: the cause, the recording and the buttons share an edge.
         block = self.settings.minutes_trouble
         self.assertEqual(len({part.mapTo(self.window, part.rect().topLeft()).x()
-                              for part in (block.notice, block.kept, block.retry)}), 1)
+                              for part in (block.notice, block.kept, block.settings)}), 1)
         self.assertFalse(self.settings.minutes_bar.isVisible())
         self.assertFalse(self.settings.minutes_copy.isVisible())
         self.assertFalse(self.window.meeting_error.isVisible())
@@ -1572,20 +1581,65 @@ class Minutes(HomeFixture):
         self.assertIs(self.settings.minutes_reader.currentWidget(),
                       self.settings.minutes_view)
 
-    def test_three_meetings_are_in_sight_in_a_small_window(self):
+    def test_a_meeting_without_a_title_is_named_by_its_time(self):
+        self.settings.meetings = SimpleNamespace(running_base="", busy=False)
+        self.failed()
+        row = self.settings.minutes_list.item(0)
+        self.assertRegex(row.data(widgets.BODY_ROLE), r"14:00 meeting$")
+        self.assertNotIn("14:00", row.data(widgets.META_ROLE))
+
+    def test_the_list_starts_at_the_same_height_while_minutes_are_written(self):
+        self.save_meeting()
+        self.window.show_mode("meeting")
+        tops = []
+        for state in ("idle", "working"):
+            self.controller.meeting_state = state
+            self.window.refresh()
+            self.window.meeting_hint.hide()  # nothing to set up first
+            self.settle(8)
+            listing = self.settings.minutes_list
+            tops.append(listing.mapTo(self.window, listing.rect().topLeft()).y())
+        self.assertEqual(*tops)
+
+    def test_a_small_window_shows_two_meetings_and_that_there_are_more(self):
         for day in range(1, 6):
             self.save_meeting(base=f"2026110{day}-140000")
         self.window.resize(640, 580)
         self.window.show_mode("meeting")
         self.settle(8)
         listing = self.settings.minutes_list
-        third = listing.visualItemRect(listing.item(2))
-        self.assertLessEqual(third.bottom(), listing.viewport().height())
+        second, third = (listing.visualItemRect(listing.item(row)) for row in (1, 2))
+        height = listing.viewport().height()
+        self.assertLessEqual(second.bottom(), height)
+        # Cut in the middle: a list ending between two rows looks finished.
+        self.assertGreater(height, third.top() + third.height() * 0.3)
+        self.assertLess(height, third.top() + third.height() * 0.8)
+
+
+class CaptureStrip(HomeFixture):
+    def test_a_notice_never_touches_the_profile_chip_or_the_button(self):
+        self.conf["profiles"] = [{"name": "Mail"}]
+        self.controller.home_messages["dictation"] = "Failed: No answer for 60 s."
+        self.window.refresh()
+        self.assertTrue(self.window.profile_chip.isVisible())
+        for width in (560, 620, 640, 800, 1440):
+            with self.subTest(width=width):
+                self.window.resize(width, 580)
+                self.settle(8)
+                notice, chip = self.window.capture_error.notice, self.window.profile_chip
+                self.assertTrue(notice.isVisible())
+                top = notice.mapTo(self.window, notice.rect().topLeft()).y()
+                if self.window._chip_corner.isHidden():
+                    self.assertGreaterEqual(
+                        top, chip.mapTo(self.window, chip.rect().bottomLeft()).y())
+                button = self.window.capture_button
+                self.assertGreaterEqual(button.mapTo(self.window, button.rect().topLeft()).y(),
+                                        top + notice.height())
 
 
 class HistoryRows(HomeFixture):
-    """A row's text has the width of the list; its actions take room only
-    while they are drawn."""
+    """A row's text leaves the room of its actions free whether they are
+    drawn or not, so nothing in it moves under the pointer."""
 
     def test_a_row_keeps_its_height_under_the_mouse(self):
         cfg.append_history({"ts": "2026-11-08 10:00:00", "text": "A few words. " * 40})
@@ -1596,8 +1650,10 @@ class HistoryRows(HomeFixture):
         delegate = listing.itemDelegate()
         index = listing.model().index(0, 0)
         width = listing.viewport().width()
-        self.assertGreater(delegate._text_width(width, index),
-                           delegate._text_width(width, index, acting=True))
+        room = delegate.action_rects(listing.visualItemRect(listing.item(0)),
+                                     delegate.actions_for(index))
+        self.assertTrue(room)
+        self.assertLessEqual(delegate._text_width(width, index), min(r.left() for r in room))
         before = listing.visualItemRect(listing.item(0)).height()
         listing.setCurrentRow(0)
         self.settle()
@@ -1810,9 +1866,13 @@ class AssistantLayout(HomeFixture):
         self.assertGreaterEqual(top(self.window.ask_button),
                                 top(self.window.ask_thread) + self.window.ask_thread.height())
         self.controller.ask_state = "busy"
-        self.controller.home_messages["ask_stage"] = "Reading"
-        self.window.refresh()
-        self.assertRegex(self.window.ask_status.text(), r"^Reading, \d+ s$")
+        # Said once, under the question, by the one who is doing it.
+        for stage, words in (("Reading files…", "Claude is reading files"),
+                             ("Transcribing…", "Transcribing")):
+            self.controller.home_messages["ask_stage"] = stage
+            self.window.refresh()
+            self.assertRegex(self.window.ask_thread.status(), rf"^{words}, \d+ s$")
+            self.assertEqual(self.window.ask_status.text(), "")
 
 
 class AccountProblem(DikteTest):

@@ -628,9 +628,10 @@ class Overlay(QWidget):
         mid = HEIGHT / 2
         painter.setPen(Qt.PenStyle.NoPen)
         for i, level in enumerate(self.levels):
-            shaped = min(1.0, level ** 0.55)
+            # Paused, a flat line in the paused colour: nothing is heard.
+            shaped = 0.0 if self.paused else min(1.0, level ** 0.55)
             h = 3.0 + shaped * 26.0
-            painter.setBrush(self._bar_colour(shaped, accent))
+            painter.setBrush(QColor(accent) if self.paused else self._bar_colour(shaped, accent))
             painter.drawRoundedRect(
                 QRectF(left + i * step, mid - h / 2, bar_w, h), 1.3, 1.3
             )

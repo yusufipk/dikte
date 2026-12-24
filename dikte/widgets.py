@@ -14,7 +14,7 @@ from typing import ClassVar
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (QAction, QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPainterPath,
-                         QPen, QPixmap, QTextOption)
+                         QPalette, QPen, QPixmap, QTextOption)
 from PyQt6.QtWidgets import (
     QBoxLayout, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QPlainTextEdit,
     QPushButton, QScrollArea, QTextEdit,
@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
     QToolButton, QVBoxLayout, QWidget, QWidgetItem,
 )
 
-from . import theme
+from . import i18n, theme
 from .i18n import t
 
 # Item data roles the row delegate reads. The display text stays on the item
@@ -67,6 +67,8 @@ BUTTON_GAP = 10
 GROUP_GAP = 14
 # A page's primary action is never narrower than this.
 PRIMARY_MIN = 140
+# How wide the vertical scroll bar is (theme: QScrollBar:vertical).
+SCROLL_BAR = 12
 # The margin inside every dialog.
 DIALOG_PAD = 20
 
@@ -99,6 +101,13 @@ def account_problem(text):
     the status code every such message carries (api.explain)."""
     found = re.search(r"\(HTTP (401|402|403)\)", text or "")
     return "" if not found else "credit" if found.group(1) == "402" else "key"
+
+
+def lower_first(text):
+    """`text` to go on a sentence with, its first letter small, the Turkish
+    dotted and dotless i kept apart."""
+    turkish = {"I": "\u0131", "\u0130": "i"} if i18n.language() == "tr" else {}
+    return turkish.get(text[:1], text[:1].lower()) + text[1:]
 
 
 def first_sentence(text):
@@ -679,6 +688,109 @@ class ElidedCombo(QObject):
         return True
 
 
+class ModelNames(QObject):
+    """Shows the model in a box that can be typed in by the name people know
+    it by ("Gemini 3.5 Flash Lite"), as every other place does. The text of
+    the box stays the id that is sent: it comes up as soon as somebody types
+    or clicks into the field, stands beside each name in the list, and is
+    the first line of the tooltip."""
+
+    MOVING = (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Home, Qt.Key.Key_End,
+              Qt.Key.Key_Backspace, Qt.Key.Key_Delete)
+    WIDEST = 520
+
+    class Rows(QStyledItemDelegate):
+        """A name, and the id behind it muted at the right end."""
+
+        def initStyleOption(self, option, index):
+            super().initStyleOption(option, index)
+            option.text = model_label(option.text)
+
+        def paint(self, painter, option, index):
+            super().paint(painter, option, index)
+            full = index.data() or ""
+            name = model_label(full)
+            room = (option.rect.width() - 28
+                    - option.fontMetrics.horizontalAdvance(name) - GROUP_GAP)
+            if name == full or room < 60:
+                return
+            painter.save()
+            painter.setPen(QColor(colors_for(self.parent())["muted"]))
+            painter.drawText(option.rect.adjusted(0, 0, -10, 0),
+                             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                             option.fontMetrics.elidedText(
+                                 full, Qt.TextElideMode.ElideLeft, room))
+            painter.restore()
+
+    def __init__(self, box):
+        super().__init__(box)
+        self.box, self.typing = box, False
+        box.installEventFilter(self)
+        box.lineEdit().installEventFilter(self)
+        box.view().setItemDelegate(self.Rows(box))
+        box.activated.connect(self._picked)
+        for changed in (box.model().rowsInserted, box.model().modelReset):
+            changed.connect(self._widen)
+        self._widen()
+
+    def name(self):
+        """The name on show, or "" while the id itself is."""
+        text = self.box.currentText().strip()
+        label = model_label(text)
+        return "" if self.typing or label == text else label
+
+    def _picked(self, *_):
+        self.typing = False
+        self.box.lineEdit().update()
+
+    def _widen(self, *_):
+        """Room in the list for the longest name with its id beside it."""
+        metrics, widest = self.box.fontMetrics(), 0
+        for row in range(self.box.count()):
+            full = self.box.itemText(row)
+            widest = max(widest, sum(metrics.horizontalAdvance(words)
+                                     for words in {full, model_label(full)}))
+        self.box.view().setMinimumWidth(min(self.WIDEST, widest + 72))
+
+    def eventFilter(self, watched, event):
+        if sip.isdeleted(self.box):
+            return False  # the field goes after the box it is in
+        field, kind = self.box.lineEdit(), event.type()
+        if kind == QEvent.Type.ToolTip and self.name():
+            from PyQt6.QtWidgets import QToolTip
+            QToolTip.showText(event.globalPos(), "\n".join(
+                part for part in (self.box.currentText().strip(), self.box.toolTip()) if part),
+                self.box)
+            return True
+        if watched is not field:
+            return False
+        if kind == QEvent.Type.MouseButtonPress or kind == QEvent.Type.KeyPress and (
+                event.text().isprintable() and event.text() or event.key() in self.MOVING):
+            self.typing = True
+            field.update()
+        elif kind == QEvent.Type.FocusOut and event.reason() != Qt.FocusReason.PopupFocusReason:
+            self.typing = False
+            field.update()
+        elif kind == QEvent.Type.Paint and self.name():
+            self._paint(field)
+            return True
+        return False
+
+    def _paint(self, field):
+        margins = field.textMargins()
+        # Two pixels in, where the field's own text starts.
+        rect = field.contentsRect().adjusted(margins.left() + 2, 0, -margins.right() - 2, 0)
+        painter = QPainter(field)
+        painter.setFont(field.font())
+        painter.setPen(field.palette().color(
+            QPalette.ColorGroup.Normal if field.isEnabled() else QPalette.ColorGroup.Disabled,
+            QPalette.ColorRole.Text))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                         field.fontMetrics().elidedText(self.name(), Qt.TextElideMode.ElideRight,
+                                                        rect.width()))
+        painter.end()
+
+
 class Notice(QFrame):
     """A one-line notice strip: an icon in a tinted badge, a short text, and
     the details in the tooltip. `tone` is one of TONES."""
@@ -940,6 +1052,31 @@ def available_width(widget):
     return room - max(0, page.width() - widget.width())
 
 
+class SteadyBar(QObject):
+    """Keeps the room of a scroll area's vertical bar free while there is no
+    bar, so nothing in it changes width when one comes or goes."""
+
+    def __init__(self, area):
+        super().__init__(area)
+        self.area = area
+        # The bar sits in a holder of the area's own, which is what Qt hides.
+        area.verticalScrollBar().parentWidget().installEventFilter(self)
+        self._sync()
+
+    def _sync(self):
+        bar = self.area.verticalScrollBar()
+        free = 0 if bar.isVisibleTo(self.area) else SCROLL_BAR
+        if self.area.viewportMargins().right() != free:
+            self.area.setViewportMargins(0, 0, free, 0)
+
+    def eventFilter(self, _bar, event):
+        # The two change in one step: the width inside never does.
+        if not sip.isdeleted(self.area) and event.type() in (QEvent.Type.Show, QEvent.Type.Hide,
+                            QEvent.Type.ShowToParent, QEvent.Type.HideToParent):
+            self._sync()
+        return False
+
+
 class _Responsive(QWidget):
     """A box that picks its arrangement from the room its scroll area has,
     and again whenever that room changes."""
@@ -1004,11 +1141,19 @@ class Columns(_Responsive):
     off the edge. Narrow, the cells follow `order` when given, and otherwise
     run down the left cells of each run of pairs and then their right cells,
     so the reading order is the one the page had as two plain columns.
+
+    With `single` a page short enough to be seen whole in one column stays one,
+    at most that wide and centred, rather than two columns over an empty half.
+    That is settled when the window is shown or resized, never while something
+    on the page opens or closes.
     """
 
-    def __init__(self, rows, threshold=860, spacing=22, order=None, parent=None):
+    def __init__(self, rows, threshold=860, spacing=22, order=None, parent=None, single=None):
         super().__init__(parent)
         self.threshold = threshold
+        self.single = single
+        self._seen = None
+        self._short = False
         self.spacing = spacing
         # Called with True or False whenever the arrangement changes, for a
         # part that wants to be taller beside its neighbour than above it.
@@ -1065,7 +1210,34 @@ class Columns(_Responsive):
         need = widest([row[0] for row in pairs]) + widest([row[1] for row in pairs])
         need = max(need + self.spacing,
                    widest([row[0] for row in self.rows if len(row) == 1]))
-        return width >= self.threshold and width >= need
+        return width >= self.threshold and width >= need and not self._fits_whole()
+
+    def _fits_whole(self):
+        """Whether the page shows whole in one column of `single`."""
+        if self.single is None or self._viewport is None:
+            return False
+        room = self._viewport.height()
+        if self._seen != room:
+            self._seen = room
+            tall = [cell.heightForWidth(self.single) if cell.hasHeightForWidth()
+                    else cell.sizeHint().height() for cell in self.order if not cell.isHidden()]
+            margins = self.parentWidget().layout().contentsMargins()
+            self._short = (sum(tall) + self.grid.verticalSpacing() * (len(tall) - 1)
+                           + margins.top() + margins.bottom()) <= room
+        return self._short
+
+    def _update(self):
+        super()._update()
+        if self.single is not None:
+            # The one column is centred. Measured by the window, not by this
+            # box: its margins are part of the least width it asks for.
+            side = 0 if self.wide else max(0, (available_width(self) - self.single) // 2)
+            if self.grid.contentsMargins().left() != side:
+                self.grid.setContentsMargins(side, 0, side, 0)
+
+    def showEvent(self, event):
+        self._seen = None
+        super().showEvent(event)
 
     def _arrange(self, wide):
         if wide == self.wide:
@@ -1340,12 +1512,15 @@ class Split(_Responsive):
     With `splitter` the stacked panes share a handle the user can drag: the
     list starts at `share` of the height, never below `min_rows` whole rows
     while the reader keeps `second_min`, always ends on a whole row, and the
-    split is remembered under `name` for the session.
+    split is remembered under `name` for the session. With `peek` it ends in
+    the middle of the next row instead, while there is one: a list that ends
+    on a line between two rows looks finished.
     """
 
     def __init__(self, first, second, side=300, threshold=860, stacked_max=None,
                  first_stacked_max=None, spacing=14, fit_first=False, parent=None,
-                 splitter=False, name="", share=0.38, min_rows=3, second_min=150):
+                 splitter=False, name="", share=0.38, min_rows=3, second_min=150,
+                 peek=False):
         super().__init__(parent)
         # Stacked, the first pane keeps the height it asks for and no more.
         self.fit_first = fit_first
@@ -1362,6 +1537,7 @@ class Split(_Responsive):
         if splitter:
             self.name, self.share = name, share
             self.min_rows, self.second_min = min_rows, second_min
+            self.peek = peek
             self.splitter = QSplitter(Qt.Orientation.Vertical)
             self.splitter.setObjectName("panes")
             self.splitter.setChildrenCollapsible(False)
@@ -1464,10 +1640,29 @@ class Split(_Responsive):
         """The list's height for `wanted`: whole rows, at least `min_rows`
         of them while the reader keeps its minimum."""
         room = max(0, total - self.second_min)
+        if self.peek:
+            return self._peeking(min(wanted, room), room)
         floor = min(rows_height(self.first, self.min_rows), room)
         height = min(max(wanted, floor), room) if room else wanted
         snapped = whole_rows(self.first, height)
         return max(snapped, min(floor, height))
+
+    def _peeking(self, wanted, room):
+        """Whole rows and half of the next one, `min_rows` whole ones at the
+        least; every row where that half would be the last of them."""
+        rows = sum(not self.first.isRowHidden(row) for row in range(self.first.count()))
+
+        def height(whole):
+            top = rows_height(self.first, whole)
+            return top + (rows_height(self.first, whole + 1) - top) // 2
+        if rows <= self.min_rows + 1:
+            return min(rows_height(self.first, max(1, rows)), room)
+        shown = self.min_rows
+        while shown + 1 < rows and height(shown + 1) <= wanted:
+            shown += 1
+        if shown + 1 == rows and rows_height(self.first, rows) <= wanted:
+            return rows_height(self.first, rows)
+        return min(height(shown), room)
 
     def _rows_changed(self, *_):
         # A bound method: Qt drops the call if the split is deleted first.
@@ -1513,9 +1708,9 @@ class RowDelegate(QStyledItemDelegate):
     the danger colour). Up to `lines` lines of body, elided after that, then
     the meta line under it: what a row says comes first, when and where second.
 
-    The text takes the row's whole width. A row showing its actions (the one
-    under the pointer, the selected ones) ends its text before them, in the
-    lines it already has: its height never changes under the pointer.
+    Every row ends its text before the place of its actions, which are drawn
+    on the one under the pointer and the selected ones: neither the height of
+    a row nor where its lines break changes under the pointer.
     """
 
     PAD_V = 11
@@ -1563,23 +1758,24 @@ class RowDelegate(QStyledItemDelegate):
         meta.setPointSizeF(max(7.0, body.pointSizeF() - 1.0))
         return body, meta
 
-    def _trailing(self, index, acting):
-        """What the right end of a row keeps free: its actions while it shows
-        them, and its check mark, so the text never runs under either."""
+    def _trailing(self, index, flashing=False):
+        """What the right end of a row keeps free: the place of its actions,
+        or of the confirmation shown over them, and its check mark, so the
+        text never runs under any of them."""
         room = 24 if self.marks and index.data(CHECK_ROLE) else 0
-        if self.slots and acting:
-            actions = len(self.actions_for(index)) * (self.ACTION + 4) + 4
-            if self.flash_word:
-                actions = max(actions, self._pill_size(self.view.font(), self.flash_word)[0] + 4)
-            room += actions
+        if self.slots:
+            actions = len(self.actions_for(index)) * (self.ACTION + 4)
+            if flashing and self.flash_word:
+                actions = max(actions, self._pill_size(self.view.font(), self.flash_word)[0])
+            room += actions + 4 if actions else 0
         return room
 
     def _lead(self):
         """What the badge takes at the left end of a row, its gap included."""
         return self.BADGE + 12 if self.badges else 0
 
-    def _text_width(self, width, index, acting=False):
-        return max(80, width - self.PAD_H * 2 - self._lead() - self._trailing(index, acting))
+    def _text_width(self, width, index, flashing=False):
+        return max(80, width - self.PAD_H * 2 - self._lead() - self._trailing(index, flashing))
 
     def action_rects(self, rect, actions=None):
         """Where each action of a row drawn in `rect` sits."""
@@ -1707,7 +1903,7 @@ class RowDelegate(QStyledItemDelegate):
         acting = bool(self.slots and (hovered or selected or flash))
         if index.data(CHECK_ROLE):
             mark = 16
-            aside = self._trailing(index, acting) - 24 if self.marks else 0
+            aside = self._trailing(index, bool(flash)) - 24 if self.marks and acting else 0
             painter.drawPixmap(QRect(rect.right() - self.PAD_H - mark - max(0, aside),
                                      rect.center().y() - mark // 2, mark, mark),
                                glyph_pixmap("check", colors["accent"], mark))
@@ -1725,7 +1921,7 @@ class RowDelegate(QStyledItemDelegate):
                                    glyph_pixmap(name, tone, icon))
         body, meta = self._fonts(option)
         left = int(badge.right()) + 12 if self.badges else rect.x() + self.PAD_H + 4
-        width = self._text_width(rect.width(), index, acting)
+        width = self._text_width(rect.width(), index, bool(flash))
         meta_metrics, body_metrics = QFontMetrics(meta), QFontMetrics(body)
         if self.inline:
             self._paint_inline(painter, index, rect, left, width, body, meta, colors, kind)
@@ -1733,7 +1929,7 @@ class RowDelegate(QStyledItemDelegate):
             return
         lines = self._body_lines(index.data(BODY_ROLE) or "", body_metrics,
                                  self._text_width(rect.width(), index))
-        if acting and lines:
+        if flash and lines:
             lines = self._body_lines(index.data(BODY_ROLE), body_metrics, width, len(lines))
         under = meta_metrics.height() + 3 if index.data(META_ROLE) else 0
         block = under + body_metrics.lineSpacing() * max(1, len(lines))
@@ -1833,7 +2029,8 @@ class LevelMeter(QWidget):
     meter keeps no clock of its own, so it moves only while somebody feeds it.
 
     A level under QUIET is drawn as a flat stub in the muted colour: what the
-    page calls silence never shows as sound on the meter beside it.
+    page calls silence never shows as sound on the meter beside it. Paused
+    (the "warn" role), every bar is a stub in that colour: nothing is heard.
     """
 
     QUIET = 0.05
@@ -1881,9 +2078,9 @@ class LevelMeter(QWidget):
         tone = QColor(colors[self.role] if self.role in colors else colors["accent"])
         quiet = QColor(colors["muted"])
         for index, level in enumerate(self.levels):
-            if level < self.QUIET:
-                color = QColor(quiet)
-                color.setAlphaF(0.45)
+            if level < self.QUIET or self.role == "warn":
+                color = QColor(tone if self.role == "warn" else quiet)
+                color.setAlphaF(1.0 if self.role == "warn" else 0.45)
                 painter.setBrush(color)
                 painter.drawRoundedRect(QRectF(index * step, mid - 1.5, bar, 3.0), 1.4, 1.4)
                 continue
@@ -2072,8 +2269,9 @@ class StateHeader(QWidget):
             grid.setColumnStretch(1, 0)
             grid.addWidget(self.action_row, len(self.below) + 1, 0, centre)
         else:
-            grid.addWidget(self.action_row, 0, 1, len(self.below) + 1, 1,
-                           Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            # On the title's line, whatever is under it.
+            grid.addWidget(self.action_row, 0, 1, Qt.AlignmentFlag.AlignRight
+                           | Qt.AlignmentFlag.AlignVCenter)
         self.fit()
 
     def fit(self):
@@ -2250,11 +2448,15 @@ class DropZone(QFrame):
 
     Wide, the badge, the name and the button share one row; narrower than
     STACK_BELOW the button goes under the name, so the name keeps the width.
-    The zone is as tall as what it holds, unless it has a column to fill
-    (set_tall): then all three stand in its middle, one under the other."""
+    The zone is as tall as what it holds. In a column of its own (set_tall)
+    all three stand in the middle of a bigger target, one under the other,
+    until there is a file (set_loaded), when the invitation is over: one row
+    again, and no dashes around it."""
 
     dropped = pyqtSignal(str)
     STACK_BELOW = 400
+    TALL = 220
+    DASH, GAP, RADIUS = 7, 5, 12
 
     def __init__(self, title, button, parent=None):
         super().__init__(parent)
@@ -2277,7 +2479,7 @@ class DropZone(QFrame):
         self.top.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.column.addLayout(self.top)
         self.column.addStretch(0)
-        self.stacked = self.tall = False
+        self.stacked = self.tall = self.loaded = self._big = False
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self.setMaximumHeight(180)
 
@@ -2294,7 +2496,19 @@ class DropZone(QFrame):
             self.top.addWidget(self.button, 0, Qt.AlignmentFlag.AlignCenter)
 
     def set_tall(self, tall):
-        """Fill the height of the column the zone is in, or keep to its own."""
+        """A big target in a column of its own, or as tall as what it holds."""
+        self._big = tall
+        self._shape()
+
+    def set_loaded(self, loaded):
+        """Whether the zone holds a file rather than the invitation to one."""
+        if loaded != self.loaded:
+            self.loaded = loaded
+            self._shape()
+            self.update()
+
+    def _shape(self):
+        tall = self._big and not self.loaded
         if tall == self.tall:
             return
         self.tall = tall
@@ -2310,9 +2524,32 @@ class DropZone(QFrame):
                                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         for index in (0, self.column.count() - 1):
             self.column.setStretch(index, 1 if tall else 0)
-        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding if tall
-                           else QSizePolicy.Policy.Maximum)
-        self.setMaximumHeight(16777215 if tall else 180)
+        self.setMinimumHeight(self.TALL if tall else 0)
+        self.setMaximumHeight(self.TALL if tall else 180)
+
+    def paintEvent(self, _event):
+        """The outline by hand: a dashed border in the stylesheet has solid
+        corners and joints that do not meet. The dashes are stretched a little
+        so that a whole number of them goes round."""
+        colors = colors_for(self)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        over, pen = self.property("over"), QPen(QColor(colors["outline"]), 1.6)
+        outline = QPainterPath()
+        outline.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), self.RADIUS, self.RADIUS)
+        if over:
+            pen.setColor(QColor(colors["accent"]))
+        elif self.loaded:
+            pen = QPen(QColor(colors["border"]), 1)
+        if not self.loaded:
+            step = self.DASH + self.GAP
+            fit = outline.length() / max(1, round(outline.length() / step)) / step / pen.widthF()
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+            pen.setDashPattern([self.DASH * fit, self.GAP * fit])
+        painter.setPen(pen)
+        painter.setBrush(QColor(colors["tint" if over else "surface"]))
+        painter.drawPath(outline)
+        painter.end()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -2333,8 +2570,7 @@ class DropZone(QFrame):
 
     def _over(self, on):
         self.setProperty("over", on)
-        self.style().unpolish(self)
-        self.style().polish(self)
+        self.update()
 
     def dragEnterEvent(self, event):
         if self._paths(event):

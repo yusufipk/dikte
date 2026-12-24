@@ -190,7 +190,8 @@ QLineEdit, QPlainTextEdit, QTextBrowser, QListWidget, QComboBox, QSpinBox {
     background: @surface; border: 1px solid @outline; border-radius: 6px;
     padding: 5px 7px; selection-background-color: @accent; selection-color: @accent_text;
 }
-QLineEdit, QPlainTextEdit, QTextBrowser { placeholder-text-color: @muted; }
+/* The combo box too: the field inside it takes its colours from the box. */
+QLineEdit, QPlainTextEdit, QTextBrowser, QComboBox { placeholder-text-color: @muted; }
 QLineEdit:disabled, QPlainTextEdit:disabled { placeholder-text-color: @disabled_text; }
 QLineEdit:disabled, QPlainTextEdit:disabled, QListWidget:disabled,
 QComboBox:disabled, QSpinBox:disabled {
@@ -273,6 +274,11 @@ QListWidget#rows[card="true"] {
     background: @surface; border: 1px solid @card_edge; border-radius: 12px; padding: 4px;
 }
 QListWidget#rows[card="true"]:focus { border: 2px solid @accent; }
+/* Inside a titled box, whose frame is the list's own. */
+QListWidget#rows[card="false"] {
+    background: transparent; border: 2px solid transparent; border-radius: 8px; padding: 0;
+}
+QListWidget#rows[card="false"]:focus { border-color: @accent; }
 QFrame#card { background: @surface; border: 1px solid @card_edge; border-radius: 12px; }
 /* A frame around cards: it has the window's own colour, so they stand out. */
 QFrame#pane { background: transparent; border: 1px solid @card_edge; border-radius: 12px; }
@@ -321,10 +327,8 @@ QLabel#badgeText {
     background: @tint; color: @text; border-radius: 8px; padding: 2px 9px;
     font-size: {-1}; font-weight: 600;
 }
-QFrame#dropzone {
-    background: @surface; border: 2px dashed @outline; border-radius: 12px;
-}
-QFrame#dropzone[over="true"] { border-color: @accent; background: @tint; }
+/* Its dashes are drawn by DropZone: Qt gives a dashed border solid corners. */
+QFrame#dropzone { background: transparent; border: none; }
 QLabel#chiptext { color: @muted; font-size: {-1}; }
 QToolButton#chiplink {
     background: transparent; border: 1px solid transparent; border-radius: 6px;

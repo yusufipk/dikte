@@ -3,7 +3,7 @@ history shows about a row made under a profile."""
 
 from unittest import mock
 
-from PyQt6.QtWidgets import QApplication, QPushButton
+from PyQt6.QtWidgets import QApplication, QPushButton, QScrollArea
 
 from dikte import config as cfg
 from dikte import dictionary
@@ -522,8 +522,9 @@ class ProfilesLayout(DikteTest):
             self.assertTrue(editor.matching.isHidden())
             editor.select(1)
             self.assertEqual(editor.editor_title.text(), "Mail profile")
-            column = editor.editor.layout()
-            self.assertLess(column.indexOf(editor.writing), column.indexOf(editor.matching))
+            column = editor.matching.parentWidget().layout()
+            self.assertLess(column.indexOf(editor.split), column.indexOf(editor.matching))
+            self.assertTrue(editor.split.isAncestorOf(editor.writing))
             self.assertTrue(editor.rules_disclosure.button.isHidden())
 
     def test_side_by_side_the_list_lines_up_with_the_editor(self):
@@ -544,14 +545,16 @@ class ProfilesLayout(DikteTest):
         self.assertLess(bottom(editor.in_use.frame), top(editor.side.heading))
         self.assertEqual(editor.in_use.width(), editor.split.width())
         for row in range(editor.list.count()):
-            with self.subTest(row=row):  # Default has one box, a named one two
+            with self.subTest(row=row):  # a named one has its programs below
                 editor.select(row)
                 for _ in range(8):
                     _app.processEvents()
-                last = editor.matching if row else editor.writing
                 self.assertEqual(top(editor.side.heading), top(editor.editor_title))
                 self.assertEqual(top(editor.side.frame), top(editor.writing.frame))
-                self.assertEqual(bottom(editor.side.frame), bottom(last.frame))
+                self.assertEqual(bottom(editor.side.frame), bottom(editor.writing.frame))
+                if row:
+                    self.assertGreater(top(editor.matching.frame), bottom(editor.side.frame))
+                    self.assertEqual(editor.matching.frame.width(), editor.split.width())
 
         editor.resize(560, 700)
         for _ in range(5):
@@ -575,9 +578,24 @@ class ProfilesLayout(DikteTest):
             _app.processEvents()
         self.assertFalse(editor.split.wide)
         self.assertEqual(editor.list.verticalScrollBar().maximum(), 0)
-        self.assertGreaterEqual(editor.editor_scroll.minimumHeight(),
-                                editor.editor.minimumSizeHint().height())
-        editor.resize(560, editor.minimumSizeHint().height())
+        self.assertEqual(editor.findChildren(QScrollArea), [])
+
+    def test_a_profile_picked_in_a_narrow_window_brings_its_editor_into_view(self):
+        editor = self.editor(self.config(profiles=[{"name": f"Profile {index}"}
+                                                   for index in range(6)]))
+        area = QScrollArea()
+        self.addCleanup(area.deleteLater)
+        area.setWidgetResizable(True)
+        area.setWidget(editor)
+        area.resize(560, 420)
+        area.show()
         for _ in range(8):
             _app.processEvents()
-        self.assertEqual(editor.editor_scroll.verticalScrollBar().maximum(), 0)
+        self.assertFalse(editor.split.wide)
+        # The keyboard moves through the list without losing it.
+        editor.list.setCurrentRow(1)
+        self.assertEqual(area.verticalScrollBar().value(), 0)
+        editor.list.itemClicked.emit(editor.list.item(1))
+        top = editor.writing.mapTo(area.viewport(), editor.writing.rect().topLeft()).y()
+        self.assertGreaterEqual(top, 0)
+        self.assertLess(top, area.viewport().height() / 2)

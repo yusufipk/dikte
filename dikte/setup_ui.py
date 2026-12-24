@@ -269,14 +269,12 @@ class SetupDialog(QDialog):
         # The full box does the work (the engine, the model, the downloads),
         # folded under Advanced: what this dialog shows is the one model it
         # recommends and one button that fetches everything it needs.
-        self.box = LocalModelBox(ggml.WHISPER, t("On this machine"),
-                                 ggml.whisper_models, ggml.whisper_model_path)
+        self.box = LocalModelBox(ggml.WHISPER, t("On this machine"), ggml.whisper_models,
+                                 ggml.whisper_model_path, offers=False)
         self.box.custom_binary = self.settings.local_whisper.custom_binary
-        # One button here does both downloads; the box's own are for somebody
-        # who opened Advanced to do only one of them.
-        for button in (self.box.install_button, self.box.download_button):
-            widgets.set_role(button, "link")
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
+        # One button here does both downloads, so the box has none: its rows
+        # say what is missing. Fetching one of the two is for Settings.
+        self.box.program_label.setObjectName("muted")
         self.box.load(self.conf["local_model"] or ggml.SUGGESTED_WHISPER)
         self.box.changed.connect(self._local_progress)
         self.box.program_changed.connect(self._local_progress)

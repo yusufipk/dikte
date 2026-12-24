@@ -1300,11 +1300,15 @@ class KdeSettings(Settings):
                 mock.patch.object(QMessageBox, "information") as modal:
             box.setCurrentText("Ctrl+Alt+P")
             window._install_shortcut("pause")
-            self.assertEqual(status.text(), "")
+            self.assertEqual(status.text(), "Works after you log in again.")
             self.assertEqual(window.shortcut_state("pause"), "login")
-            state = window._shortcut_buttons["pause"][0]
-            self.assertEqual((state.text(), state.objectName()), ("After next login", "warning"))
-            self.assertEqual(state.toolTip(), "Works after you log in again.")
+            self.assertEqual(window._shortcut_buttons["pause"][0].text(), "Installed")
+            # The way round the wait is what the page starts with.
+            columns = window._shortcut_buttons["pause"][0].parentWidget()
+            while not isinstance(columns, widgets.Columns):
+                columns = columns.parentWidget()
+            keys = next(cell for cell in columns.order if cell.isAncestorOf(box))
+            self.assertEqual(columns.order.index(keys), 1)
         modal.assert_not_called()
         self.assertEqual(told, [True])
         # Saved by the install itself: nothing is left for Apply.
@@ -1952,6 +1956,13 @@ class Overlay(DikteTest):
         levels = list(widget.levels)
         widget._tick()
         self.assertEqual(widget.levels, levels)
+        # Flat, whatever came in before the pause.
+        shots = []
+        for level in (0.0, 0.8):
+            widget.levels = [level] * len(levels)
+            shots.append(widget.grab().toImage())
+        self.assertEqual(*shots)
+        widget.levels = list(levels)
         widget.set_paused(False)
         widget._tick()
         self.assertNotEqual(widget.levels, levels)
@@ -3885,8 +3896,60 @@ class FieldParts(DikteTest):
         self.assertGreater(button.y(), zone.title.geometry().bottom())
         for part in (zone.badge, button):
             self.assertAlmostEqual(part.geometry().center().x(), zone.rect().center().x(), delta=1)
+        # With a file in it there is nothing left to aim at.
+        zone.set_loaded(True)
+        self.assertLessEqual(zone.maximumHeight(), 180)
+        zone.set_loaded(False)
+        self.assertEqual(zone.maximumHeight(), zone.TALL)
         zone.set_tall(False)
         self.assertLessEqual(zone.maximumHeight(), 180)
+
+
+    def test_a_page_keeps_its_width_when_the_scroll_bar_comes(self):
+        inside = QWidget()
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setWidget(inside)
+        theme.apply(area)
+        widgets.SteadyBar(area)
+        self.shown(area, 400, 300)
+        widths = []
+        for height in (100, 900, 100):
+            inside.setMinimumHeight(height)
+            for _ in range(5):
+                QApplication.processEvents()
+            self.assertEqual(area.verticalScrollBar().isVisible(), height > 300)
+            widths.append(inside.width())
+        self.assertEqual(widths, widths[:1] * 3)
+
+    def test_a_paused_meter_is_flat_whatever_came_before(self):
+        meter = self.shown(widgets.LevelMeter(), 300, 26)
+        shots = {}
+        for role in ("rec", "warn"):
+            meter.set_role(role)
+            shots[role] = []
+            for level in (0.0, 0.8):
+                meter.set_levels([level] * 22)
+                shots[role].append(meter.grab().toImage())
+        self.assertNotEqual(*shots["rec"])
+        self.assertEqual(*shots["warn"])
+
+    def test_a_model_box_shows_the_name_and_keeps_the_id(self):
+        box = QComboBox()
+        box.setEditable(True)
+        box.addItems(["google/gemini-3.5-flash-lite", "my-own"])
+        names = widgets.ModelNames(box)
+        self.shown(box, 300)
+        self.assertEqual(names.name(), "Gemini 3.5 Flash Lite")
+        self.assertEqual(box.currentText(), "google/gemini-3.5-flash-lite")
+        # Typing works on what is sent.
+        QTest.keyClick(box.lineEdit(), Qt.Key.Key_End)
+        self.assertEqual(names.name(), "")
+        QTest.keyClicks(box.lineEdit(), "-2")
+        self.assertEqual(box.currentText(), "google/gemini-3.5-flash-lite-2")
+        box.setCurrentIndex(0)
+        box.activated.emit(0)
+        self.assertEqual(names.name(), "Gemini 3.5 Flash Lite")
 
 
 class ColumnsGrid(DikteTest):
@@ -3926,6 +3989,32 @@ class ColumnsGrid(DikteTest):
         tops = [box.y() for box in (a, c, b, d)]
         self.assertEqual(tops, sorted(tops))
         self.assertEqual(len({box.x() for box in (a, b, c, d)}), 1)
+
+    def test_a_page_that_shows_whole_in_one_column_stays_one(self):
+        a, b = self.sections(3, 3)
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        columns = widgets.Columns([(a, b)], single=600)
+        layout.addWidget(columns)
+        layout.addStretch(1)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        self.addCleanup(area.deleteLater)
+        area.setWidget(page)
+        area.resize(1200, 900)
+        area.show()
+        self.addCleanup(area.hide)
+        for _ in range(8):
+            QApplication.processEvents()
+        self.assertFalse(columns.wide)
+        self.assertLessEqual(a.width(), 601)
+        self.assertAlmostEqual(a.mapTo(page, a.rect().center()).x(), page.width() / 2, delta=8)
+        # Too tall to be seen whole: side by side after all.
+        area.resize(1200, 260)
+        for _ in range(8):
+            QApplication.processEvents()
+        self.assertTrue(columns.wide)
+        self.assertGreater(b.x(), a.x())
 
     def test_the_sections_can_be_paired_another_way(self):
         a, b, c = self.sections(4, 1, 1)
