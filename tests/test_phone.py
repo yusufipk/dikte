@@ -52,6 +52,9 @@ class Payload(DikteTest):
         conf = self.config(transcribe_provider="custom", transcribe_custom_preset="gemini",
                            gemini_api_key="x")
         self.assertNotIn("t", decode(phone.link(conf)))
+        # AssemblyAI hears it on a path of its own.
+        conf = self.config(transcribe_provider="assemblyai", assemblyai_api_key="x")
+        self.assertNotIn("t", decode(phone.link(conf)))
 
     def test_a_step_without_its_key_or_on_localhost_is_not_sent(self):
         # It would wipe a phone setting that works.

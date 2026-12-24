@@ -44,6 +44,9 @@ REQUESTY = api.Target("requesty", "Requesty", "rqsty-test",
                       api.REQUESTY_URL, "openai/gpt-4o-transcribe")
 GEMINI = api.Target("gemini", "Google AI Studio", "AIza-test", api.GEMINI_URL,
                     "gemini-3.5-flash-lite")
+ASSEMBLYAI = api.Target("custom", "AssemblyAI", "aai-test",
+                        api.PRESETS["assemblyai"].base_url, "AssemblyAI",
+                        preset="assemblyai")
 
 
 class TimestampModel(unittest.TestCase):
@@ -609,6 +612,134 @@ class GeminiTranscribe(DikteTest):
         with fake_urlopen(gemini_reply("hi")) as calls, \
                 self.assertRaises(api.ApiError):
             api.transcribe_speakers(GEMINI, self.wav)
+        self.assertEqual(calls, [])
+
+
+class AssemblyAITranscribe(DikteTest):
+    """AssemblyAI's Dictation API: a path, a key header and fields of its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.wav = make_wav(self.path("clip.wav"), speech(0.2))
+
+    def sent_config(self, request):
+        """What was asked for, past the quick rewrite every request names."""
+        config = json.loads(multipart_fields(request)["config"])
+        self.assertEqual(config.pop("rewrite_mode"), "fast")
+        return config
+
+    def test_the_recording_goes_to_its_own_path_with_the_bare_key(self):
+        with fake_urlopen({"text": "merhaba dünya"}) as calls:
+            self.assertEqual(api.transcribe(ASSEMBLYAI, self.wav), "merhaba dünya")
+        self.assertEqual(calls[0].full_url,
+                         "https://dictation.assemblyai.com/v1/transcribe")
+        # Unredirected, so the key stays with the endpoint it was typed for.
+        self.assertEqual(calls[0].unredirected_hdrs["Authorization"], "aai-test")
+
+    def test_the_parts_are_the_config_and_then_the_audio(self):
+        with fake_urlopen({"text": "hi"}) as calls:
+            api.transcribe(ASSEMBLYAI, self.wav)
+        # An unknown field is refused, so no model or response_format goes along.
+        self.assertEqual(list(multipart_fields(calls[0])), ["config"])
+        self.assertEqual(self.sent_config(calls[0]), {})
+        body = calls[0].data
+        config = body.index(b'name="config"\r\nContent-Type: application/json\r\n\r\n')
+        audio = body.index(b'name="audio"; filename="clip.wav"\r\n'
+                           b'Content-Type: audio/wav\r\n\r\nRIFF')
+        self.assertLess(config, audio)
+
+    def test_an_mp3_is_labelled_as_one(self):
+        mp3 = self.path("clip.mp3")
+        mp3.write_bytes(b"ID3fake")
+        with fake_urlopen({"text": "hi"}) as calls:
+            api.transcribe(ASSEMBLYAI, str(mp3))
+        self.assertIn(b"Content-Type: audio/mpeg\r\n\r\nID3fake", calls[0].data)
+
+    def test_the_words_as_spoken_are_taken_and_never_the_rewrite(self):
+        reply = {"text": "um hello", "llm_response": "Hello.", "words": []}
+        with fake_urlopen(reply):
+            self.assertEqual(api.transcribe(ASSEMBLYAI, self.wav), "um hello")
+        with fake_urlopen({"text": "", "llm_response": "Hello."}), \
+                self.assertRaises(api.ApiError) as caught:
+            api.transcribe(ASSEMBLYAI, self.wav)
+        self.assertIn("empty", str(caught.exception))
+
+    def test_the_language_is_a_list_and_auto_sends_none(self):
+        with fake_urlopen({"text": "hi"}) as calls:
+            api.transcribe(ASSEMBLYAI, self.wav, language="tr")
+            api.transcribe(ASSEMBLYAI, self.wav, language="auto")
+            self.assertEqual(api.transcribe_detected(ASSEMBLYAI, self.wav, language="auto"),
+                             ("hi", ""))
+        self.assertEqual(self.sent_config(calls[0]), {"language_codes": ["tr"]})
+        self.assertEqual(self.sent_config(calls[1]), {})
+        self.assertEqual(self.sent_config(calls[2]), {})
+
+    def test_the_personal_dictionary_goes_as_separate_terms(self):
+        conf = self.config(transcribe_prompt="Paraşüt, OpenFrame\n\nClaude Code, Paraşüt,")
+        with fake_urlopen({"text": "hi"}) as calls:
+            api.transcribe(ASSEMBLYAI, self.wav, prompt=conf.dictionary_hint())
+            api.transcribe(ASSEMBLYAI, self.wav, prompt=" \n")
+        self.assertEqual(self.sent_config(calls[0]),
+                         {"keyterms_prompt": ["Paraşüt", "OpenFrame", "Claude Code"]})
+        self.assertEqual(self.sent_config(calls[1]), {})
+
+    def test_a_dictionary_over_the_limit_is_cut_rather_than_refused(self):
+        many = ", ".join(f"term{n}" for n in range(150))
+        long = ", ".join(letter * 3000 for letter in "abc")
+        with fake_urlopen({"text": "hi"}) as calls:
+            api.transcribe(ASSEMBLYAI, self.wav, prompt=many)
+            api.transcribe(ASSEMBLYAI, self.wav, prompt=long)
+        self.assertEqual(self.sent_config(calls[0])["keyterms_prompt"],
+                         [f"term{n}" for n in range(100)])
+        self.assertEqual(self.sent_config(calls[1])["keyterms_prompt"],
+                         ["a" * 3000, "b" * 3000])
+
+    def test_no_key_is_said_before_anything_is_sent(self):
+        with fake_urlopen({"text": "hi"}) as calls, \
+                self.assertRaises(api.ApiError) as caught:
+            api.transcribe(ASSEMBLYAI._replace(api_key=""), self.wav)
+        self.assertEqual(calls, [])
+        self.assertIn("AssemblyAI", str(caught.exception))
+
+    def test_both_shapes_of_error_are_read(self):
+        refused = '{"status": 400, "title": "Bad Request", "detail": "Audio too short"}'
+        busy = '{"error": "At capacity", "error_code": "capacity_exceeded"}'
+        for status, body, said, retryable in ((400, refused, "HTTP 400: Audio too short", False),
+                                              (503, busy, "HTTP 503: At capacity", True)):
+            with self.subTest(status=status), fake_urlopen(http_error(status, body)), \
+                    self.assertRaises(api.ApiError) as caught:
+                api.transcribe(ASSEMBLYAI, self.wav)
+            self.assertEqual(str(caught.exception), f"AssemblyAI: {said}")
+            self.assertEqual(caught.exception.retryable, retryable)
+
+    def test_segment_times_and_speakers_are_refused_rather_than_made_up(self):
+        self.assertFalse(api.gives_times("custom", "assemblyai"))
+        with fake_urlopen({"text": "hi"}) as calls:
+            for call in (api.transcribe_segments, api.transcribe_speakers):
+                with self.subTest(call=call.__name__), \
+                        self.assertRaises(api.ApiError) as caught:
+                    call(ASSEMBLYAI, self.wav)
+                self.assertIn("AssemblyAI", str(caught.exception))
+        self.assertEqual(calls, [])
+
+    def test_the_key_is_checked_with_a_moment_of_silence(self):
+        """Silence comes back with no words in it, and the key still works."""
+        base = api.PRESETS["assemblyai"].base_url
+        with fake_urlopen({"text": ""}) as calls:
+            self.assertEqual(api.preset_models("assemblyai", "aai-test", base,
+                                               test_key=True), [])
+        self.assertEqual(calls[0].full_url, f"{base}/transcribe")
+        self.assertEqual(calls[0].get_header("Authorization"), "aai-test")
+        with fake_urlopen(http_error(401, '{"status": 401, "detail": "Invalid API key"}')), \
+                self.assertRaises(api.ApiError) as caught:
+            api.preset_models("assemblyai", "wrong", base, test_key=True)
+        self.assertEqual(caught.exception.status, 401)
+        self.assertIn("AssemblyAI rejected the API key", str(caught.exception))
+
+    def test_there_is_no_model_list_to_ask_for(self):
+        with fake_urlopen({"data": []}) as calls, self.assertRaises(api.ApiError):
+            api.preset_models("assemblyai", "aai-test", ASSEMBLYAI.base_url,
+                              transcription=True)
         self.assertEqual(calls, [])
 
 

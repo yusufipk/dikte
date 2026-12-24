@@ -354,6 +354,8 @@ TR = {
     "Custom server": "Özel sunucu",
     "Custom server address": "Özel sunucu adresi",
     "Address": "Adres",
+    "Connection works.": "Bağlantı tamam.",
+    "{service} offers no choice of model.": "{service} model seçimi sunmuyor.",
     "Connection works. {count} models visible.":
         "Bağlantı tamam. {count} model görünüyor.",
     "Empty: the server's default model": "Boş: sunucunun varsayılan modeli",

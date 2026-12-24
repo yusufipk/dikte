@@ -43,9 +43,9 @@ def _step(provider, url, key, model, key_optional=False):
 
 def _custom(target, role):
     """A Custom server target as the phone stores it, or None."""
-    # Google AI Studio takes audio only inside a chat message, which the phone
-    # does not send.
-    if role == "transcribe" and target.preset == "gemini":
+    # Google AI Studio takes audio only inside a chat message and AssemblyAI on
+    # a path of its own, neither of which the phone sends.
+    if role == "transcribe" and target.preset in ("gemini", "assemblyai"):
         return None
     named = NAMED.get(target.preset)
     return _step(named or "CUSTOM", target.base_url, target.api_key, target.model,

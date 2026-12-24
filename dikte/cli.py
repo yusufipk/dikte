@@ -563,6 +563,10 @@ def _coerce(key, raw):
     if (key in ("transcribe_provider", "transcribe_custom_preset") and raw in cfg.ALIASES
             and not cfg.PRESETS[raw].transcription):
         raise ValueError(f"{cfg.PRESETS[raw].service} does not support transcription.")
+    if (key in ("cleanup_provider", "cleanup_custom_preset", "assistant_provider",
+                "assistant_custom_preset")
+            and raw in cfg.ALIASES and not cfg.PRESETS[raw].chat):
+        raise ValueError(f"{cfg.PRESETS[raw].service} only does transcription.")
     default = cfg.DEFAULTS[key]
     if isinstance(default, bool):
         lowered = raw.strip().lower()
@@ -785,8 +789,9 @@ def _catalog(conf, name, transcription=False, test_key=False):
     if name == "openrouter":
         return api.openrouter_models(conf.openrouter_key(), transcription=transcription)
     if name == "custom" or name in cfg.ALIASES:
-        role = "transcribe" if transcription else "cleanup"
-        conf[f"{role}_custom_preset"] = "other" if name == "custom" else name
+        preset = "other" if name == "custom" else name
+        role = "transcribe" if transcription or not cfg.PRESETS[preset].chat else "cleanup"
+        conf[f"{role}_custom_preset"] = preset
         target = conf.custom_target(role)
         # Reject a chat-only alias before role validation falls back to Other.
         if transcription and name in cfg.ALIASES and not cfg.PRESETS[name].transcription:
@@ -821,7 +826,9 @@ def cmd_test_key(opts):
                 message = api.openrouter_key_status(conf.openrouter_key())
             else:
                 count = len(_catalog(conf, name, test_key=True))
-                message = f"connection works, {count} models visible"
+                message = "connection works"
+                if name not in cfg.ALIASES or cfg.PRESETS[name].catalog != "none":
+                    message += f", {count} models visible"
             results[name] = {"ok": True, "message": message}
         except api.ApiError as exc:
             results[name] = {"ok": False, "message": str(exc)}
@@ -1236,7 +1243,9 @@ def build_parser():
     ask = leaf(subs, "ask", "put a command to the agent")
     ask.add_argument("text", nargs="*", help="the command; read from stdin, or "
                                              "recorded when there is none")
-    ask.add_argument("--provider", choices=(*assistant.PROVIDERS, *cfg.ALIASES),
+    ask.add_argument("--provider",
+                     choices=(*assistant.PROVIDERS,
+                              *(name for name in cfg.ALIASES if cfg.PRESETS[name].chat)),
                      help="just for this run")
     ask.add_argument("--model", help="just for this run")
     ask.add_argument("--dir", help="working directory, just for this run")

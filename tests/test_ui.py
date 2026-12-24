@@ -76,6 +76,7 @@ CHANGED = {
     "gemini_api_key": "AIza-test-key",
     "deepseek_api_key": "sk-deepseek-test-key",
     "requesty_api_key": "rqsty-test-key",
+    "assemblyai_api_key": "aai-test-key",
     "transcribe_provider": "openrouter",
     "transcribe_model": "whisper-1",
     "groq_transcribe_model": "whisper-large-v3",
@@ -602,11 +603,14 @@ class Settings(DikteTest):
             window._select_data(getattr(window, f"{role}_provider"), "custom")
             widgets = window._preset_widgets[role]
             self.assertFalse(getattr(window, f"{role}_custom_box").isHidden())
-            for name in cfg.PRESETS:
+            chats = [name for name, who in cfg.PRESETS.items() if who.chat]
+            self.assertEqual([widgets["preset"].itemData(i)
+                              for i in range(widgets["preset"].count())], chats)
+            for name in chats:
                 window._select_data(widgets["preset"], name)
                 self.assertEqual(widgets["url"].isReadOnly(), name != "other")
                 window._preset_model(role).setCurrentText(f"{role}-{name}")
-            for name in cfg.PRESETS:
+            for name in chats:
                 window._select_data(widgets["preset"], name)
                 self.assertEqual(window._preset_model(role).currentText(), f"{role}-{name}")
         for role in ("cleanup", "assistant"):
@@ -625,7 +629,7 @@ class Settings(DikteTest):
         for role in ("transcribe", "cleanup", "assistant"):
             widgets = window._preset_widgets[role]
             for name, who in cfg.PRESETS.items():
-                if role == "transcribe" and not who.transcription:
+                if not (who.transcription if role == "transcribe" else who.chat):
                     continue
                 with self.subTest(role=role, preset=name):
                     window._select_data(widgets["preset"], name)
@@ -654,6 +658,26 @@ class Settings(DikteTest):
         window._select_data(window.transcribe_provider, "openai")
         self.assertFalse(window.refresh_transcribe_models.isHidden())
 
+    def test_assemblyai_hides_the_model_row_and_says_it_gives_no_times(self):
+        window = self.window(self.config(transcribe_provider="assemblyai",
+                                         assemblyai_api_key="aai-test"))
+        presets = window._preset_widgets["transcribe"]["preset"]
+        self.assertEqual(presets.currentText(), "AssemblyAI")
+        self.assertFalse(window.stt_form.isRowVisible(window.transcribe_model_row))
+        self.assertIn("no timestamps", window.transcribe_status.text())
+        self.assertFalse(window.file_timestamps.isEnabled())
+        window._select_data(presets, "groq")
+        self.assertTrue(window.stt_form.isRowVisible(window.transcribe_model_row))
+        window._select_data(presets, "assemblyai")
+        window._select_data(window.transcribe_provider, "openai")
+        self.assertTrue(window.stt_form.isRowVisible(window.transcribe_model_row))
+
+    def test_assemblyai_key_test_does_not_count_models(self):
+        with mock.patch.object(settings_ui.api, "preset_models", return_value=[]) as check:
+            self.assertEqual(settings_ui.key_check("assemblyai", "aai-test", "https://a.test/v1"),
+                             "Connection works.")
+        self.assertTrue(check.call_args.kwargs["test_key"])
+
     def test_selected_gateway_catalog_is_fetched_once_at_open(self):
         window = self.window(self.config(transcribe_provider="groq", cleanup_provider="groq",
                                          groq_api_key="gateway-key", requesty_api_key="unused-key"))
@@ -667,7 +691,7 @@ class Settings(DikteTest):
 
     def test_preset_catalogs_refill_only_the_matching_chat_boxes(self):
         window = self.window(self.config(cleanup_model="keep-me"))
-        for name in cfg.PRESETS:
+        for name in (name for name, who in cfg.PRESETS.items() if who.chat):
             for role in ("cleanup", "assistant"):
                 window._select_data(window._preset_widgets[role]["preset"], name)
                 window._preset_model(role).setCurrentText("typed-model")

@@ -10,11 +10,17 @@ from tests.test_api import GROQ, REQUESTY, GEMINI, multipart_fields
 from tests.test_cli import captured
 
 
+def offers(name, role):
+    """Whether a preset can do this job at all."""
+    who = cfg.PRESETS[name]
+    return who.transcription if role == "transcribe" else who.chat
+
+
 class Migration(DikteTest):
     def test_load_and_save_migrate_every_supported_legacy_role(self):
         for role in ("transcribe", "cleanup", "assistant"):
             for name in cfg.ALIASES:
-                if role == "transcribe" and not cfg.PRESETS[name].transcription:
+                if not offers(name, role):
                     continue
                 with self.subTest(role=role, preset=name):
                     setting = cfg.model_setting(role, name)
@@ -35,12 +41,13 @@ class Migration(DikteTest):
             for name in cfg.ALIASES:
                 with self.subTest(role=role, preset=name):
                     opts = cli.build_parser().parse_args(["config", "set", f"{role}_provider", name])
-                    unsupported = role == "transcribe" and not cfg.PRESETS[name].transcription
+                    unsupported = not offers(name, role)
                     before = cfg.Config().data.copy()
                     with captured() as (out, err), mock.patch.object(cli.ipc, "send") as reload:
                         self.assertEqual(opts.func(opts), 2 if unsupported else 0)
                     if unsupported:
-                        self.assertIn("does not support transcription", err.getvalue())
+                        self.assertIn("does not support transcription" if role == "transcribe"
+                                      else "only does transcription", err.getvalue())
                         self.assertEqual(cfg.Config().data, before)
                         reload.assert_not_called()
                         continue
@@ -51,16 +58,19 @@ class Migration(DikteTest):
     def test_environment_keys_and_legacy_endpoint_overrides_survive(self):
         for name in cfg.ALIASES:
             with self.subTest(preset=name):
-                conf = self.config(cleanup_provider=name)
+                role = "cleanup" if offers(name, "cleanup") else "transcribe"
+                conf = self.config(**{f"{role}_provider": name})
                 who = cfg.PRESETS[name]
                 conf[f"{name}_base_url"] = "https://example.invalid/v1"
                 with mock.patch.dict(os.environ, {who.key.upper(): "env-key"}):
-                    target = conf.custom_target("cleanup")
+                    target = conf.custom_target(role)
                 self.assertEqual(target.api_key, "env-key")
                 self.assertEqual(target.base_url, "https://example.invalid/v1")
 
     def test_ask_provider_aliases_use_custom_and_keep_model_overrides(self):
         for name in cfg.ALIASES:
+            if not offers(name, "assistant"):
+                continue
             with self.subTest(preset=name):
                 opts = cli.build_parser().parse_args(["ask", "hello", "--provider", name,
                                                        "--model", "chosen-model"])
@@ -140,6 +150,8 @@ class Migration(DikteTest):
 class WireCompatibility(DikteTest):
     def test_cleanup_payload_and_headers_match_legacy_providers_at_every_effort(self):
         for name in cfg.ALIASES:
+            if not offers(name, "cleanup"):
+                continue
             for effort in ("", "none", "minimal", "low", "medium", "high", "xhigh", "max"):
                 with self.subTest(preset=name, effort=effort):
                     who = cfg.PRESETS[name]
@@ -173,6 +185,8 @@ class WireCompatibility(DikteTest):
 
     def test_catalog_dispatch_preserves_each_legacy_fetcher(self):
         for name, who in cfg.PRESETS.items():
+            if who.catalog == "none":
+                continue
             fetcher = {"managed": "requesty_models", "gemini": "gemini_models",
                        "custom": "custom_models", "audio": "custom_models"}.get(who.catalog, "openai_models")
             with self.subTest(preset=name), mock.patch.object(api, fetcher, return_value=["model"]) as fetch:
@@ -202,6 +216,8 @@ class WireCompatibility(DikteTest):
 
     def test_agent_chat_presets_route_to_their_key_model_and_endpoint(self):
         for name, who in cfg.PRESETS.items():
+            if not who.chat:
+                continue
             with self.subTest(preset=name):
                 conf = self.config(assistant_provider="custom", assistant_custom_preset=name,
                                    custom_base_url="http://localhost:8000/v1")
@@ -259,6 +275,14 @@ class WireCompatibility(DikteTest):
         for key in ("transcribe_provider", "transcribe_custom_preset"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 cli._coerce(key, "deepseek")
+
+    def test_a_transcription_only_preset_is_refused_for_the_chat_jobs(self):
+        for role in ("cleanup", "assistant"):
+            for key in (f"{role}_provider", f"{role}_custom_preset"):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    cli._coerce(key, "assemblyai")
+        with captured(), self.assertRaises(SystemExit):
+            cli.build_parser().parse_args(["ask", "hello", "--provider", "assemblyai"])
 
     def test_switching_custom_endpoints_does_not_forward_conversation(self):
         conf = self.config(assistant_provider="custom", custom_base_url="http://localhost:8000/v1")

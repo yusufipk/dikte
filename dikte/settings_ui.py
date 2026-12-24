@@ -1165,6 +1165,8 @@ def key_check(provider, key, base=""):
                  count=len(api.openai_models(key, base)))
     name = "other" if provider == "custom" else provider
     count = len(api.preset_models(name, key, base, test_key=True))
+    if cfg.PRESETS[name].catalog == "none":
+        return t("Connection works.")
     if cfg.PRESETS[name].catalog == "audio":
         return t("Connection works. {count} audio models visible.", count=count)
     return t("Connection works. {count} models visible.", count=count)
@@ -2155,6 +2157,8 @@ class SettingsWindow(QDialog):
         combo.setToolTip(t("Empty: the server's default model") if name == "other" else "")
         if role == "transcribe":
             self.refresh_transcribe_models.setVisible(name != "requesty")
+            self.stt_form.setRowVisible(self.transcribe_model_row,
+                                        cfg.PRESETS[name].catalog != "none")
 
     def _load_preset_models(self, role):
         self._share_preset_key(role)

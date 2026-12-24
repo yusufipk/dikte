@@ -15,6 +15,7 @@ class Preset:
     catalog: str = "openai"
     attribution: bool = False
     audio_chat: bool = False
+    dictation_api: bool = False
 
 
 PRESETS = {
@@ -26,6 +27,9 @@ PRESETS = {
     "gemini": Preset("Google AI Studio", "https://generativelanguage.googleapis.com/v1beta/openai",
                      "gemini_api_key", transcription=True, timing="none",
                      reasoning="gemini", catalog="gemini", audio_chat=True),
+    "assemblyai": Preset("AssemblyAI", "https://dictation.assemblyai.com/v1",
+                         "assemblyai_api_key", transcription=True, chat=False,
+                         timing="none", catalog="none", dictation_api=True),
     "deepseek": Preset("DeepSeek", "https://api.deepseek.com", "deepseek_api_key",
                        reasoning="deepseek"),
     "opencode": Preset("OpenCode Go", "https://opencode.ai/zen/go/v1", "opencode_api_key",

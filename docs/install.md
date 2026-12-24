@@ -94,7 +94,7 @@ Choose speech-to-text and cleanup providers, models and reasoning effort in Sett
 | Speech to text | OpenAI, OpenRouter, Custom server presets | Local model |
 | Cleanup and agent | OpenRouter, Custom server presets | Local cleanup; Claude Code, Codex or Antigravity CLI |
 
-Empty key fields use `OPENAI_API_KEY`, `OPENROUTER_API_KEY` or the preset variable (`GROQ_API_KEY`, `REQUESTY_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENCODE_API_KEY`). Gateway presets keep existing keys and model settings. Old provider names remain CLI aliases and migrate to Custom server on load. Other uses `CUSTOM_API_KEY` and an editable address.
+Empty key fields use `OPENAI_API_KEY`, `OPENROUTER_API_KEY` or the preset variable (`GROQ_API_KEY`, `REQUESTY_API_KEY`, `GEMINI_API_KEY`, `ASSEMBLYAI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENCODE_API_KEY`). Gateway presets keep existing keys and model settings. Old provider names remain CLI aliases and migrate to Custom server on load. Other uses `CUSTOM_API_KEY` and an editable address.
 
 Settings and any keys entered in the app are saved in `config.json`: under
 `~/.config/dikte` on Linux (or `$XDG_CONFIG_HOME/dikte` when set),

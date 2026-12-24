@@ -455,6 +455,9 @@ DEFAULTS = {
     # Google's OpenAI-compatible endpoint. It has no /audio/transcriptions, so
     # api.py sends dictation there as audio inside a chat request.
     "gemini_base_url": PRESETS["gemini"].base_url,
+    "assemblyai_api_key": "",
+    # https://dictation.eu.assemblyai.com/v1 keeps the requests in the EU.
+    "assemblyai_base_url": PRESETS["assemblyai"].base_url,
     "deepseek_api_key": "",
     "deepseek_base_url": PRESETS["deepseek"].base_url,
     "opencode_api_key": "",
@@ -837,9 +840,14 @@ class Config:
         name = self.custom_preset(role)
         preset = PRESETS[name]
         setting = "custom_base_url" if name == "other" else f"{name}_base_url"
+        model = self[model_setting(role, name)].strip()
+        if preset.catalog == "none":
+            # Nothing to choose and nothing sent: the service's own name is
+            # what the history and the home page show in the model's place.
+            model = model or preset.service
         return api.Target("custom", t("Custom server") if name == "other" else preset.service,
                           self.api_key(preset.key), self.get(setting, preset.base_url).strip(),
-                          self[model_setting(role, name)].strip(), "", name)
+                          model, "", name)
 
     def get(self, key, default=None):
         return self.data.get(key, DEFAULTS.get(key, default))

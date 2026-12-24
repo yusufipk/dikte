@@ -14,6 +14,10 @@ asks for the words and nothing else, and what comes back has none of the segment
 times a subtitle file or a meeting transcript is built out of. Those runs are
 refused for it rather than handed times that were made up.
 
+AssemblyAI is another, through its Dictation API: one multipart request to a path
+of its own, the key sent without "Bearer", the options as a JSON part, no model
+to choose and no times in the answer either.
+
 What is on this machine has no key, and its base URL is not known until a server
 is up, which is the one thing this module has to fill in for it.
 
@@ -35,6 +39,7 @@ import re
 import secrets
 import socket
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -575,6 +580,9 @@ def _extract_error(body):
         return err.get("message") or json.dumps(err)[:300]
     if isinstance(err, str):
         return err
+    detail = payload.get("detail")
+    if isinstance(detail, str) and detail:
+        return detail   # AssemblyAI's {"status", "title", "detail"}
     return body[:300]
 
 
@@ -625,15 +633,23 @@ def _first_choice(data):
     return choices[0]
 
 
-def _multipart(fields, file_field, file_path):
-    """Build a multipart/form-data body; returns (body, content-type)."""
+def _multipart(fields, file_field, file_path, types=None):
+    """Build a multipart/form-data body; returns (body, content-type).
+
+    `types` names the content type of a part, by the part's name, where the
+    server reads it: a field otherwise carries none, and the file its usual one.
+    """
+    types = types or {}
     boundary = "----dikte" + secrets.token_hex(16)
     out = bytearray()
     for name, value in fields:
         if value is None or value == "":
             continue
         out += f"--{boundary}\r\n".encode()
-        out += f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
+        out += f'Content-Disposition: form-data; name="{name}"\r\n'.encode()
+        if name in types:
+            out += f"Content-Type: {types[name]}\r\n".encode()
+        out += b"\r\n"
         out += str(value).encode("utf-8") + b"\r\n"
 
     filename = os.path.basename(file_path)
@@ -641,8 +657,8 @@ def _multipart(fields, file_field, file_path):
     # guess_type answers from the registry and differs machine to machine.
     known = {".wav": "audio/x-wav", ".mp3": "audio/mpeg"}
     extension = os.path.splitext(filename)[1].lower()
-    ctype = (known.get(extension) or mimetypes.guess_type(filename)[0]
-             or "application/octet-stream")
+    ctype = (types.get(file_field) or known.get(extension)
+             or mimetypes.guess_type(filename)[0] or "application/octet-stream")
     with open(file_path, "rb") as fh:
         payload = fh.read()
     out += f"--{boundary}\r\n".encode()
@@ -657,13 +673,14 @@ def _multipart(fields, file_field, file_path):
 
 def _headers(provider, api_key, content_type=None, preset=""):
     headers = {"User-Agent": USER_AGENT}
+    who = capabilities(provider, preset)
     # A server on this machine has nothing to authorise, and sending it a
     # bearer token would only be a made-up one.
     if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+        headers["Authorization"] = (api_key if who and who.dictation_api
+                                    else f"Bearer {api_key}")
     if content_type:
         headers["Content-Type"] = content_type
-    who = capabilities(provider, preset)
     if provider == "openrouter" or (who and who.attribution):
         # What OpenRouter attributes the calls to on its app leaderboard.
         # Requesty takes the same two.
@@ -1132,6 +1149,72 @@ def _gemini_transcribe(target, audio_path, language, prompt, timeout, aborter,
     return " ".join(text for text in heard.texts if text)
 
 
+# What keyterms_prompt takes in one request; a longer list is refused whole.
+ASSEMBLYAI_MAX_TERMS = 100
+ASSEMBLYAI_MAX_TERM_CHARS = 8000
+
+
+def _assemblyai_terms(prompt):
+    """The dictionary hint as separate terms, as many as one request takes."""
+    terms, size = [], 0
+    for term in map(str.strip, re.split(r"[,\n]", prompt or "")):
+        if not term or term in terms:
+            continue
+        size += len(term)
+        if len(terms) == ASSEMBLYAI_MAX_TERMS or size > ASSEMBLYAI_MAX_TERM_CHARS:
+            break
+        terms.append(term)
+    return terms
+
+
+def _assemblyai_transcribe(target, audio_path, language, prompt, timeout, aborter):
+    """The recording heard by AssemblyAI's Dictation API ('' for silence)."""
+    if not target.api_key:
+        raise ApiError(t("{service} API key is empty. Add it in Settings.",
+                         service=target.service))
+    # The rewrite cannot be switched off and the reply waits for it, so the
+    # quicker of the two is asked for. It is not used, see below.
+    config = {"rewrite_mode": "fast"}
+    if language and language != "auto":
+        config["language_codes"] = [language]
+    terms = _assemblyai_terms(prompt)
+    if terms:
+        config["keyterms_prompt"] = terms
+    types = {"config": "application/json"}
+    if os.path.splitext(audio_path)[1].lower() == ".wav":
+        types["audio"] = "audio/wav"   # audio/x-wav is not on its list
+    body, ctype = _multipart([("config", json.dumps(config, ensure_ascii=False))],
+                             "audio", audio_path, types)
+    base = custom_base(target.base_url, target.service).rstrip("/")
+    try:
+        data = _request(f"{base}/transcribe", body,
+                        _headers(target.provider, target.api_key, ctype, target.preset),
+                        timeout=timeout, aborter=aborter)
+    except ApiError as exc:
+        raise explain(exc, target.service) from None
+    # The reply also carries `llm_response`, the same words already cleaned up.
+    # Cleanup is a step of Dikte's own, with the dictionary and the profile, so
+    # what is taken is the transcript as it was spoken.
+    return _expect_str(data.get("text"))
+
+
+def _assemblyai_key_check(target):
+    """Raise unless the key is accepted.
+
+    No endpoint answers for a key on its own, so a second of silence is
+    transcribed: a refused key is a 401, and any transcript, an empty one
+    included, is a key that works.
+    """
+    with tempfile.TemporaryDirectory(prefix="dikte-key-") as folder:
+        path = os.path.join(folder, "silence.wav")
+        with contextlib.closing(wave.open(path, "wb")) as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(16000)
+            out.writeframes(bytes(2 * 16000))
+        _assemblyai_transcribe(target, path, "", "", 30, None)
+
+
 def transcribe(target, audio_path, language="", prompt="", timeout=300, aborter=None,
                heard=None, *, mai_clean=False):
     """The words in the recording. `heard` is a Heard kept across retries."""
@@ -1139,6 +1222,9 @@ def transcribe(target, audio_path, language="", prompt="", timeout=300, aborter=
     if who and who.audio_chat:
         text = _gemini_transcribe(target, audio_path, language, prompt, timeout,
                                   aborter, heard)
+    elif who and who.dictation_api:
+        text = _assemblyai_transcribe(target, audio_path, language, prompt, timeout,
+                                      aborter)
     else:
         data = _transcribe_request(
             target, audio_path, language, prompt, "json", timeout=timeout,
@@ -1732,6 +1818,12 @@ def preset_models(preset, api_key, base_url, transcription=False, test_key=False
     who = PRESETS[preset]
     if transcription and not who.transcription:
         raise ApiError(t("{service} does not support transcription.", service=who.service))
+    if who.catalog == "none":
+        if not test_key:
+            raise ApiError(t("{service} offers no choice of model.", service=who.service))
+        _assemblyai_key_check(Target("custom", who.service, api_key, base_url, "",
+                                     preset=preset))
+        return []
     if test_key and who.catalog in ("audio", "managed"):
         return openai_models(api_key, base_url, who.service)
     if who.catalog == "managed":

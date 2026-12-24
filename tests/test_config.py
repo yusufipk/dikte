@@ -237,6 +237,21 @@ class TranscribeTarget(DikteTest):
         self.assertEqual(target.model, "openai/whisper-1")
         self.assertEqual(target.file_model, "")
 
+    def test_assemblyai_transcribes_only_and_goes_by_its_own_name(self):
+        conf = self.config(transcribe_provider="assemblyai", assemblyai_api_key="aai-test",
+                           cleanup_provider="custom", cleanup_custom_preset="assemblyai")
+        target = conf.transcribe_target()
+        self.assertEqual((target.provider, target.preset, target.api_key, target.base_url),
+                         ("custom", "assemblyai", "aai-test",
+                          "https://dictation.assemblyai.com/v1"))
+        # There is no model to name, and an empty one reads as one not chosen.
+        self.assertEqual((target.service, target.model), ("AssemblyAI", "AssemblyAI"))
+        self.assertTrue(conf.transcribe_ready())
+        self.assertEqual(conf.custom_preset("cleanup"), "other")
+        conf["assemblyai_api_key"] = ""
+        with mock.patch.dict(os.environ, {"ASSEMBLYAI_API_KEY": ""}):
+            self.assertFalse(conf.transcribe_ready())
+
     def test_requesty_when_it_is_picked(self):
         conf = self.config(transcribe_provider="requesty",
                            requesty_api_key="rqsty-test")

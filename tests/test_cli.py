@@ -609,6 +609,14 @@ class Providers(DikteTest):
         self.assertIn("requesty: connection works, 1 models visible", out)
         self.assertEqual(calls[0].full_url, "https://router.requesty.ai/v1/models")
 
+    def test_assemblyai_key_is_checked_without_counting_models(self):
+        self.write_config({"assemblyai_api_key": "aai-test"})
+        with fake_urlopen({"text": ""}) as calls:
+            code, out, _ = self.run_cmd(cli.cmd_test_key, which="assemblyai")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), "✓ assemblyai: connection works")
+        self.assertEqual(calls[0].get_header("Authorization"), "aai-test")
+
 
 class Updates(DikteTest):
     """`dikte update` looks, says what it found, and installs nothing."""
