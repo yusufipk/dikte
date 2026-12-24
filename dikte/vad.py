@@ -37,6 +37,13 @@ _CREDIT_WORDS = {"ceviri", "ve", "altyazi", "altyazilar", "mk", "m", "k"}
 _PUNCTUATION = re.compile(r"[^\w\s]", re.UNICODE)
 _SPACES = re.compile(r"\s+")
 
+# With its loud end at LOUD_DB or above, a recording is well past ordinary room
+# tone. Its floor is then either loud noise or, when nobody paused, the speech
+# itself, and a voice may never rise the whole margin above it. LOUD_MARGIN_DB
+# is enough there: a steady fan moves by a dB or two.
+LOUD_DB = -25.0
+LOUD_MARGIN_DB = 4.0
+
 
 def to_db(value):
     return 20 * math.log10(value) if value > 0 else -120.0
@@ -47,6 +54,15 @@ def _percentile(values, fraction):
         return 0.0
     index = min(len(values) - 1, max(0, int(len(values) * fraction)))
     return values[index]
+
+
+def _margin(speech_db, margin_db):
+    """How far above its own floor this recording's speech has to rise."""
+    if speech_db < LOUD_DB:
+        return margin_db
+    # Scaled, so that a margin set higher still asks for more, and never wider
+    # than a margin set lower.
+    return min(margin_db, max(LOUD_MARGIN_DB, margin_db * 0.4))
 
 
 def analyse(rms_values, chunk_seconds, margin_db=10.0):
@@ -61,7 +77,7 @@ def analyse(rms_values, chunk_seconds, margin_db=10.0):
     noise_db, speech_db = to_db(noise), to_db(speech)
 
     # Anything this far above the recording's own floor counts as voice.
-    gate_db = noise_db + margin_db
+    gate_db = noise_db + _margin(speech_db, margin_db)
     voiced = sum(1 for value in rms_values if to_db(value) >= gate_db)
 
     return {
@@ -86,6 +102,7 @@ def is_silent(stats, silence_db=-55.0, margin_db=10.0, min_voiced_seconds=0.3):
         return True
     # Only distrust flat dynamics near the floor; a loud, evenly-spoken
     # sentence legitimately has a narrow range.
+    margin_db = _margin(stats["speech_db"], margin_db)
     if stats["speech_db"] < silence_db + 12 and stats["dynamic_db"] < margin_db * 0.6:
         return True
     return False

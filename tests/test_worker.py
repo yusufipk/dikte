@@ -530,6 +530,22 @@ class Chain(ChainBase):
         run["transcribe_detected"].assert_not_called()
         self.assertIn("No speech", run["failures"][0])
 
+    def test_a_loud_recording_with_little_range_is_transcribed(self):
+        # -17.6 dBFS of noise, -13.1 of speech over it.
+        run = self.run_chain(rms=[0.132] * 30 + [0.222] * 30)
+        run["transcribe_detected"].assert_called_once()
+
+    def test_a_loud_drop_blames_the_noise_and_not_the_level(self):
+        run = self.run_chain(rms=[0.22] * 60)
+        run["transcribe_detected"].assert_not_called()
+        self.assertEqual(run["failures"],
+                         ["No speech above the background noise (-13 dB)"])
+
+    def test_the_configured_margin_reaches_the_silence_check(self):
+        self.conf["speech_margin_db"] = 3.0
+        run = self.run_chain(rms=[0.14] * 30 + [0.21] * 30)
+        run["transcribe_detected"].assert_called_once()
+
     def test_the_silence_check_can_be_switched_off(self):
         self.conf["skip_silent"] = False
         run = self.run_chain(rms=[0.00001] * 60)

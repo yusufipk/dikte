@@ -31,7 +31,8 @@ running.
 - **Silence never reaches the API.** Handed near-silence, a transcription model
   invents a sentence instead of returning nothing ("Thanks for watching", or in
   Turkish "Altyazı M.K."). A recording is dropped when nothing rose 10 dB above
-  *that recording's own* noise floor for at least 0.3 s, which is also what
+  *that recording's own* noise floor (4 dB when the recording is loud, -25 dBFS
+  or more at its loud end) for at least 0.3 s, which is also what
   removes steady fan noise however loud, or when its loud end sits below
   -55 dBFS. The indicator reports the level it measured, which is what you
   calibrate the threshold against.
