@@ -280,6 +280,55 @@ class IPv4Fallback(DikteTest):
         self.assertGreater(sock.timeouts[0], 5.0)
         self.assertEqual(sock.timeouts[-1], 60.0)
 
+    def test_the_last_address_gets_all_the_time_that_is_left(self):
+        """A slow link that needs more than the short attempt still connects."""
+        infos = [
+            _addrinfo(socket.AF_INET6, "2600:9000::1"),
+            _addrinfo(socket.AF_INET, "18.238.0.1"),
+        ]
+
+        def behavior(family, address, sock):
+            if address is not None and family == socket.AF_INET6:
+                return TimeoutError("timed out")
+            return None
+
+        for timeout, last in ((60.0, 50.0), (None, None)):
+            with self.subTest(timeout=timeout):
+                _, created = self._connect(
+                    infos, behavior, timeout=timeout, connect_timeout=5.0)
+                self.assertLessEqual(created[0].timeouts[0], 5.0)
+                if last is None:
+                    self.assertEqual(created[1].timeouts, [None])
+                else:
+                    self.assertGreater(created[1].timeouts[0], last)
+
+    def test_ipv6_that_failed_leaves_its_time_to_ipv4(self):
+        """The redirect after a fallback, and a host with IPv6 to spare."""
+        v6 = _addrinfo(socket.AF_INET6, "2600:9000::1")
+        v4 = _addrinfo(socket.AF_INET, "18.238.0.1")
+
+        def behavior(family, address, sock):
+            if address is not None and family == socket.AF_INET6:
+                return TimeoutError("timed out")
+            return None
+
+        for infos, state in (([v6, v4], {"prefer_ipv4": True}), ([v6, v6, v4], {})):
+            with self.subTest(state=state):
+                sock, _ = self._connect(
+                    infos, behavior, timeout=60.0, connect_timeout=5.0, state=state)
+                self.assertEqual(sock.family, socket.AF_INET)
+                self.assertGreater(sock.timeouts[0], 50.0)
+
+    def test_ipv4_is_cut_short_while_ipv6_may_still_work(self):
+        infos = [
+            _addrinfo(socket.AF_INET, "18.238.0.1"),
+            _addrinfo(socket.AF_INET6, "2600:9000::1"),
+        ]
+        sock, _ = self._connect(
+            infos, lambda *_: None, timeout=60.0, connect_timeout=5.0)
+        self.assertEqual(sock.family, socket.AF_INET)
+        self.assertLessEqual(sock.timeouts[0], 5.0)
+
     def test_ipv6_timeout_falls_back_to_ipv4_before_other_ipv6_records(self):
         infos = [
             _addrinfo(socket.AF_INET6, "2600:9000::1"),

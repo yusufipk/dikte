@@ -118,20 +118,26 @@ def _create_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT,
 
     last_error = None
     ipv6_failed = False
-    for af, socktype, proto, _, sa in addresses:
+    for index, (af, socktype, proto, _, sa) in enumerate(addresses):
         if should_stop is not None and should_stop():
             raise Stopped()
+        # With nothing worth trying after it, a slow link gets all the time
+        # that remains instead of one more short attempt. IPv6 that has already
+        # failed is not worth keeping time for while an IPv4 address is at hand.
+        rest = addresses[index + 1:]
+        last = not rest or (
+            af == socket.AF_INET and (prefer_ipv4 or ipv6_failed)
+            and all(info[0] == socket.AF_INET6 for info in rest))
         if deadline is not None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            attempt_timeout = (min(connect_timeout, remaining)
-                               if len(addresses) > 1 and connect_timeout is not None
-                               else remaining)
+            attempt_timeout = (remaining if last or connect_timeout is None
+                               else min(connect_timeout, remaining))
         elif effective_timeout == 0:
             attempt_timeout = 0
         else:
-            attempt_timeout = connect_timeout if len(addresses) > 1 else None
+            attempt_timeout = None if last else connect_timeout
 
         sock = None
         try:

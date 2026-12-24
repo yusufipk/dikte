@@ -31,6 +31,9 @@ from dikte import hub
 from tests.support import (DikteTest, fake_urlopen, http_error, json_body,
                            linux_only, url_error)
 
+# Taken before any test runs, because DikteTest swaps it for one that refuses.
+_BUILD_OPENER = urllib.request.build_opener
+
 
 def body(data, length=None):
     """What urlopen hands back for a download: a reader with a length header."""
@@ -215,6 +218,8 @@ class DownloadIPv4Fallback(Local):
         super().setUp()
         # Keep host proxy settings from diverting the synthetic loopback host.
         self.patch_attr(urllib.request, "getproxies", lambda: {})
+        # These requests end at a loopback server or a fake socket.
+        self.patch_attr(urllib.request, "build_opener", _BUILD_OPENER)
 
     def test_stalled_ipv6_falls_back_to_ipv4_and_stays_ipv4_across_redirect(self):
         payload = b"whisper model weights " * 256
