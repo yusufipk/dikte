@@ -1151,8 +1151,7 @@ TR = {
     # Local processing and verified device selection.
     "A specific graphics card can only be selected with Dikte's managed Vulkan program. Choose Automatic or Processor in Settings.": "Belirli bir ekran kartı yalnızca Dikte'nin yönettiği Vulkan programıyla seçilebilir. Ayarlar'dan Otomatik veya İşlemci'yi seç.",
     "Advanced": "Gelişmiş",
-    "Automatic (whisper.cpp default)": "Otomatik (whisper.cpp varsayılanı)",
-    "Automatic lets whisper.cpp choose a graphics card through Metal, CUDA, ROCm or Vulkan when its build supports one. Processor keeps all speech recognition on the CPU.": "Otomatik seçeneği, kullanılan derleme destekliyorsa Metal, CUDA, ROCm veya Vulkan üzerinden bir ekran kartını whisper.cpp'nin seçmesini sağlar. İşlemci seçeneğinde tüm konuşma tanıma işlemi CPU üzerinde yapılır.",
+    "On Linux with Dikte's own Vulkan build, Automatic prefers a dedicated graphics card that can load the model. Elsewhere whisper.cpp chooses, through Metal, CUDA, ROCm or Vulkan. Processor keeps all speech recognition on the CPU.": "Otomatik seçeneği, Linux'ta Dikte'nin kendi Vulkan derlemesiyle modeli yükleyebilen harici ekran kartını tercih eder. Diğer durumlarda seçimi Metal, CUDA, ROCm veya Vulkan üzerinden whisper.cpp yapar. İşlemci seçeneğinde tüm konuşma tanıma işlemi CPU üzerinde yapılır.",
     "CPU threads": "İşlemci iş parçacıkları",
     "CPU-thread limit available to this process: {count}. Automatic lets whisper.cpp choose. More threads are not always faster.": "Bu işlem için kullanılabilir iş parçacığı sınırı: {count}. Otomatik seçeneğinde sayıyı whisper.cpp belirler. Daha fazla iş parçacığı her zaman daha hızlı değildir.",
     "Custom program unavailable: {path}": "Özel program kullanılamıyor: {path}",
