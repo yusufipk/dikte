@@ -591,14 +591,15 @@ class Round4(HomeFixture):
                          "All set. Press Ctrl + Space in any program and start talking.")
         self.assertEqual(self.window.capture_error.text(), "")
 
-    def test_a_button_recording_stops_and_copies(self):
+    def test_a_button_recording_says_that_stopping_copies(self):
         def start():
             self.controller.state = "recording"
             self.controller.recording = True
         self.controller.start.side_effect = start
         self.window._capture()
-        self.assertEqual(self.window.capture_button.accessibleName(), "Stop and copy")
-        self.assertEqual(self.window.capture_action.text(), "Stop and copy")
+        self.assertEqual(self.window.capture_button.accessibleName(), "Stop")
+        self.assertEqual(self.window.capture_action.text(), "Stop")
+        self.assertEqual(self.window.capture_button.toolTip(), "Stopping here copies the text.")
 
     def test_a_failure_offers_its_own_retry(self):
         kept = cfg.RECORDINGS_DIR / "kept.wav"
@@ -690,13 +691,13 @@ class Round6(HomeFixture):
         self.record(from_button=True)
         self.assertEqual(self.window.capture_hint.text(), "Ctrl + Space to stop and copy")
 
-    def test_caption_tooltip_and_name_are_the_same_action(self):
+    def test_caption_and_name_are_one_word_and_the_outcome_is_the_tooltip(self):
         for from_button in (True, False):
             self.record(from_button)
             button = self.window.capture_button
             self.assertEqual(self.window.capture_action.text(), button.accessibleName())
-            self.assertEqual(button.toolTip(), button.accessibleName())
-            self.assertEqual(button.accessibleName(), "Stop and copy")
+            self.assertEqual(button.accessibleName(), "Stop")
+            self.assertEqual(button.toolTip(), "Stopping here copies the text.")
 
     def test_while_transcribing_the_hint_keeps_its_place(self):
         self.controller.state = "busy"
@@ -1389,7 +1390,12 @@ class EmptyLists(HomeFixture):
         self.assertTrue(self.settings.history_empty.isVisible())
         self.assertEqual(self.settings.history_empty.label.text(), "No recordings yet.")
         self.assertTrue(self.window.history_reader.isHidden())
-        self.assertTrue(self.settings.history_empty.button.isHidden())
+        # The way out of an empty list: the first dictation.
+        button = self.settings.history_empty.button
+        self.assertEqual(button.text(), "Start dictating")
+        button.click()
+        self.assertEqual(self.window.mode, "dictation")
+        self.controller.start.assert_called_once()
 
     def test_a_search_that_finds_nothing_can_be_cleared(self):
         cfg.append_history({"ts": "2026-11-08 10:00:00", "text": "An entry"})
@@ -1413,6 +1419,12 @@ class EmptyLists(HomeFixture):
         self.settle()
         self.assertTrue(self.settings.minutes_empty.isVisible())
         self.assertFalse(self.settings.minutes_view.isVisible())
+        # One button, and it stands where the list will be.
+        self.assertFalse(self.window.meeting_button.isVisible())
+        button = self.settings.minutes_empty.button
+        self.assertEqual((button.text(), button.objectName()), ("Record a meeting", "primary"))
+        button.click()
+        self.controller._toggle_meeting.assert_called_once_with()
 
 
 class Minutes(HomeFixture):
@@ -1469,7 +1481,7 @@ class Minutes(HomeFixture):
         page = self.window.mode_pages["meeting"]
         return [button for button in page.findChildren(QPushButton) if button.isVisible()]
 
-    def test_a_failed_meeting_says_why_and_offers_one_thing(self):
+    def test_a_failed_meeting_says_why_and_offers_what_can_solve_it(self):
         self.settings.meetings = SimpleNamespace(running_base="", busy=False)
         self.failed()
         notice = self.settings.minutes_notice.notice
@@ -1477,10 +1489,29 @@ class Minutes(HomeFixture):
         self.assertIn("Out of credit", notice.text())
         self.assertNotIn("HTTP", notice.text())
         self.assertIn("HTTP 402", notice.toolTip())
+        # Trying again fails the same way until the account is seen to, so
+        # that is what stands out.
         self.assertEqual([button.text() for button in self.buttons()
-                          if button.objectName() == "primary"], ["Try again"])
+                          if button.objectName() == "primary"], ["Open model settings"])
+        self.assertIn("Try again", [button.text() for button in self.buttons()])
         self.assertFalse(self.settings.minutes_copy.isVisible())
         self.assertFalse(self.window.meeting_error.isVisible())
+
+    def test_another_failure_is_tried_again(self):
+        self.settings.meetings = SimpleNamespace(running_base="", busy=False)
+        self.failed("No answer for 60 s.")
+        self.assertEqual([button.text() for button in self.buttons()
+                          if button.objectName() == "primary"], ["Try again"])
+        self.assertNotIn("Open model settings", [button.text() for button in self.buttons()])
+
+    def test_a_credit_failure_leads_to_the_minutes_model_and_a_key_failure_to_the_key(self):
+        self.settings.meetings = SimpleNamespace(running_base="", busy=False)
+        self.failed()
+        self.settings.minutes_pending.other.click()
+        self.assertEqual(self.settings.current_page(), "meeting")
+        self.failed("Bad key (HTTP 401)")
+        self.settings._load_minutes()
+        self.assertEqual(self.settings.show_minutes_model(), "api")
 
     def test_a_failed_meeting_with_no_recording_has_nothing_to_retry(self):
         self.settings.meetings = SimpleNamespace(running_base="", busy=False)
@@ -1641,6 +1672,107 @@ class SmallerThings(HomeFixture):
         from dikte import api, setup_ui
         self.assertEqual(setup_ui.refusal("openrouter", api.ApiError("Out of credit", 402)),
                          "Out of credit")
+
+
+class Outcomes(HomeFixture):
+    """What the strip under the button says once a dictation is over."""
+
+    def end(self, message, outcome=""):
+        self.controller.home_messages.update(dictation=message, dictation_outcome=outcome)
+        self.window.refresh()
+        self.settle()
+
+    def test_an_uncleaned_text_is_an_outcome_first_and_a_cause_second(self):
+        cfg.append_history({"ts": "2026-11-08 09:00:00", "failed": True, "error": "Timed out"})
+        cfg.append_history({"ts": "2026-11-08 10:00:00", "text": "Raw words", "raw": "Raw words"})
+        self.window.refresh_results()
+        self.end("Completed with a warning: OpenRouter is rate limiting you (HTTP 429). "
+                 "Try again in a moment.", "The text was pasted without cleanup.")
+        notice = self.window.capture_error.notice
+        self.assertEqual(notice.text(), "The text was pasted without cleanup. "
+                                        "OpenRouter is rate limiting you.")
+        self.assertEqual(notice.objectName(), "notice")
+        self.assertIn("HTTP 429", notice.toolTip())
+        self.assertTrue(self.window.capture_retry.isHidden())
+        self.assertEqual(self.window.capture_details.text(), "Show in history")
+        self.window.capture_details.click()
+        self.assertEqual(self.window.mode, "history")
+        self.assertEqual(self.settings.history.currentRow(), 0)
+
+    def test_an_account_problem_leads_to_the_settings_that_solve_it(self):
+        self.end("Completed with a warning: Out of credit (HTTP 402)",
+                 "The text was pasted without cleanup.")
+        self.assertEqual(self.window.capture_details.text(), "Open settings")
+        self.assertEqual(self.window._account_page, "editing")
+        self.end("Failed: Bad key (HTTP 401)")
+        self.assertEqual(self.window._account_page, "api")
+        self.end("Failed: No answer for 60 s.")
+        self.assertEqual(self.window._account_page, "")
+        self.assertEqual(self.window.capture_details.text(), "Show in history")
+
+    def test_a_discarded_recording_can_be_taken_back(self):
+        self.controller.discarded = lambda: True
+        self.controller.restore_discarded = mock.Mock()
+        self.end("Recording discarded.")
+        notice = self.window.capture_error.notice
+        self.assertTrue(notice.isVisible())
+        self.assertEqual((notice.objectName(), notice.text()),
+                         ("noticeInfo", "Recording discarded."))
+        self.assertTrue(self.window.capture_details.isHidden())
+        self.window.capture_undo.click()
+        self.controller.restore_discarded.assert_called_once_with()
+        self.controller.discarded = lambda: False
+        self.window.refresh()
+        self.assertTrue(self.window.capture_undo.isHidden())
+
+    def test_starting_over_is_a_link_away_from_the_round_buttons(self):
+        self.controller.state, self.controller.recording = "recording", True
+        self.window.refresh()
+        self.settle()
+        restart = self.window.restart_button
+        self.assertTrue(restart.isVisible())
+        self.assertEqual(restart.objectName(), "link")
+
+        def middle(widget):
+            return widget.mapTo(self.window, widget.rect().center())
+        stop = middle(self.window.capture_button)
+        self.assertGreater(middle(restart).y(), stop.y() + self.window.capture_button.height() / 2)
+        self.assertAlmostEqual(stop.x() - middle(self.window.pause_button).x(),
+                               middle(self.window.cancel_button).x() - stop.x(), delta=2)
+
+
+class AssistantLayout(HomeFixture):
+    def test_the_next_question_is_asked_under_the_newest_answer(self):
+        cfg.append_history({"ts": "2026-11-08 10:00:00", "mode": "ask", "question": "First",
+                            "text": "One"})
+        self.window.refresh_results()
+        self.window.show_mode("ask")
+        self.settle()
+
+        def top(widget):
+            return widget.mapTo(self.window, widget.rect().topLeft()).y()
+        self.assertGreaterEqual(top(self.window.ask_button),
+                                top(self.window.ask_thread) + self.window.ask_thread.height())
+        self.controller.ask_state = "busy"
+        self.controller.home_messages["ask_stage"] = "Reading"
+        self.window.refresh()
+        self.assertRegex(self.window.ask_status.text(), r"^Reading, \d+ s$")
+
+
+class AccountProblem(DikteTest):
+    def test_what_only_the_account_can_solve(self):
+        for text, kind in (("Out of credit (HTTP 402)", "credit"), ("No (HTTP 401).", "key"),
+                           ("No (HTTP 403)", "key"), ("Slow down (HTTP 429)", ""),
+                           ("No answer for 402 s.", ""), ("", ""), (None, "")):
+            with self.subTest(text=text):
+                self.assertEqual(widgets.account_problem(text), kind)
+
+    def test_the_first_sentence_keeps_versions_and_addresses_whole(self):
+        for text, first in (("One thing. Another.", "One thing."), ("No end", "No end"),
+                            ("whisper.cpp 1.9.3 stopped. Start it.", "whisper.cpp 1.9.3 stopped."),
+                            ("", "")):
+            with self.subTest(text=text):
+                self.assertEqual(widgets.first_sentence(text), first)
 
 
 class Contrast(DikteTest):

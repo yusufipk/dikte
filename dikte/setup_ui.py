@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 
 from . import api, ggml, theme, widgets
 from . import config as cfg
-from .i18n import t
+from .i18n import decimal, t
 
 # The services offered here, OpenRouter first: its one key also writes meeting
 # minutes and cleans transcripts up, so it is the one that needs nothing else.
@@ -59,7 +59,7 @@ def rough_size(count):
     if megabytes < 900:
         step = 10 if megabytes >= 100 else 1
         return f"{round(megabytes / step) * step:.0f} MB"
-    return f"{megabytes / 1024:.1f} GB"
+    return f"{decimal(megabytes / 1024)} GB"
 
 
 def memory_need(size):
@@ -100,7 +100,7 @@ class SetupDialog(QDialog):
         self.setWindowTitle(t("Set up transcription"))
         theme.apply(self, self.conf["theme"])
         column = QVBoxLayout(self)
-        column.setContentsMargins(22, 18, 22, 16)
+        column.setContentsMargins(*[widgets.DIALOG_PAD] * 4)
         column.setSpacing(12)
         heading = QLabel(t("Connect a transcription service") if route == "cloud"
                          else t("Transcribe on this computer"))

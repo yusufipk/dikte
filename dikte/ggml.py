@@ -51,7 +51,7 @@ import zipfile
 from . import hardware
 from . import hub
 from . import paths
-from .i18n import t
+from .i18n import decimal, t
 
 HOST = "127.0.0.1"
 # The path api.py asks for, so its URL and the server's line up.
@@ -267,9 +267,9 @@ class LocalError(Exception):
 def human_size(count):
     for unit in ("B", "KB", "MB", "GB"):
         if count < 1024 or unit == "GB":
-            return f"{count:.0f} {unit}" if unit == "B" else f"{count:.1f} {unit}"
+            return f"{decimal(count, 0 if unit == 'B' else 1)} {unit}"
         count /= 1024.0
-    return f"{count:.1f} GB"
+    return f"{decimal(count)} GB"
 
 
 # --- fetching -------------------------------------------------------------

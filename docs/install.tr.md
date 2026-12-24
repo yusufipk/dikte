@@ -102,8 +102,8 @@ Linux ve macOS'ta dosya 600 izinleriyle yazılır.
 
 KWin `kglobalshortcutsrc` dosyasını yalnızca açılışta okur, yani `install.sh`'ın
 yazdığı kısayollar oturumu yeniden açana kadar tetiklenmez. O zamana kadar Ayarlar →
-Kısayollar → **yerleşik dinleyici** `/dev/input` üzerinden kombinasyonu kendisi
-yakalar. Tek farkı: tuşu yutmaz, yani `Ctrl+Space` odaktaki uygulamaya da iletilir
+Kısayollar → **Oturumu yenilemeden hemen çalıştır** açıkken Dikte kombinasyonu
+`/dev/input` üzerinden kendisi yakalar. Tek farkı: tuşu yutmaz, yani `Ctrl+Space` odaktaki uygulamaya da iletilir
 (bazı editörlerde otomatik tamamlama açılabilir). Dinleyici kullanıcının `input`
 grubunda olmasını gerektirir: `sudo usermod -aG input $USER`. GNOME'da kısayol
 kurulduğu anda çalışır; hiç kayıt defteri tutmayan masaüstlerinde (i3, XFCE,

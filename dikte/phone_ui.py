@@ -54,7 +54,7 @@ class PhoneDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(t("Transfer to the phone"))
         column = QVBoxLayout(self)
-        column.setContentsMargins(18, 16, 18, 14)
+        column.setContentsMargins(*[widgets.DIALOG_PAD] * 4)
         column.setSpacing(10)
         # Said on screen, not only in a tooltip: a photo of this window is
         # the way the keys would leak, and nobody hovers before taking one.

@@ -27,6 +27,15 @@ def language():
     return _lang
 
 
+def decimal(value, digits=1):
+    """A number the way the interface's language writes it, without a decimal
+    that says nothing: "12", "547.4", in Turkish "547,4"."""
+    text = f"{value:.{digits}f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text.replace(".", ",") if _lang == "tr" else text
+
+
 def t(text, /, **kwargs):
     # The string is positional-only so that every name is free to be a
     # placeholder: t("Discarded: {text}", text=…) would otherwise be two values
@@ -86,7 +95,7 @@ TR = {
     'Use the shortcut in the app where you want to write.': 'Yazmak istediğin uygulamada kısayola bas.',
     'Button recordings stay here and are copied to the clipboard.': 'Düğmeyle başlattığın kayıtların metni burada kalır ve panoya kopyalanır.',
     'Latest text': 'Son metin',
-    'Your first transcript will appear here.': 'İlk kaydının metni burada görünecek.',
+    'Your first transcript will appear here.': 'İlk metnin burada görünecek.',
     'Open text': 'Metni aç',
     'Assistant reply': 'Asistan yanıtı',
     "The assistant's reply will appear here.": 'Asistanın yanıtı burada görünecek.',
@@ -94,7 +103,7 @@ TR = {
     'Set up transcription': 'Yazıya çevirmeyi ayarla',
     'Automatic language': 'Dil otomatik',
     '{mic} / {language}': '{mic} / {language}',
-    'Meeting recording is not supported on this system. You can still transcribe a file.': 'Bu sistemde toplantı kaydı desteklenmiyor. Ses dosyalarını yine de yazıya dökebilirsin.',
+    'Meeting recording is not supported on this system. You can still transcribe a file.': 'Bu sistemde toplantı kaydı desteklenmiyor. Ses dosyalarını yine de yazıya çevirebilirsin.',
     '{name}\nPermissions: {permission}\nWorking directory: {directory}\nShortcut: {shortcut}\nThis button sends a spoken command to the assistant. Its reply is copied without automatic pasting.': '{name}\nYetkiler: {permission}\nÇalışma dizini: {directory}\nKısayol: {shortcut}\nBu düğme asistana sesli komut gönderir. Yanıtı otomatik yapıştırılmadan kopyalanır.',
     '{name} CLI (provider connection)': '{name} CLI (sağlayıcı bağlantısı)',
     'Assistant: {name}': 'Asistan: {name}',
@@ -134,7 +143,7 @@ TR = {
     "Working…": "İşleniyor…",
     "Pause the recording": "Kaydı duraklat",
     "Resume the recording": "Kayda devam et",
-    "Discard the recording": "Kaydı iptal et",
+    "Discard the recording": "Kaydı sil",
     "Settings…": "Ayarlar…",
     "Restart": "Yeniden başlat",
     "Quit": "Çık",
@@ -230,7 +239,7 @@ TR = {
         "{service} adresi boş. Ayarlar'dan gir.",
     "{service} address must start with http:// or https://.":
         "{service} adresi http:// ya da https:// ile başlamalı.",
-    "Transcript came back empty.": "Transkript boş döndü.",
+    "Transcript came back empty.": "Yazıya çevrilen metin boş döndü.",
     "The cleanup model returned an empty reply.": "Temizleme modeli boş yanıt döndü.",
     "Could not connect: {reason}": "Bağlantı kurulamadı: {reason}",
     "Could not parse the response: {error}": "Yanıt çözümlenemedi: {error}",
@@ -328,7 +337,7 @@ TR = {
     "Use MAI Clean for dictation": "Diktede MAI Clean kullan",
     "Turn off model cleanup to use MAI alone.":
         "Yalnızca MAI kullanmak için modelle temizlemeyi kapat.",
-    "Transcript cleanup": "Transkripti temizleme",
+    "Transcript cleanup": "Metni temizleme",
     "Preset": "Hazır ayar",
     "Other": "Diğer",
     "Optional": "İsteğe bağlı",
@@ -365,10 +374,10 @@ TR = {
     "Runs on your custom server.": "Özel sunucunda çalışır.",
     "Connection works. {count} audio models visible.":
         "Bağlantı tamam. {count} ses modeli görünüyor.",
-    "Clean the transcript with a model": "Transkripti bir modelle temizle",
+    "Clean the transcript with a model": "Metni bir modelle temizle",
     "{binary} is not on your PATH, so cleanup would fail and the raw transcript "
     "would be pasted. Install it, or pick another one above.":
-        "{binary} PATH'te değil; temizleme başarısız olur ve ham transkript "
+        "{binary} PATH'te değil; temizleme başarısız olur ve ham metin "
         "yapıştırılır. Kur ya da yukarıdan başka birini seç.",
     "Thinking": "Düşünme",
     "Model's own default": "Modelin kendi varsayılanı",
@@ -433,21 +442,20 @@ TR = {
     "{service} returns no timestamps.": "{service} zaman damgası döndürmüyor.",
     "{service} returns no timestamps, so it cannot make subtitles or meeting "
     "transcripts. Pick another speech to text provider in Settings.":
-        "{service} zaman damgası döndürmediği için altyazı ya da toplantı dökümü "
+        "{service} zaman damgası döndürmediği için altyazı ya da toplantı metni "
         "çıkaramıyor. Ayarlar'dan başka bir yazıya çevirme sağlayıcısı seç.",
     "Gives no timestamps, so subtitles and meetings need another provider.":
         "Zaman damgası vermez, altyazı ve toplantılar için başka bir sağlayıcı gerekir.",
     "{service} takes at most {size} MB of audio in one request.":
         "{service} tek istekte en fazla {size} MB ses kabul ediyor.",
     "{service} spent its whole reply on thinking and wrote no transcript.":
-        "{service} bütün yanıtını düşünmeye harcadı ve döküm yazmadı.",
+        "{service} bütün yanıtını düşünmeye harcadı ve metin yazmadı.",
     "{service} wrote no transcript ({reason}).":
-        "{service} döküm yazmadı ({reason}).",
+        "{service} metin yazmadı ({reason}).",
     "Prefixes every segment with [mm:ss]. Uses whisper-1 on whichever provider "
     "you picked, the only model that returns segment times.":
         "Her bölümün başına [dd:ss] koyar. Bölüm zamanı döndüren tek model olan "
         "whisper-1, seçtiğin sağlayıcı üzerinden kullanılır.",
-    "Run the cleanup model afterwards": "Sonrasında temizleme modelinden geçir",
     "With its own rules, under Cleanup rules: written for subtitles, so the "
     "lines keep their place and nothing is shortened.":
         "Kendi kurallarıyla, Temizleme kuralları sekmesinin altında: altyazı için "
@@ -460,14 +468,12 @@ TR = {
     "Transcribe": "Yazıya çevir",
     "Stop": "Durdur",
     "Copy": "Panoya kopyala",
-    "Save as .txt": "TXT kaydet",
-    "Save as .srt": "SRT kaydet",
     "Subtitles, timed from the segments. Needs the timestamps option.":
         "Altyazı; zamanlaması bölüm damgalarından gelir. Zaman damgası seçeneği "
         "işaretliyken çalışır.",
     "No timestamped lines to turn into subtitles.":
         "Altyazıya çevrilecek zaman damgalı satır yok.",
-    "Save transcript": "Transkripti kaydet",
+    "Save transcript": "Metni kaydet",
     "Text files": "Metin dosyaları",
     "Subtitle files": "Altyazı dosyaları",
     "Converting audio…": "Ses dönüştürülüyor…",
@@ -511,7 +517,7 @@ TR = {
         "kaydedilmez, süre sayacı da onunla birlikte durur.",
     "Throws the recording away without transcribing it. Works on a dictation "
     "and on a command for the assistant alike, whichever is running.":
-        "Kaydı yazıya dökmeden atar. Hangisi çalışıyorsa ona işler: dikteye de, "
+        "Kaydı yazıya çevirmeden siler. Hangisi çalışıyorsa ona işler: dikteye de, "
         "asistana verilen komuta da.",
     "Shortcut saved: {shortcut}": "Kısayol kaydedildi: {shortcut}",
     "Could not register the GNOME shortcut: {error}":
@@ -524,12 +530,6 @@ TR = {
     "combination also reaches the focused application.":
         "Anında çalışır, oturum yenilemek gerekmez. Tek farkı: tuş kombinasyonu "
         "odaktaki uygulamaya da iletilir.",
-    "KWin only reads shortcut settings at startup. After 'Install' the shortcut "
-    "shows up under System Settings → Shortcuts, but it will not fire until you "
-    "log out and back in. Until then, use the built-in listener.":
-        "KWin, kısayol ayarlarını yalnızca açılışta okur. 'Kur' dedikten sonra kısayol "
-        "Sistem Ayarları → Kısayollar altında görünür ama oturumu yeniden açana kadar "
-        "tetiklenmez. O zamana kadar yerleşik dinleyiciyi kullanabilirsin.",
     "The shortcut starts working as soon as it is installed.":
         "Kısayol kurulur kurulmaz çalışmaya başlar.",
     "Dikte asks macOS for these combinations itself, while it is running. "
@@ -609,7 +609,7 @@ TR = {
     "Retry": "Tekrar dene",
     "Transcribe the kept recording of a failed dictation again. The "
     "text goes to the clipboard.":
-        "Başarısız bir diktenin saklanan kaydını yeniden yazıya döker. Metin "
+        "Başarısız bir diktenin saklanan kaydını yeniden yazıya çevirir. Metin "
         "panoya kopyalanır.",
     "The recording was kept; select it and press Retry.":
         "Kayıt saklandı; seçip Tekrar dene'ye bas.",
@@ -744,7 +744,7 @@ TR = {
     "Last used {minutes} min ago.": "En son {minutes} dk önce kullanıldı.",
     "Paste it into the focused window": "Odaktaki pencereye yapıştır",
     "It is copied to the clipboard either way.": "Panoya her hâlükârda kopyalanır.",
-    "Clean the transcript up before sending it": "Göndermeden önce transkripti temizle",
+    "Clean the transcript up before sending it": "Göndermeden önce metni temizle",
     "Off by default: Claude reads through “erm” and “you know” without help, "
     "and cleanup costs an API call and a second or two.":
         "Varsayılan olarak kapalı: Claude “eee” ve “hani”yi yardımsız da okur, "
@@ -759,7 +759,7 @@ TR = {
     "Record a meeting": "Toplantı kaydet",
     "End the meeting and write it up": "Toplantıyı bitir ve tutanağı çıkar",
     "Writing the meeting up…": "Tutanak çıkarılıyor…",
-    "Discard the meeting": "Toplantıyı iptal et",
+    "Discard the meeting": "Toplantı kaydını sil",
     "Ending the meeting…": "Toplantı bitiriliyor…",
     "Dikte: in a meeting": "Dikte: toplantıda",
     "Dikte: in a meeting ({time})": "Dikte: toplantıda ({time})",
@@ -818,7 +818,7 @@ TR = {
         "Bu kayıt iki kanallı bir toplantı kaydı değil.",
     "The recording is gone: {path}": "Ses kaydı yerinde yok: {path}",
     "Meeting": "Toplantı",
-    "Transcript": "Transkript",
+    "Transcript": "Metin",
     "{minutes} min": "{minutes} dk",
     "{hours} h {minutes} min": "{hours} sa {minutes} dk",
 
@@ -863,7 +863,7 @@ TR = {
     "right, and to the minutes, which may use one for a line only when the "
     "conversation itself makes clear who was speaking.":
         "Karşı taraftaki herkes tek bir etiketi paylaşır; sana tek bir karışım "
-        "olarak gelirler. İsimler, doğru yazılsınlar diye transkripsiyon modeline "
+        "olarak gelirler. İsimler, doğru yazılsınlar diye konuşma modeline "
         "ve tutanağa gider; tutanak bir satıra ancak konuşmanın kendisi kimin "
         "konuştuğunu açık ediyorsa isim yazar.",
     "Unlike cleanup, this one is worth some thinking: it has to hold a whole "
@@ -871,11 +871,11 @@ TR = {
         "Temizlemenin aksine burada düşünmenin karşılığı var: model bütün "
         "toplantıyı aklında tutup neyin gerçekten karara bağlandığını çıkarmak "
         "zorunda.",
-    "Clean the transcript up first": "Önce transkripti temizle",
+    "Clean the transcript up first": "Önce metni temizle",
     "Runs the cleanup model over the transcript before the minutes are "
     "written, keeping the timestamps and the speaker labels. Skipped when "
     "cleanup runs through Antigravity, which cannot be kept from using tools.":
-        "Tutanak yazılmadan önce transkripti temizleme modelinden geçirir; zaman "
+        "Tutanak yazılmadan önce metni temizleme modelinden geçirir; zaman "
         "damgaları ve konuşmacı etiketleri korunur. Temizlik Antigravity ile "
         "yapılıyorsa atlanır, çünkü onun araç kullanması engellenemiyor.",
     "Recording": "Kayıt",
@@ -900,7 +900,7 @@ TR = {
     "Write it up": "Tutanağı çıkar",
     "Open the folder": "Klasörü aç",
     "waiting to be written up": "tutanak bekliyor",
-    "transcript ready, minutes missing": "transkript hazır, tutanak eksik",
+    "transcript ready, minutes missing": "metin hazır, tutanak eksik",
     "failed": "başarısız",
     "Done: {title}": "Bitti: {title}",
     "This one is being written up right now.": "Bunun tutanağı şu anda çıkarılıyor.",
@@ -916,10 +916,10 @@ TR = {
     "Publisher": "Yayıncı",
     "Automatic": "Otomatik",
     "Threads": "İş parçacığı",
-    "On this machine": "Bu makinede",
+    "On this machine": "Bu bilgisayarda",
     "Use the graphics card": "Ekran kartını kullan",
     "Load the model when Dikte starts": "Modeli Dikte açılırken yükle",
-    "Models on this machine": "Bu makinedeki modeller",
+    "Models on this machine": "Bu bilgisayardaki modeller",
     "Unload a model that is sitting unused": "Kullanılmayan modeli bellekten çıkar",
     "A loaded model holds its memory whether anything is using it or "
     "not: over a gigabyte for whisper, several for an LLM. Unloading "
@@ -931,7 +931,7 @@ TR = {
         "modeli birkaç saniye bekleyerek yeniden yükler.",
     " minute": " dakika",
     " minutes": " dakika",
-    "After": "Şu kadar sonra",
+    "After": "Bekleme süresi",
     "Unload the model": "Modeli bellekten çıkar",
     "Unload the models": "Modelleri bellekten çıkar",
     "No model loaded": "Yüklü model yok",
@@ -980,7 +980,7 @@ TR = {
         "{name} burada, ama yukarıdaki program değil. Önce onu indir.",
     "{name} is not on this machine and this publisher does not offer it. "
     "Choose another model, or another publisher.":
-        "{name} bu makinede yok ve bu yayıncı da sunmuyor. Başka bir model, "
+        "{name} bu bilgisayarda yok ve bu yayıncı da sunmuyor. Başka bir model, "
         "ya da başka bir yayıncı seç.",
     "downloaded": "indirildi",
     "not downloaded": "indirilmedi",
@@ -1004,15 +1004,15 @@ TR = {
         "Bir önceki Gemma. Hâlâ iyi ve buradaki Gemma'ların en küçüğü.",
     "Hugging Face's own small model, for a machine the Gemmas crowd.":
         "Hugging Face'in kendi küçük modeli; Gemma'ların sıkıştırdığı bir "
-        "makine için.",
+        "bilgisayar için.",
     "The smallest of them, for a machine nothing else fits on. It thinks "
     "before it answers unless Thinking below is off.":
-        "En küçükleri; başka hiçbir şeyin sığmadığı bir makine için. "
+        "En küçükleri; başka hiçbir şeyin sığmadığı bir bilgisayar için. "
         "Aşağıdaki Düşünme kapalı değilse cevaplamadan önce düşünür.",
-    "too big for this machine": "bu makine için fazla büyük",
-    "This machine": "Bu makine",
-    "This machine (whisper.cpp)": "Bu makine (whisper.cpp)",
-    "This machine (llama.cpp)": "Bu makine (llama.cpp)",
+    "too big for this machine": "bu bilgisayar için fazla büyük",
+    "This machine": "Bu bilgisayar",
+    "This machine (whisper.cpp)": "Bu bilgisayar (whisper.cpp)",
+    "This machine (llama.cpp)": "Bu bilgisayar (llama.cpp)",
     "Graphics: {name}.": "Ekran kartı: {name}.",
     "No graphics interface found, so this runs on the processor.":
         "Ekran kartı arayüzü bulunamadı, bu yüzden işlemcide çalışıyor.",
@@ -1022,11 +1022,11 @@ TR = {
     "load, on a machine with nothing else open.":
         "Bir model bu belleğin yarısını, ağırlıkların çevresindeki bağlam için "
         "bir gigabayt düşülerek kullanabilir. Bunu aşan modeller fazla büyük "
-        "diye işaretlenir; başka hiçbir şeyin açık olmadığı bir makinede yine "
+        "diye işaretlenir; başka hiçbir şeyin açık olmadığı bir bilgisayarda yine "
         "de yüklenebilirler.",
-    "Recommended for this machine": "Bu makine için önerilen",
+    "Recommended for this machine": "Bu bilgisayar için önerilen",
     "Everything this publisher offers": "Bu yayıncının sunduğu her şey",
-    "Already on this machine": "Bu makinede zaten var",
+    "Already on this machine": "Bu bilgisayarda zaten var",
     "Chosen, but not downloaded": "Seçili, ama indirilmedi",
     "{repo} publishes nothing that can be run here. Its models are split "
     "across files, larger than {cap}, or pieces of a model rather than one. "
@@ -1055,8 +1055,8 @@ TR = {
         "göre seçilir. Bir q4 dosyasından başlayın; 16 bitlik olanlar, bu işin "
         "göremeyeceği bir fark için kat kat bellek ister.",
     "Delete model": "Modeli sil",
-    "Delete {name} from this machine?": "{name} bu makineden silinsin mi?",
-    "Runs on this machine, on llama.cpp.": "Bu makinede, llama.cpp üzerinde çalışır.",
+    "Delete {name} from this machine?": "{name} bu bilgisayardan silinsin mi?",
+    "Runs on this machine, on llama.cpp.": "Bu bilgisayarda, llama.cpp üzerinde çalışır.",
     "A Hugging Face repository of GGUF files. The list is fetched; any other "
     "one can be typed in.":
         "GGUF dosyaları içeren bir Hugging Face deposu. Liste internetten "
@@ -1100,7 +1100,7 @@ TR = {
     "{repo} has no downloadable release.":
         "{repo} deposunun indirilebilir bir sürümü yok.",
     "{repo} {tag} has no build for this machine.":
-        "{repo} {tag} bu makine için derleme içermiyor.",
+        "{repo} {tag} bu bilgisayar için derleme içermiyor.",
     "{url} answered HTTP {code}.": "{url} HTTP {code} yanıtı verdi.",
     "Could not reach {url}: {error}": "{url} adresine ulaşılamadı: {error}",
     "Could not read the answer from {url}: {error}":
@@ -1150,7 +1150,7 @@ TR = {
         "Kopyalandı ama yapıştırma başarısız: {error}",
     "The recording was kept: {path}": "Kayıt saklandı: {path}",
     "The recording stopped on its own; transcribing what was captured.":
-        "Kayıt kendi kendine durdu; yakalanan kısım yazıya dökülüyor.",
+        "Kayıt kendi kendine durdu; yakalanan kısım yazıya çevriliyor.",
     "Could not save the settings: {error}": "Ayarlar kaydedilemedi: {error}",
     "The provider returned an invalid model catalog.": "Sağlayıcı geçersiz bir model listesi döndürdü.",
     # Local processing and verified device selection.
@@ -1242,7 +1242,7 @@ TR = {
     "Copy original": "Orijinali kopyala",
     "Enter or a double click copies the entry; Ctrl+C copies the selection. The context menu has the other actions.":
         "Enter ya da çift tıklama kaydı kopyalar; Ctrl+C seçimi kopyalar. Diğer işlemler sağ tık menüsünde.",
-    "Copy the transcript as it was heard, before it was translated.": "Transkripti çevrilmeden önce, duyulduğu haliyle kopyala.",
+    "Copy the transcript as it was heard, before it was translated.": "Metni çevrilmeden önce, duyulduğu haliyle kopyala.",
     "  ·  profile: {name}": "  ·  profil: {name}",
     "  ·  translated into {language}": "  ·  çeviri: {language}",
     "  ·  translation into {language} failed": "  ·  {language} çevirisi başarısız",
@@ -1250,7 +1250,7 @@ TR = {
     "Could not save the dictionary: {error}": "Sözlük kaydedilemedi: {error}",
     "Translating into {language}…": "{language} diline çevriliyor…",
     "Cleaning up ({profile})…": "Temizleniyor ({profile})…",
-    "Translation failed, so the original transcript was copied and not pasted: {error}": "Çeviri başarısız oldu; orijinal transkript kopyalandı ama yapıştırılmadı: {error}",
+    "Translation failed, so the original transcript was copied and not pasted: {error}": "Çeviri başarısız oldu; orijinal metin kopyalandı ama yapıştırılmadı: {error}",
     "The program in front is looked up when a recording starts. When it cannot be found out or no profile lists it, the Default profile is used, and the history names the profile and the program.": "Kayıt başladığında öndeki program bulunur. Bulunamazsa ya da hiçbir profil onu listelemiyorsa Varsayılan profil kullanılır; geçmiş, kullanılan profili ve programı yazar.",
     " ({program})": " ({program})",
     " (program unknown)": " (program bilinmiyor)",
@@ -1270,14 +1270,14 @@ TR = {
     "Clear auto-learned": "Otomatik öğrenilenleri temizle",
     "Learn names and terms from my dictations": "Diktelerimden isim ve terim öğren",
     "Only ordinary dictations are read, and only once they have been cleaned up and finished without a warning: never meetings, files, the assistant, translations, the clipboard or other programs. A name written with a capital in the middle of a sentence is added after it has come through three dictations unchanged, marked Auto. So is a misheard word the cleanup puts right the same way three times (Klod Kod to Claude Code), with what it was heard as. Until then what is being counted is kept in the dictionary file. A learned entry you delete is not learned again. The learning runs on this computer; what it adds is sent to the models with the rest of the dictionary.": "Yalnızca sıradan dikteler okunur, o da temizlendikten ve uyarısız bittikten sonra: toplantılar, dosyalar, asistan, çeviriler, pano ya da başka programlar asla okunmaz. Cümle ortasında büyük harfle yazılan bir isim, üç diktede değişmeden geçtikten sonra Otomatik işaretiyle eklenir. Temizlemenin üç kez aynı şekilde düzelttiği, yanlış duyulmuş bir kelime de (Klod Kod yerine Claude Code) nasıl duyulduğuyla birlikte öyle eklenir. O zamana kadar sayılanlar sözlük dosyasında tutulur. Öğrenilmiş bir kaydı silersen bir daha öğrenilmez. Öğrenme bu bilgisayarda yapılır; eklediği kayıtlar sözlüğün geri kalanıyla birlikte modellere gider.",
-    "Names and terms you say often. They go to the transcription model as a hint, and to the cleanup model as a glossary, so it can repair the ones that still come out wrong. Every profile uses the same dictionary, and so do audio files and meetings.": "Sık söylediğin isimler ve terimler. Transkripsiyon modeline ipucu, temizleme modeline sözlük olarak gider; böylece yine yanlış çıkanları düzeltebilir. Bütün profiller aynı sözlüğü kullanır, ses dosyaları ve toplantılar da.",
+    "Names and terms you say often. They go to the transcription model as a hint, and to the cleanup model as a glossary, so it can repair the ones that still come out wrong. Every profile uses the same dictionary, and so do audio files and meetings.": "Sık söylediğin isimler ve terimler. Konuşma modeline ipucu, temizleme modeline sözlük olarak gider; böylece yine yanlış çıkanları düzeltebilir. Bütün profiller aynı sözlüğü kullanır, ses dosyaları ve toplantılar da.",
     "Leave the spelling empty when the word is already written the way you want it. With one, the cleanup model is told to write the word that way.": "Kelime zaten istediğin gibi yazılıyorsa yazımı boş bırak. Doldurursan temizleme modeline kelimeyi böyle yazması söylenir.",
     "That word is already in the dictionary.": "Bu kelime sözlükte zaten var.",
     "What profiles may do": "Profillerin yapabilecekleri",
     "Apply the writing style of the profile": "Profilin yazım üslubunu uygula",
     "Adds the profile's preferences to the dictation cleanup instruction. A cleanup instruction of your own replaces the built-in one, and the style is still added after it; switch this off to use your own instruction alone.": "Profilin tercihlerini dikte temizleme talimatına ekler. Kendi temizleme talimatın yerleşik talimatın yerine geçer ve üslup yine de arkasına eklenir; kendi talimatını tek başına kullanmak için bunu kapat.",
     "Translate when the profile has a target language": "Profilde hedef dil varsa çevir",
-    "The translation is made after the recording, by the cleanup model, before the text is pasted. It is not live. If it fails, the original transcript is copied and nothing is pasted.": "Çeviri kayıt bittikten sonra, metin yapıştırılmadan önce temizleme modeli tarafından yapılır. Canlı değildir. Başarısız olursa orijinal transkript kopyalanır ve hiçbir şey yapıştırılmaz.",
+    "The translation is made after the recording, by the cleanup model, before the text is pasted. It is not live. If it fails, the original transcript is copied and nothing is pasted.": "Çeviri kayıt bittikten sonra, metin yapıştırılmadan önce temizleme modeli tarafından yapılır. Canlı değildir. Başarısız olursa orijinal metin kopyalanır ve hiçbir şey yapıştırılmaz.",
     "Profile for every dictation": "Bütün diktelerde kullanılacak profil",
     "Automatic, by the program in front": "Otomatik, öndeki programa göre",
     "Find the program name": "Program adını bul",
@@ -1289,7 +1289,6 @@ TR = {
     "On KDE Plasma under Wayland, per-application profiles need kdotool installed.": "Wayland altındaki KDE Plasma'da uygulamaya göre profiller için kdotool kurulu olmalı.",
     "On X11, per-application profiles need xprop installed.": "X11'de uygulamaya göre profiller için xprop kurulu olmalı.",
     "A profile says how a dictation should read, and can translate it. The Default profile is used unless a named profile lists the program in front when the recording starts. Files, meetings and the assistant are never changed by a profile.": "Profil, bir diktenin nasıl okunacağını belirler ve onu çevirebilir. Kayıt başladığında öndeki programı listeleyen adlı bir profil yoksa Varsayılan profil kullanılır. Dosyalar, toplantılar ve asistan hiçbir profilden etkilenmez.",
-    "Add profile…": "Profil ekle…",
     "Add profile": "Profil ekle",
     "Rename…": "Yeniden adlandır…",
     "Rename profile": "Profili yeniden adlandır",
@@ -1301,7 +1300,6 @@ TR = {
     "Formality": "Resmiyet",
     "Sentences": "Cümleler",
     "Punctuation": "Noktalama",
-    "Brevity": "Kısalık",
     "Casual": "Samimi",
     "Neutral": "Nötr",
     "Formal": "Resmi",
@@ -1309,8 +1307,6 @@ TR = {
     "Longer": "Daha uzun",
     "Light": "Hafif",
     "Expressive": "Duygulu",
-    "Concise": "Öz",
-    "Keep the full phrasing": "İfadeyi tam koru",
     "No preference": "Tercih yok",
     "e.g. Write numbers as digits": "örn. Sayıları rakamla yaz",
     "Also": "Ayrıca",
@@ -1327,7 +1323,7 @@ TR = {
     "{name}: {value}": "{name}: {value}",
     "Italian": "İtalyanca",
     "Sites": "Siteler",
-    "Names and terms you use; they help transcription and cleanup.": "Kullandığın isimler ve terimler; transkripsiyona ve temizlemeye yardım eder.",
+    "Names and terms you use; they help transcription and cleanup.": "Kullandığın isimler ve terimler; yazıya çevirmeye ve temizlemeye yardım eder.",
     "Learns after three dictations, on this computer.": "Üç dikteden sonra, bu bilgisayarda öğrenir.",
     "A profile sets how dictation reads, and can translate it.": "Profil, diktenin nasıl okunacağını belirler ve onu çevirebilir.",
     "Automatic chooses by the program or site in front. A profile picked here is used for every dictation instead.": "Otomatik, öndeki programa ya da siteye göre seçer. Burada seçilen profil bunun yerine bütün diktelerde kullanılır.",
@@ -1381,7 +1377,7 @@ TR = {
         "Sözlük tek koda sığmadığı için dışarıda kaldı.",
     "Unsaved changes are not in the code.": "Kaydedilmemiş değişiklikler koda girmez.",
     "The phone cannot use this machine's transcription setting; it keeps its own.":
-        "Telefon bu bilgisayarın yazıya dökme ayarını kullanamaz, kendi ayarında kalır.",
+        "Telefon bu bilgisayarın konuşma ayarını kullanamaz, kendi ayarında kalır.",
     "The phone cannot use this machine's cleanup setting; it keeps its own.":
         "Telefon bu bilgisayarın temizleme ayarını kullanamaz, kendi ayarında kalır.",
     "The phone knows only Turkish and English; it keeps its own language.":
@@ -1394,7 +1390,7 @@ TR = {
     "Top right": "Sağ üst",
     "Pause": "Duraklat",
     "Resume": "Devam et",
-    "Discard": "At",
+    "Discard": "Kaydı sil",
     "Open": "Aç",
     "More": "Diğer",
     "Reply": "Yanıt",
@@ -1403,7 +1399,7 @@ TR = {
     "{seconds} s": "{seconds} sn",
     "Stop and send": "Bitir ve gönder",
     "Stop and write up": "Bitir ve tutanağı yaz",
-    "The transcript will appear here.": "Döküm burada görünecek.",
+    "The transcript will appear here.": "Metin burada görünecek.",
     "Records your microphone and the other side.":
         "Mikrofonunu ve karşı tarafı kaydeder.",
     "Connect OpenRouter in Settings to write minutes.":
@@ -1448,7 +1444,6 @@ TR = {
     "Application": "Uygulama",
     "Appearance": "Görünüm",
     "Recording indicator": "Kayıt göstergesi",
-    "Other connections": "Diğer bağlantılar",
     "{binary} was not found on your PATH.": "{binary} PATH üzerinde bulunamadı.",
     "Wear headphones if you can.": "Mümkünse kulaklık tak.",
     "Through speakers your microphone hears the other side as well, and "
@@ -1460,13 +1455,6 @@ TR = {
     "Names help the spelling and the minutes.": "İsimler yazımı ve tutanağı iyileştirir.",
     "Meetings cannot be recorded on this system.": "Bu sistemde toplantı kaydedilemez.",
     "How shortcuts work here": "Kısayollar burada nasıl çalışır",
-    "Use the built-in listener (/dev/input)": "Yerleşik dinleyiciyi kullan (/dev/input)",
-    "For when the {desktop} shortcut is not active yet. Works immediately, no "
-    "session restart. The only difference: the key combination also reaches "
-    "the focused application.":
-        "{desktop} kısayolu henüz etkin değilken işe yarar. Oturumu yeniden "
-        "başlatmadan hemen çalışır. Tek fark, tuş kombinasyonu odaktaki "
-        "uygulamaya da ulaşır.",
     "Installed shortcuts start working after you log in again.":
         "Kurulan kısayollar yeniden oturum açınca çalışmaya başlar.",
     "Dikte holds these combinations while it runs.": "Dikte bu kombinasyonları çalıştığı sürece tutar.",
@@ -1564,7 +1552,6 @@ TR = {
     "{shortcut} pastes into your app. This button copies.":
         "{shortcut} metni uygulamana yapıştırır. Bu düğme kopyalar.",
     "This button copies the text.": "Bu düğme metni kopyalar.",
-    "Stop and copy": "Durdur ve kopyala",
     "Conversation": "Konuşma",
     "You asked: {question}": "Sorun: {question}",
     "Copy this reply": "Bu yanıtı kopyala",
@@ -1575,13 +1562,13 @@ TR = {
     "No sound from the microphone.": "Mikrofondan ses gelmiyor.",
     "No system audio yet. Is the other side playing?":
         "Henüz sistem sesi yok. Karşı taraf duyuluyor mu?",
-    "Cloud service": "Bulut hizmeti",
+    "Cloud service": "Bulut sağlayıcısı",
     "On this computer": "Bu bilgisayarda",
     "Download a speech model; nothing leaves this machine.":
-        "Bir konuşma modeli indir; hiçbir şey bu makineden çıkmaz.",
+        "Bir konuşma modeli indir; hiçbir şey bu bilgisayardan çıkmaz.",
     "All set. Press {shortcut} in any program and start talking.":
         "Hazır. Herhangi bir programda {shortcut} tuşlarına bas ve konuşmaya başla.",
-    "Transcribe the kept recording again.": "Saklanan kaydı yeniden yazıya dök.",
+    "Transcribe the kept recording again.": "Saklanan kaydı yeniden yazıya çevir.",
     "The recording is gone; dictate it again.": "Kayıt yok; yeniden dikte et.",
     "Recording now": "Şu an kaydediliyor",
     "Ask by voice; the conversation shows here.":
@@ -1608,10 +1595,10 @@ TR = {
         "Tek anahtar toplantı tutanağı da yazar, metni de temizler.",
     "Get a key": "Anahtar al",
     "Opens the service's key page in your browser.":
-        "Hizmetin anahtar sayfasını tarayıcıda açar.",
-    "Service": "Hizmet",
-    "Connect a transcription service": "Bir yazıya dökme hizmeti bağla",
-    "Transcribe on this computer": "Bu bilgisayarda yazıya dök",
+        "Sağlayıcının anahtar sayfasını tarayıcıda açar.",
+    "Service": "Sağlayıcı",
+    "Connect a transcription service": "Bir konuşma sağlayıcısı bağla",
+    "Transcribe on this computer": "Bu bilgisayarda yazıya çevir",
     "Save and start": "Kaydet ve başla",
     "Download and use": "İndir ve kullan",
     "Use this model": "Bu modeli kullan",
@@ -1637,16 +1624,8 @@ TR = {
     "Speech: {model}": "Ses: {model}",
     "Server default": "Sunucu varsayılanı",
     "Provider: {service}": "Sağlayıcı: {service}",
-    "No words yet.": "Henüz kelime yok.",
-    "Pick by program in front": "Öndeki programa göre seç",
     "Profile options": "Profil seçenekleri",
-    "Use this profile": "Bu profili kullan",
     "In use": "Kullanımda",
-    "Dictation picks a profile by the program in front, and this one when none of them lists it.":
-        "Dikte, profili öndeki programa göre seçer; hiçbiri o programı listelemiyorsa bunu kullanır.",
-    "Dictation uses this profile.": "Dikte bu profili kullanıyor.",
-    "Use this profile for every dictation.": "Her diktede bu profili kullan.",
-    "Reset after inactivity": "Hareketsizlikten sonra sıfırla",
     "Paste the answer into the focused window": "Yanıtı odaktaki pencereye yapıştır",
     "Drop an audio or video file here": "Bir ses ya da video dosyasını buraya bırak",
     "Speech engine": "Konuşma motoru",
@@ -1659,7 +1638,7 @@ TR = {
     "The memory figure is an estimate.": "Bellek miktarı bir tahmindir.",
     "Downloading the speech engine…": "Konuşma motoru indiriliyor…",
     "Downloading the model…": "Model indiriliyor…",
-    "Cleanup still sends the text to {service}.": "Temizleme metni yine de {service} hizmetine gönderir.",
+    "Cleanup still sends the text to {service}.": "Temizleme, metni yine de {service} sağlayıcısına gönderir.",
     "Nothing leaves this computer.": "Hiçbir şey bu bilgisayardan çıkmaz.",
     "Speech model": "Konuşma modeli",
     "Today {time}": "Bugün {time}",
@@ -1668,7 +1647,6 @@ TR = {
     "More information": "Daha fazla bilgi",
     "Clean up with {service}": "{service} ile temizle",
     "Install": "Kur",
-    "Remove the {desktop} shortcut": "{desktop} kısayolunu kaldır",
     "Works after you log in again.": "Yeniden oturum açınca çalışır.",
     "No recordings yet.": "Henüz kayıt yok.",
     "No results for “{text}”.": "“{text}” için sonuç yok.",
@@ -1677,8 +1655,6 @@ TR = {
     "Progress": "İlerleme",
     "New recording": "Yeni kayıt",
     "Profile: {profile}": "Profil: {profile}",
-    "Picked automatically": "Otomatik seçiliyor",
-    "Pick automatically": "Otomatik seç",
     "{service} rejected this key. Check the key.":
         "{service} bu anahtarı reddetti. Anahtarı kontrol et.",
     "Free, your voice stays here.":
@@ -1687,15 +1663,15 @@ TR = {
     "works after you log in again": "yeniden oturum açınca çalışır",
     "is not installed yet": "henüz kurulmadı",
     "Please wait": "Lütfen bekle",
-    "to stop and paste": "durdur ve yazdığın yere yapıştır",
-    "to stop and copy": "durdur ve kopyala",
+    "to stop and paste": "durdurur ve yapıştırır",
+    "to stop and copy": "durdurur ve kopyalar",
     "Picks a profile by the program in front.": "Profili öndeki programa göre seçer.",
     "Next dictation uses: {profile}": "Sonraki dikte bunu kullanır: {profile}",
     "Profile for the next dictation: {profile}": "Sonraki diktenin profili: {profile}",
     "Edit profiles…": "Profilleri düzenle…",
     "New": "Yeni",
     "Start over": "Baştan başla",
-    "Discard this recording and record again": "Bu kaydı at ve yeniden kaydet",
+    "Discard this recording and record again": "Bu kaydı sil ve yeniden başla",
     "New text ready": "Yeni metin hazır",
     "Show": "Göster",
     "Replace your edits with the new text": "Düzenlemelerini bırakıp yeni metne geç",
@@ -1708,9 +1684,7 @@ TR = {
     "Copy the whole entry": "Kaydın tamamını kopyala",
     "{count} entries": "{count} kayıt",
     "Fast; needs a key you get from the service.":
-        "Hızlıdır, hizmetten alacağın bir anahtar ister.",
-    "is not installed yet; works after you log in again":
-        "henüz kurulmadı, yeniden oturum açınca çalışır",
+        "Hızlıdır, sağlayıcıdan alacağın bir anahtar ister.",
     "Cleanup can be set up on this computer later, in Settings.":
         "Temizleme daha sonra Ayarlar'dan bu bilgisayarda kurulabilir.",
     "Custom server and local models use the targets set for cleanup.":
@@ -1725,7 +1699,7 @@ TR = {
     "writing the minutes": "tutanak çıkarılıyor",
     "You can close this window; the minutes will show up here.":
         "Bu pencereyi kapatabilirsin, tutanak burada görünecek.",
-    "The recording is kept.": "Kayıt duruyor.",
+    "The recording is kept.": "Ses kaydı saklandı, kaybolmadı.",
     "The recording is gone.": "Kayıt artık yok.",
     "The minutes have not been written yet.": "Tutanak henüz çıkarılmadı.",
     "The minutes could not be written.": "Tutanak çıkarılamadı.",
@@ -1734,4 +1708,49 @@ TR = {
     "Try again from the Meeting tab.": "Toplantı sekmesinden tekrar dene.",
     "The assistant failed": "Asistan başarısız oldu",
     "Try again from History.": "Geçmişten tekrar dene.",
+    "Stopping here copies the text.": "Buradan durdurursan metin panoya kopyalanır.",
+    "Recording discarded.": "Kayıt silindi.",
+    "Undo": "Geri al",
+    "Transcribe it after all; the text is copied.":
+        "Kaydı yine de yazıya çevirir ve metni kopyalar.",
+    "The text was pasted without cleanup.": "Metin temizlenmeden yapıştırıldı.",
+    "The text was copied without cleanup.": "Metin temizlenmeden kopyalandı.",
+    "Open settings": "Ayarları aç",
+    "{stage}, {seconds} s": "{stage}, {seconds} sn",
+    "Install shortcut": "Kısayolu kur",
+    "Automatic, with checks": "Otomatik, denetimli",
+    "Only what is safe": "Yalnızca güvenli olanlar",
+    "Write in the working directory": "Çalışma klasörüne yazabilir",
+    "Other API keys": "Diğer API anahtarları",
+    "Other models": "Diğer modeller",
+    "Change": "Değiştir",
+    "Change: {name}": "Değiştir: {name}",
+    "Open model settings": "Model ayarlarını aç",
+    "Clean the text up": "Metni temizle",
+    "Open folder": "Klasörü aç",
+    "Saved in {folder}.": "{folder} klasörüne kaydedildi.",
+    "Save as…": "Farklı kaydet…",
+    "Text (.txt)": "Metin (.txt)",
+    "Subtitles (.srt)": "Altyazı (.srt)",
+    "Work right away, without logging in again": "Oturumu yenilemeden hemen çalıştır",
+    "For when the {desktop} shortcut is not active yet. Dikte reads the keys itself, from /dev/input. The only difference: the key combination also reaches the focused application.":
+        "{desktop} kısayolu henüz etkin değilken kullanılır. Dikte tuşları /dev/input üzerinden kendisi okur. Tek farkı, tuş kombinasyonunun odaktaki uygulamaya da gitmesidir.",
+    "KWin only reads shortcut settings at startup. A shortcut applied here shows up under System Settings → Shortcuts, but it will not fire until you log out and back in. Until then, tick the box above.":
+        "KWin kısayol ayarlarını yalnızca açılışta okur. Burada uygulanan kısayol Sistem Ayarları → Kısayollar altında görünür, ama oturumu kapatıp açana kadar çalışmaz. O zamana kadar yukarıdaki kutuyu işaretle.",
+    "Press the keys": "Tuşlara bas",
+    "Press the combination, pick one from the list or type it.":
+        "Kombinasyona bas, listeden seç ya da yaz.",
+    "Clear the shortcut": "Kısayolu temizle",
+    "Start dictating": "Dikteye başla",
+    "Start over after": "Boşta sıfırla",
+    "Shorten the text": "Metni kısalt",
+    "Yes": "Evet",
+    "No": "Hayır",
+    "No results.": "Sonuç yok.",
+    "Profile in use": "Kullanılan profil",
+    "Automatic, by program": "Otomatik, programa göre",
+    "Profile styles are off.": "Profil üslupları kapalı.",
+    "Translation is off.": "Çeviri kapalı.",
+    "Turn on": "Aç",
+    "Turn on: {name}": "Aç: {name}",
 }

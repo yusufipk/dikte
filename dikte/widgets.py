@@ -8,11 +8,13 @@ Nord, Dracula, Classic dark and Classic light.
 
 import datetime
 import re
+import sys
+from typing import ClassVar
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen,
-                         QPixmap, QTextOption)
+from PyQt6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPainterPath,
+                         QPen, QPixmap, QTextOption)
 from PyQt6.QtWidgets import (
     QBoxLayout, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPlainTextEdit,
     QPushButton, QScrollArea, QTextEdit,
@@ -65,6 +67,8 @@ BUTTON_GAP = 10
 GROUP_GAP = 14
 # A page's primary action is never narrower than this.
 PRIMARY_MIN = 140
+# The margin inside every dialog.
+DIALOG_PAD = 20
 
 
 def roomy(*buttons):
@@ -87,6 +91,20 @@ def without_code(text):
     """An error the way a person reads it: without the status code a service
     answered with, which the tooltip keeps."""
     return re.sub(r"\s*\(HTTP \d{3}\)", "", text or "").strip()
+
+
+def account_problem(text):
+    """What stands between the user and a service that answered `text`:
+    "credit", "key", or "" for anything that trying again may solve. Read off
+    the status code every such message carries (api.explain)."""
+    found = re.search(r"\(HTTP (401|402|403)\)", text or "")
+    return "" if not found else "credit" if found.group(1) == "402" else "key"
+
+
+def first_sentence(text):
+    """The first sentence of `text`: a full stop inside a model's name or a
+    number does not end one."""
+    return re.split(r"(?<=[.!?])\s+", (text or "").strip(), maxsplit=1)[0]
 
 
 def meta_line(*parts):
@@ -253,6 +271,13 @@ def _draw(painter, name, color):
             p.drawLine(QPointF(17.5, at), QPointF(21, at))
     elif name == "chevron":
         p.drawPolyline(QPointF(9.5, 6), QPointF(15.5, 12), QPointF(9.5, 18))
+    elif name in ("fold", "unfold"):
+        # A disclosure's arrow, closed and open, from the left edge of its
+        # box so that it starts where the labels around it do.
+        points = ((3, 3), (13, 12), (3, 21)) if name == "fold" else ((2, 8), (9, 16), (16, 8))
+        p.setPen(QPen(QColor(color), 3.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                      Qt.PenJoinStyle.RoundJoin))
+        p.drawPolyline(*(QPointF(*point) for point in points))
     elif name == "check":
         p.drawPolyline(QPointF(5, 12.5), QPointF(10, 17.5), QPointF(19, 7))
     elif name == "copy":
@@ -388,7 +413,34 @@ class GlyphButton(QToolButton):
         self.restyle()
 
     def restyle(self):
-        self.setIcon(glyph(self.name, colors_for(self)[self.role], 16))
+        self.setIcon(glyph(self.name, colors_for(self)[self.role], self.iconSize().height()))
+
+    def showEvent(self, event):
+        self.restyle()
+        super().showEvent(event)
+
+
+class GlyphAction(QPushButton):
+    """A button with a glyph before its word, the two centred as one: a tool
+    button keeps them at its left end instead."""
+
+    def __init__(self, name, text, tooltip="", role="text", parent=None):
+        super().__init__(text, parent)
+        self.name, self.role = name, role
+        self.setAutoDefault(False)
+        self.setToolTip(tooltip)
+        self.setAccessibleName(tooltip or text)
+        self.setIconSize(QSize(16, 16))
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.restyle()
+
+    def restyle(self):
+        colors = colors_for(self)
+        icon = glyph(self.name, colors[self.role], 16)
+        for ratio in (1.0, 2.0, 3.0):
+            icon.addPixmap(glyph_pixmap(self.name, colors["disabled_text"], 16, ratio),
+                           QIcon.Mode.Disabled)
+        self.setIcon(icon)
 
     def showEvent(self, event):
         self.restyle()
@@ -457,11 +509,17 @@ class Badge(QLabel):
         super().showEvent(event)
 
 
+# What a theme change has to draw again: they take their colours from the
+# palette as they are made.
+PAINTED = (GlyphLabel, GlyphButton, GlyphAction, Badge)
+
+
 class EmptyState(QFrame):
     """What a list says while it has nothing in it: a glyph, one line and, if
     something can be done about it, a button, in the middle of the card the
     list would fill. `framed` False leaves the card's own look out, for one
-    that stands in a card already or on the bare page."""
+    that stands in a card already or on the bare page. `other` is a second
+    button before the first, hidden until something shows it."""
 
     def __init__(self, name, text="", action="", callback=None, parent=None, framed=True):
         super().__init__(parent)
@@ -479,15 +537,28 @@ class EmptyState(QFrame):
         self.label.setWordWrap(True)
         column.addWidget(self.label)
         self.button = QPushButton(action)
-        self.button.setAutoDefault(False)
-        self.button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        roomy(self.button)
+        self.other = QPushButton()
+        buttons = QHBoxLayout()
+        buttons.setSpacing(BUTTON_GAP)
+        buttons.addStretch(1)
+        for button in (self.button, self.other):
+            button.setAutoDefault(False)
+            button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        roomy(self.button, self.other)
         if callback is not None:
             self.button.clicked.connect(callback)
-        column.addWidget(self.button, 0, Qt.AlignmentFlag.AlignHCenter)
+        column.addLayout(buttons)
         # A little above the middle, where the eye takes the middle to be.
         column.addStretch(2)
         self.button.setVisible(bool(action))
+        self.other.hide()
+
+    def set_top(self, top):
+        """Right under what is over it (a notice strip) instead of in the
+        middle of the room."""
+        self.layout().setStretch(0, 0 if top else 1)
 
     def say(self, text, action=False):
         self.label.setText(text)
@@ -542,16 +613,21 @@ class ElidedCombo(QObject):
 
 class Notice(QFrame):
     """A one-line notice strip: an icon in a tinted badge, a short text, and
-    the details in the tooltip. `tone` is "warning" or "danger"."""
+    the details in the tooltip. `tone` is one of TONES."""
+
+    # The look and the glyph of each tone.
+    TONES: ClassVar[dict] = {"warning": ("notice", "warning"), "danger": ("noticeDanger", "failed"),
+                             "info": ("noticeInfo", "info"), "success": ("noticeInfo", "check")}
 
     def __init__(self, text="", tooltip="", tone="warning", parent=None):
         super().__init__(parent)
         self.tone = tone
-        self.setObjectName("noticeDanger" if tone == "danger" else "notice")
+        look, sign = self.TONES[tone]
+        self.setObjectName(look)
         row = QHBoxLayout(self)
         row.setContentsMargins(8, 5, 10, 5)
         row.setSpacing(8)
-        self.badge = Badge("failed" if tone == "danger" else "warning", tone, 24)
+        self.badge = Badge(sign, tone, 24)
         row.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
         self.label = QLabel()
         self.label.setTextFormat(Qt.TextFormat.PlainText)
@@ -566,6 +642,15 @@ class Notice(QFrame):
         self.label.setToolTip(tooltip)
         self.setAccessibleName(text)
         self.setVisible(bool(text))
+
+    def set_tone(self, tone):
+        if self.tone == tone:
+            return
+        self.tone = tone
+        look, sign = self.TONES[tone]
+        self.badge.name, self.badge.role = sign, tone
+        self.badge.restyle()
+        set_role(self, look)
 
     def text(self):
         return self.label.text()
@@ -605,14 +690,7 @@ class StatusLine(QWidget):
         tooltip."""
         self.line.setText(line)
         self.line.setVisible(bool(line))
-        if self.notice.tone != tone:
-            self.notice.tone = tone
-            self.notice.setObjectName("noticeDanger" if tone == "danger" else "notice")
-            self.notice.badge.name = "failed" if tone == "danger" else "warning"
-            self.notice.badge.role = tone
-            self.notice.badge.restyle()
-            self.notice.style().unpolish(self.notice)
-            self.notice.style().polish(self.notice)
+        self.notice.set_tone(tone)
         self.notice.set(warning, detail or warning)
         self._full = "\n".join(part for part in (line, detail or warning) if part)
         self.setVisible(bool(line or warning))
@@ -1103,9 +1181,11 @@ class Disclosure(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
-        self.button = QToolButton()
+        self.button = GlyphButton("fold", title, "muted")
         self.button.setObjectName("disclosure")
         self.button.setText(title)
+        self.button.setToolTip("")
+        self.button.setIconSize(QSize(10, 10))
         self.button.setCheckable(True)
         self.button.setAutoRaise(True)
         self.button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -1120,8 +1200,8 @@ class Disclosure(QWidget):
         if self.button.isChecked() != expanded:
             self.button.setChecked(expanded)
             return
-        self.button.setArrowType(Qt.ArrowType.DownArrow if expanded
-                                 else Qt.ArrowType.RightArrow)
+        self.button.name = "unfold" if expanded else "fold"
+        self.button.restyle()
         self.content.setVisible(expanded)
         relayout(self)
         self.toggled.emit(expanded)
@@ -2231,6 +2311,66 @@ def mark_inside(field, mark):
     row.addStretch(1)
     row.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter)
     field.setTextMargins(0, 0, mark.width() + 4, 0)
+
+
+class KeyRecorder(QObject):
+    """Lets a combination be pressed in a box that can also be typed in: with
+    a modifier held, or a function key alone, the keys are written the way
+    Dikte stores them ("Ctrl+Alt+Space") instead of reaching the box. Plain
+    letters are typed as ever, for a combination the desktop keeps to itself
+    and never hands over, and copying and pasting text goes on working.
+    `accepts` says whether this system can bind one."""
+
+    EDITING = (QKeySequence.StandardKey.Copy, QKeySequence.StandardKey.Cut,
+               QKeySequence.StandardKey.Paste, QKeySequence.StandardKey.SelectAll,
+               QKeySequence.StandardKey.Undo)
+
+    NAMES: ClassVar[dict] = {
+        Qt.Key.Key_Space: "Space", Qt.Key.Key_Return: "Enter", Qt.Key.Key_Enter: "Enter",
+        Qt.Key.Key_Insert: "Insert", Qt.Key.Key_Delete: "Delete", Qt.Key.Key_Home: "Home",
+        Qt.Key.Key_End: "End", Qt.Key.Key_PageUp: "PgUp", Qt.Key.Key_PageDown: "PgDown",
+        Qt.Key.Key_Up: "Up", Qt.Key.Key_Down: "Down", Qt.Key.Key_Left: "Left",
+        Qt.Key.Key_Right: "Right", Qt.Key.Key_Backspace: "Backspace"}
+
+    def __init__(self, box, accepts):
+        super().__init__(box)
+        self.box, self.accepts = box, accepts
+        box.lineEdit().installEventFilter(self)
+
+    @classmethod
+    def words(cls, key, modifiers, mac=None):
+        """The combination as text, or "" for keys that are typing."""
+        mac = sys.platform == "darwin" if mac is None else mac
+        held = Qt.KeyboardModifier
+        # Qt swaps the two on a Mac: its Control is the Command key.
+        order = (((held.ControlModifier, "Cmd"), (held.MetaModifier, "Ctrl"),
+                  (held.AltModifier, "Option"), (held.ShiftModifier, "Shift")) if mac else
+                 ((held.MetaModifier, "Meta"), (held.ControlModifier, "Ctrl"),
+                  (held.AltModifier, "Alt"), (held.ShiftModifier, "Shift")))
+        parts = [name for flag, name in order if modifiers & flag]
+        function = Qt.Key.Key_F1 <= key <= Qt.Key.Key_F12
+        if function:
+            name = f"F{key - Qt.Key.Key_F1 + 1}"
+        elif Qt.Key.Key_0 <= key <= Qt.Key.Key_9 or Qt.Key.Key_A <= key <= Qt.Key.Key_Z:
+            name = chr(key)
+        else:
+            name = cls.NAMES.get(key, "")
+        if not name or not function and not [part for part in parts if part != "Shift"]:
+            return ""
+        return "+".join([*parts, name])
+
+    def eventFilter(self, field, event):
+        if event.type() not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+            return False
+        if any(event.matches(standard) for standard in self.EDITING):
+            return False
+        combo = self.words(event.key(), event.modifiers())
+        if not combo or not self.accepts(combo):
+            return False
+        event.accept()
+        if event.type() == QEvent.Type.KeyPress:
+            self.box.setCurrentText(combo)
+        return True
 
 
 def body_sized(widget):

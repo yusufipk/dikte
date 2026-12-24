@@ -230,12 +230,15 @@ ASSISTANT_OR_MODELS = [
     "x-ai/grok-4.5", "google/gemini-3.1-pro-preview",
 ]
 # What Claude Code may do without being able to ask. It cannot ask: there is no
-# window to answer in, so a mode that would have prompted denies instead.
+# window to answer in, so a mode that would have prompted denies instead. What
+# a mode is called fits its box; the third part is its tooltip.
 PERMISSION_MODES = [
-    ("Decide on its own, with the safety checks on", "auto"),
-    ("Allow everything", "bypassPermissions"),
-    ("Only what needs no permission", "manual"),
+    ("Automatic, with checks", "auto", "Decide on its own, with the safety checks on"),
+    ("Allow everything", "bypassPermissions", ""),
+    ("Only what is safe", "manual", "Only what needs no permission"),
 ]
+
+
 def _typed_model_note(name):
     """Every model box takes a typed name too; the tooltip that says so."""
     return t("The list is a starting point, not a fence: any model name "
@@ -244,9 +247,10 @@ def _typed_model_note(name):
 
 # Codex confines the commands it runs instead of asking about them.
 CODEX_SANDBOXES = [
-    ("Read anything, write in the working directory", "workspace-write"),
-    ("Read only", "read-only"),
-    ("No sandbox at all", "danger-full-access"),
+    ("Write in the working directory", "workspace-write",
+     "Read anything, write in the working directory"),
+    ("Read only", "read-only", ""),
+    ("No sandbox at all", "danger-full-access", ""),
 ]
 MEETING_STATUS = {
     "recorded": "waiting to be written up",
@@ -1641,16 +1645,10 @@ class SettingsWindow(QDialog):
         pages = getattr(self, "_box_pages", None) or [""] * len(self._form_boxes)
         # A key moves to the page of the job that uses it (_place_keys).
         keys = list(self._key_fields.values())
-        # The box and the field in it, which is listed as well.
-        shortcuts = {part: which for which, row in self._shortcut_rows.items()
-                     for part in (row[0], row[0].lineEdit())}
         # The editors report their own contents, below.
         for box, page in zip(self._form_boxes, pages):
             if box in keys:
                 entries.append((self._page_of(box) or page, box.text()))
-            elif box in shortcuts and self._waits_for_install(shortcuts[box]):
-                # Install stores it; Apply would have nothing to do with it.
-                entries.append((page, self.conf[hotkey.SHORTCUTS[shortcuts[box]].setting]))
             elif isinstance(box, QPlainTextEdit):
                 if not box.isReadOnly():
                     entries.append((page, box.toPlainText()))
@@ -1736,6 +1734,7 @@ class SettingsWindow(QDialog):
         if pages != getattr(self, "_dirty_pages", None):
             self._dirty_pages = pages
             self._paint_nav()
+        self._show_models_used()
 
     # ---- navigation ------------------------------------------------------
 
@@ -1780,7 +1779,7 @@ class SettingsWindow(QDialog):
         theme.apply(self, name)
         self._paint_nav()
         self._size_sidebar()
-        for badge in self.findChildren((widgets.GlyphLabel, widgets.Badge, widgets.GlyphButton)):
+        for badge in self.findChildren(widgets.PAINTED):
             badge.restyle()
 
     def _paint_nav(self):
@@ -2374,7 +2373,7 @@ class SettingsWindow(QDialog):
         self._key_holders = {}
         self._key_homes = {}
         self._key_names = []
-        self.other_connections, others_form = self._section(t("Other connections"))
+        self.other_connections, others_form = self._section(t("Other API keys"))
         others = QWidget()
         self.other_keys = QVBoxLayout(others)
         self.other_keys.setContentsMargins(0, 0, 0, 0)
@@ -2642,19 +2641,88 @@ class SettingsWindow(QDialog):
         self.local_idle_unload.toggled.connect(self.local_idle_minutes.setEnabled)
         local_form.addRow("", self.local_idle_unload)
         local_form.addRow(t("After"), self.local_idle_minutes)
-        # Wide: speech to text on the left, on the right what every job on
-        # this computer shares and the keys nothing uses yet. Narrow: one
-        # column in that order.
+        # The models the other jobs run on, each chosen on the page of its
+        # job: here to see every one of them in one place, and to get there.
+        self.models_used, used_form = self._section(t("Other models"))
+        self._models_used = {}
+        for job, title, target in (
+                ("cleanup", t("Cleanup"), lambda: ("editing", self.cleanup_box)),
+                ("minutes", t("Minutes"), lambda: ("meeting", self.minutes_box)),
+                ("assistant", t("Assistant"), lambda: ("assistant", self.assistant_how))):
+            shown = widgets.Chip(max_width=230)
+            shown.setObjectName("")
+            change = QPushButton(t("Change"))
+            change.setObjectName("link")
+            change.setCursor(Qt.CursorShape.PointingHandCursor)
+            change.setAutoDefault(False)
+            change.setAccessibleName(t("Change: {name}", name=title))
+            change.clicked.connect(lambda _=False, target=target: self._go_to(*target()))
+            row = QWidget()
+            line = QHBoxLayout(row)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.addWidget(shown)
+            line.addStretch(1)
+            line.addWidget(change)
+            used_form.addRow(title, row)
+            self._models_used[job] = shown
+        # Wide: speech to text on the left, on the right the other jobs, what
+        # every job on this computer shares and the keys nothing uses yet.
+        # Narrow: one column in that order.
         self.local_box.setProperty("cell_stretch", 0)
-        page.columns = widgets.Columns([(stt, [self.local_box, self.other_connections])])
+        self.models_used.setProperty("cell_stretch", 0)
+        page.columns = widgets.Columns(
+            [(stt, [self.models_used, self.local_box, self.other_connections])])
         outer.addWidget(page.columns)
         # The keys under Other connections line up with the sections above.
-        width = self._align_labels(stt, self.local_box)
+        width = self._align_labels(stt, self.local_box, self.models_used)
         for name in self._key_names:
             name.setMinimumWidth(width)
 
         outer.addStretch(1)
         return page
+
+    def _go_to(self, page, part):
+        """Open `page` with `part` of it in view."""
+        self.show_page(page)
+        QTimer.singleShot(60, lambda: _reveal(part))
+
+    def show_minutes_model(self):
+        """What a meeting that failed for its account is sent to: the key it
+        was refused with, or where the model is chosen. Returns the page."""
+        error = (self._selected_meeting() or {}).get("error")
+        part = (widgets.account_problem(error) == "key"
+                and self._key_fields.get(self._minutes_provider())) or self.minutes_box
+        page = self._page_of(part) or "meeting"
+        self._go_to(page, part)
+        return page
+
+    def _show_models_used(self):
+        """The Other models box, from what the pages say now."""
+        if not hasattr(self, "_models_used") or not hasattr(self, "assistant_provider"):
+            return
+        # A job done here or on a server of your own shares cleanup's target.
+        local = ggml.model_title(self.local_llm.selected()) if self.local_llm.selected() else ""
+        jobs = {
+            "cleanup": (self.cleanup_provider, {
+                "openrouter": self.cleanup_model, "claude": self.cleanup_claude_model,
+                "codex": self.cleanup_codex_model, "agy": self.cleanup_agy_model,
+                "custom": self._preset_model("cleanup"), "local": local}),
+            "minutes": (self.meeting_provider, {
+                **self._meeting_models, "custom": self._preset_model("cleanup"), "local": local}),
+            "assistant": (self.assistant_provider, {
+                "claude": self.assistant_model, "codex": self.assistant_codex_model,
+                "openrouter": self.assistant_openrouter_model, "agy": self.assistant_agy_model,
+                "custom": self._preset_model("assistant")}),
+        }
+        for job, (provider, models) in jobs.items():
+            model = models.get(provider.currentData()) or ""
+            full = (model if isinstance(model, str) else model.currentText()).strip()
+            if job == "cleanup" and not self.cleanup_enabled.isChecked():
+                self._models_used[job].set(t("Off"))
+                continue
+            service = provider.currentText()
+            self._models_used[job].set(full.rsplit("/", 1)[-1] or t("Model not selected"),
+                                       widgets.meta_line(service, full))
 
     def _idle_suffix(self, minutes):
         """The spin box's own noun, since its lowest value is one of them.
@@ -2790,7 +2858,7 @@ class SettingsWindow(QDialog):
 
     def _assistant_tab(self):
         how, how_form = self._section(t("Connection"))
-        self.assistant_how_form = how_form
+        self.assistant_how, self.assistant_how_form = how, how_form
         self._shortcut_link(how_form, "ask", t("Shortcut"))
 
         self.assistant_provider = QComboBox()
@@ -2860,8 +2928,7 @@ class SettingsWindow(QDialog):
         ) + " " + _typed_model_note("Claude Code"))
         claude_form.addRow(t("Model"), self.assistant_model)
         self.assistant_permission = QComboBox()
-        for label, value in PERMISSION_MODES:
-            self.assistant_permission.addItem(t(label), value)
+        self._fill_described(self.assistant_permission, PERMISSION_MODES)
         claude_form.addRow(t("Permissions"), self.assistant_permission)
 
         self.codex_box, codex_form = self._section(t("Codex"))
@@ -2873,8 +2940,7 @@ class SettingsWindow(QDialog):
         self.assistant_codex_model.setToolTip(_typed_model_note("Codex"))
         codex_form.addRow(t("Model"), self.assistant_codex_model)
         self.assistant_codex_sandbox = QComboBox()
-        for label, value in CODEX_SANDBOXES:
-            self.assistant_codex_sandbox.addItem(t(label), value)
+        self._fill_described(self.assistant_codex_sandbox, CODEX_SANDBOXES)
         codex_form.addRow(t("Sandbox"), self.assistant_codex_sandbox)
 
         # The chat providers answer and do nothing else; one short line says
@@ -2925,7 +2991,7 @@ class SettingsWindow(QDialog):
             "“and move that to Thursday” knows what “that” is. After it, the "
             "next command starts fresh."
         ))
-        thread_form.addRow(t("Reset after inactivity"), self.assistant_session_minutes)
+        thread_form.addRow(t("Start over after"), self.assistant_session_minutes)
         reset = QPushButton(t("New conversation"))
         reset.setToolTip(t("Start a new conversation now"))
         reset.clicked.connect(self._reset_assistant_session)
@@ -2971,6 +3037,17 @@ class SettingsWindow(QDialog):
         providers = [self.claude_box, self.codex_box, self.openrouter_box,
                      self.agy_box, self.assistant_custom_box]
         return self._two_columns([(how, thread), (providers, selected), (instructions,)])
+
+    @staticmethod
+    def _fill_described(box, choices):
+        """(label, value, tooltip) choices: the box shows the short label, and
+        the whole sentence is the tooltip of the choice and of the box."""
+        for index, (label, value, tip) in enumerate(choices):
+            box.addItem(t(label), value)
+            box.setItemData(index, t(tip or label), Qt.ItemDataRole.ToolTipRole)
+        box.currentIndexChanged.connect(lambda index: box.setToolTip(
+            box.itemData(index, Qt.ItemDataRole.ToolTipRole) or ""))
+        box.setToolTip(box.itemData(0, Qt.ItemDataRole.ToolTipRole))
 
     def _meeting_tab(self):
         sources, sources_form = self._section(t("Sound"))
@@ -3031,10 +3108,11 @@ class SettingsWindow(QDialog):
             _note(t("Names help the spelling and the minutes.")), people_tip))
 
         models, models_form = self._section(t("Minutes"))
+        self.minutes_box = models
         self.meeting_provider = QComboBox()
         for label, value in CLEANUP_PROVIDERS:
             if value in cleanup.MEETING_PROVIDERS:
-                self.meeting_provider.addItem(t("This machine") if value == "local"
+                self.meeting_provider.addItem(t("This computer") if value == "local"
                                               else t(label), value)
         self.meeting_provider.setToolTip(t(
             "Custom server and local models use the targets set for cleanup."
@@ -3186,6 +3264,9 @@ class SettingsWindow(QDialog):
         self.minutes_retry.clicked.connect(self._retry_minutes)
         self.minutes_retry.setEnabled(False)
         self.minutes_retry.hide()
+        # Beside it where the account or the key is what stopped the last try.
+        self.minutes_settings = QPushButton()
+        self.minutes_settings.hide()
         more = self.minutes_more = self._more_button([
             (t("Open the folder"), lambda: QDesktopServices.openUrl(
                 QUrl.fromLocalFile(str(cfg.MEETINGS_DIR)))),
@@ -3196,7 +3277,7 @@ class SettingsWindow(QDialog):
         # change under a window that was built in the other one.
         self.minutes_delete = more.actions_[t("Delete selected")]
         self.minutes_delete.setEnabled(False)
-        widgets.roomy(copy, self.minutes_retry)
+        widgets.roomy(copy, self.minutes_retry, self.minutes_settings)
         self.minutes_bar = QWidget()
         row = QHBoxLayout(self.minutes_bar)
         row.setContentsMargins(0, 0, 0, 0)
@@ -3204,6 +3285,7 @@ class SettingsWindow(QDialog):
         row.addWidget(self.minutes_status, 1)
         row.addWidget(copy)
         row.addWidget(self.minutes_retry)
+        row.addWidget(self.minutes_settings)
         row.addWidget(more)
         self.minutes_actions = row
         widgets.cap_reading(self.minutes_view)
@@ -3219,6 +3301,10 @@ class SettingsWindow(QDialog):
         self.minutes_pending = widgets.EmptyState(
             "meeting", "", t("Write it up"), self._retry_minutes, framed=False)
         self.minutes_pending.button.setObjectName("primary")
+        for button in (self.minutes_settings, self.minutes_pending.other):
+            button.setText(t("Open model settings"))
+            button.setObjectName("primary")
+            button.clicked.connect(lambda: self.history_action.emit("minutes"))
         self.minutes_reader.addWidget(self.minutes_pending)
         # The one being written up now.
         self.minutes_working = widgets.EmptyState(
@@ -3237,6 +3323,7 @@ class SettingsWindow(QDialog):
         self.minutes_split = widgets.Split(self.minutes_list, reader, side=300,
                                            threshold=820, splitter=True, name="minutes",
                                            share=0.0, min_rows=3)
+        # The home window gives it its button.
         self.minutes_empty = widgets.EmptyState("meeting", t("No meetings yet."))
         self.minutes_stack = QStackedWidget()
         self.minutes_stack.addWidget(self.minutes_split)
@@ -3291,7 +3378,7 @@ class SettingsWindow(QDialog):
         )
         choices.addWidget(self.file_speakers)
 
-        self.file_cleanup = QCheckBox(t("Run the cleanup model afterwards"))
+        self.file_cleanup = QCheckBox(t("Clean the text up"))
         self.file_cleanup.setToolTip(
             t("With its own rules, under Cleanup rules: written for subtitles, so "
               "the lines keep their place and nothing is shortened.")
@@ -3331,6 +3418,17 @@ class SettingsWindow(QDialog):
         self.file_status.setWordWrap(True)
         self.file_status.hide()
         layout.addWidget(self.file_status)
+        # Where the finished text went, and the way there.
+        self.file_saved = widgets.Notice(tone="success")
+        self.file_folder = ""
+        open_folder = QPushButton(t("Open folder"))
+        open_folder.setObjectName("link")
+        open_folder.setAutoDefault(False)
+        open_folder.setCursor(Qt.CursorShape.PointingHandCursor)
+        open_folder.clicked.connect(lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(self.file_folder)))
+        self.file_saved.add_action(open_folder)
+        layout.addWidget(self.file_saved)
         self.file_progress = QProgressBar()
         self.file_progress.setTextVisible(False)
         self.file_progress.setFixedHeight(6)
@@ -3351,17 +3449,21 @@ class SettingsWindow(QDialog):
         copy.clicked.connect(
             lambda: QGuiApplication.clipboard().setText(self.file_output.toPlainText())
         )
-        save = self.file_save = QPushButton(t("Save as .txt"))
-        save.clicked.connect(self._save_transcript)
-        self.file_output.textChanged.connect(self._sync_file_actions)
+        # The run saved both already, so another place for them is one button.
+        save = self.file_save = QPushButton(t("Save as…"))
+        kinds = QMenu(save)
+        kinds.setToolTipsVisible(True)
+        self.file_save_txt = kinds.addAction(t("Text (.txt)"), self._save_transcript)
         # There only when the run gave segment times to make subtitles from.
-        self.file_save_srt = QPushButton(t("Save as .srt"))
+        self.file_save_srt = kinds.addAction(t("Subtitles (.srt)"), self._save_subtitles)
         self.file_save_srt.setToolTip(
             t("Subtitles, timed from the segments. Needs the timestamps option.")
         )
-        self.file_save_srt.clicked.connect(self._save_subtitles)
+        save.setMenu(kinds)
+        save.setProperty("opens", True)
+        self.file_output.textChanged.connect(self._sync_file_actions)
         self._set_srt(False)
-        widgets.roomy(copy, save, self.file_save_srt)
+        widgets.roomy(copy, save)
         # What the card says before there is a transcript, in its middle.
         self.file_empty = widgets.EmptyState("doc", t("The transcript will appear here."),
                                              framed=False)
@@ -3376,7 +3478,6 @@ class SettingsWindow(QDialog):
         out_row.addStretch(1)
         out_row.addWidget(copy)
         out_row.addWidget(save)
-        out_row.addWidget(self.file_save_srt)
         transcript = self._card((self.file_result, 1), self.file_result_bar)
         card = self._card((options, 1))
         controls = QWidget()
@@ -3398,6 +3499,10 @@ class SettingsWindow(QDialog):
         self.file_options.setEnabled(not busy)
         self.file_run.setEnabled(bool(getattr(self, "file_path", "")) and not busy)
         written = bool(self.file_output.toPlainText().strip())
+        # Done with this file: what to do with its text comes before another
+        # run of it. A file picked next is one to transcribe again.
+        done = written and self.file_result_source == getattr(self, "file_path", "")
+        widgets.set_role(self.file_run, "" if done else "primary")
         self.file_copy.setEnabled(written)
         self.file_save.setEnabled(written)
         # A box emptied by hand stays while the cursor is in it.
@@ -3471,10 +3576,10 @@ class SettingsWindow(QDialog):
         )
 
         how, how_form = self._section(t("How shortcuts work here"))
-        self.evdev_enabled = QCheckBox(t("Use the built-in listener (/dev/input)"))
+        self.evdev_enabled = QCheckBox(t("Work right away, without logging in again"))
         self.evdev_enabled.setToolTip(t(
-            "For when the {desktop} shortcut is not active yet. Works "
-            "immediately, no session restart. The only difference: the key "
+            "For when the {desktop} shortcut is not active yet. Dikte reads the "
+            "keys itself, from /dev/input. The only difference: the key "
             "combination also reaches the focused application.",
             desktop=hotkey.desktop_name()))
         # Nothing to wait for where nothing is installed: there the listener is
@@ -3489,10 +3594,10 @@ class SettingsWindow(QDialog):
         if hotkey.shortcut_needs_restart():
             line = t("Installed shortcuts start working after you log in again.")
             explanation = t(
-                "KWin only reads shortcut settings at startup. After 'Install' the "
-                "shortcut shows up under System Settings → Shortcuts, but it will "
-                "not fire until you log out and back in. Until then, use the "
-                "built-in listener."
+                "KWin only reads shortcut settings at startup. A shortcut applied "
+                "here shows up under System Settings → Shortcuts, but it will not "
+                "fire until you log out and back in. Until then, tick the box "
+                "above."
             )
         elif hotkey.installs_shortcuts():
             line = explanation = t("The shortcut starts working as soon as it is installed.")
@@ -3593,7 +3698,7 @@ class SettingsWindow(QDialog):
         # A filled card like every other list, not an outlined frame.
         self.history.setProperty("card", True)
         self.history_empty = widgets.EmptyState("history", action=t("Clear search"),
-                                                callback=self._clear_search)
+                                                callback=self._history_empty_action)
         self.history_stack = QStackedWidget()
         self.history_stack.addWidget(self.history)
         self.history_stack.addWidget(self.history_empty)
@@ -3728,6 +3833,7 @@ class SettingsWindow(QDialog):
         box.setCurrentText("")
         if placeholder:
             box.lineEdit().setPlaceholderText(placeholder)
+        widgets.KeyRecorder(box, hotkey.valid_shortcut)
         return box
 
     def _key_row(self, provider, variable, tester, service="", above=None, optional=False):
@@ -3831,34 +3937,28 @@ class SettingsWindow(QDialog):
     def _shortcut_row(self, form, which, label, placeholder="",
                       tooltip="", missing_tip=""):
         """One global shortcut: the combination, a check once it works or a
-        clock while it waits for the next login, and the one thing left to do
-        about it: Install a combination the desktop does not have yet, or
-        Remove the one it has. `missing_tip` is the rest of Install's
-        tooltip."""
+        clock while it waits for the next login, and a cross that empties the
+        row. Apply hands the desktop what changed. Install is there only for a
+        combination that is stored but that the desktop does not have.
+        `missing_tip` is the rest of Install's tooltip."""
         missing = t("Not assigned.")
-        box = self._shortcut_box(placeholder or t("Not assigned"))
-        if tooltip:
-            box.setToolTip(tooltip)
+        box = self._shortcut_box(placeholder or t("Press the keys"))
+        box.setToolTip("\n".join(part for part in (
+            tooltip, t("Press the combination, pick one from the list or type it.")) if part))
         buttons = self._install_buttons(
             lambda: self._install_shortcut(which),
-            lambda: self._remove_shortcut(which),
+            lambda: self._clear_shortcut(which),
         )
         if buttons:
-            # Both take turns in one place, so the boxes of a page end at the
-            # same x whichever is there, or neither.
+            # The cross keeps its place, so the boxes of a page end at the
+            # same x with it or without.
             tick = widgets.GlyphLabel("check", "accent", 16)
-            slot = QWidget()
-            turns = QHBoxLayout(slot)
-            turns.setContentsMargins(0, 0, 0, 0)
-            for button in buttons:
-                turns.addWidget(button)
-                button.setProperty("trailing", True)
-            slot.setProperty("turns", True)
-            policy = tick.sizePolicy()
-            policy.setRetainSizeWhenHidden(True)
-            tick.setSizePolicy(policy)
+            for part in (tick, buttons[1]):
+                policy = part.sizePolicy()
+                policy.setRetainSizeWhenHidden(True)
+                part.setSizePolicy(policy)
             self._shortcut_buttons[which] = (tick, *buttons)
-            row = self._row(box, tick, slot)
+            row = self._row(box, buttons[0], tick, buttons[1])
         else:
             row = self._row(box)
         status = QLabel("")
@@ -3912,7 +4012,8 @@ class SettingsWindow(QDialog):
 
     @staticmethod
     def _install_buttons(install_handler, remove_handler):
-        """Install and Remove, where this system has somewhere to install into.
+        """Install and the cross that empties a row, where this system has
+        somewhere to install into.
 
         macOS has not, and neither has a Linux desktop that keeps no registry:
         Dikte holds the combination itself while it runs, so there is nothing
@@ -3924,9 +4025,8 @@ class SettingsWindow(QDialog):
         install.setToolTip(t("Install as a {desktop} shortcut",
                              desktop=hotkey.desktop_name()))
         install.clicked.connect(install_handler)
-        remove = QPushButton(t("Remove"))
-        remove.setToolTip(t("Remove the {desktop} shortcut",
-                            desktop=hotkey.desktop_name()))
+        remove = widgets.GlyphButton("close", t("Clear the shortcut"), "muted")
+        remove.setObjectName("plain")
         remove.clicked.connect(remove_handler)
         return [install, remove]
 
@@ -4141,6 +4241,7 @@ class SettingsWindow(QDialog):
 
     def _save(self, quiet=False):
         conf = self.conf
+        keys = self._changed_shortcuts()
         before = dict(conf.data)
         conf["ui_language"] = self.ui_language.currentData() or "auto"
         conf["theme"] = self.theme_choice.currentData() or theme.DEFAULT
@@ -4342,6 +4443,7 @@ class SettingsWindow(QDialog):
                                 t("Could not save the settings: {error}",
                                   error=exc))
             return
+        self._hand_over_shortcuts(keys)
         # After config.json, so that a failed save above leaves the file still
         # agreeing with the setting (see dictionary.save).
         try:
@@ -4818,6 +4920,7 @@ class SettingsWindow(QDialog):
 
     def _file_say(self, text):
         """The file tab's status line, taking no room while it is empty."""
+        self.file_saved.set("")
         self.file_status.setText(text)
         self.file_status.setVisible(bool(text))
 
@@ -4836,6 +4939,8 @@ class SettingsWindow(QDialog):
             return
         self.file_path = path
         self.file_label.setText(os.path.basename(path))
+        if path != self.file_result_source:
+            self._file_say("")
         self._sync_file_actions()
         self.conf["file_last_dir"] = os.path.dirname(path)
         self._remember_file_choices()
@@ -4892,7 +4997,21 @@ class SettingsWindow(QDialog):
         self.file_progress.setRange(0, total)
         self.file_progress.setValue(done)
 
+    def _file_kept(self, folder, detail):
+        """The files are written: the folder they are in, `detail` naming
+        them in the tooltip."""
+        self._file_say("")
+        self.file_folder = folder
+        name = os.path.basename(folder.rstrip("\\/")) or folder
+        self.file_saved.set(t("Saved in {folder}.", folder=name), f"{detail}\n{folder}")
+
     def _on_file_progress(self, message):
+        # Beside the original (filetranscribe.autosave_transcript). A part of
+        # it that could not be written is said in the message itself.
+        partly = t("Could not autosave {suffix}: {error}", suffix="", error="").split(":")[0].strip()
+        if message.startswith(t("Saved: {path}", path="")) and partly not in message:
+            self._file_kept(os.path.dirname(self._file_source), message)
+            return
         self._file_say(message)
         if message == t("Stopped."):
             self._file_idle()
@@ -4948,7 +5067,7 @@ class SettingsWindow(QDialog):
         try:
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(text)
-            self._file_say(t("Saved: {path}", path=path))
+            self._file_kept(os.path.dirname(path), t("Saved: {path}", path=path))
         except OSError as exc:
             self._file_say(t("Failed: {error}", error=exc))
 
@@ -4962,25 +5081,9 @@ class SettingsWindow(QDialog):
             QMessageBox.information(self, t("Shortcut"),
                                     t("Type a key combination first."))
             return
-        clashes = hotkey.conflicting_shortcuts(combo, spec.desktop_id)
-        if clashes:
-            answer = QMessageBox.question(
-                self, t("Shortcut conflict"),
-                t("{shortcut} is also used by:\n\n{list}\n\nInstall anyway?",
-                  shortcut=combo, list="\n".join(clashes[:6])),
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-        ok, message = hotkey.install_shortcut(
-            combo, ipc.command_for(spec.verb), name=spec.name,
-            desktop_id=spec.desktop_id,
-        )
-        if not ok:
-            QMessageBox.warning(self, t("Shortcut"), message)
-        else:
-            # The row says the rest: the check, and whether it has to wait
-            # for the next login.
-            _JUST_INSTALLED.add(which)
+        if not self._confirm_shortcut(which, combo):
+            return
+        if self._register_shortcut(which, combo):
             box.setCurrentText(combo)
             self.conf[spec.setting] = combo
             try:
@@ -4994,11 +5097,83 @@ class SettingsWindow(QDialog):
         self._refresh_shortcut_status(which)
         self.shortcuts_changed.emit()
 
+    def _register_shortcut(self, which, combo):
+        """Hand `combo` to the desktop; False, said out loud, when it would
+        not take it. The row says the rest: the check, and whether it has to
+        wait for the next login."""
+        spec = hotkey.SHORTCUTS[which]
+        ok, message = hotkey.install_shortcut(
+            combo, ipc.command_for(spec.verb), name=spec.name,
+            desktop_id=spec.desktop_id,
+        )
+        if ok:
+            _JUST_INSTALLED.add(which)
+        else:
+            QMessageBox.warning(self, t("Shortcut"), message)
+        return ok
+
     def _remove_shortcut(self, which):
         hotkey.remove_shortcut(hotkey.SHORTCUTS[which].desktop_id)
         _JUST_INSTALLED.discard(which)
         self._refresh_shortcut_status(which)
         self.shortcuts_changed.emit()
+
+    def _clear_shortcut(self, which):
+        """The cross in a row: an empty box is a key that is off, once
+        applied. One the desktop still has for an empty box goes at once."""
+        box = self._shortcut_rows[which][0]
+        if box.currentText().strip():
+            box.setCurrentText("")
+            box.setFocus()
+        else:
+            self._remove_shortcut(which)
+
+    def _changed_shortcuts(self):
+        """The keys the desktop has to hear about when this form is saved, as
+        {which: combination, or "" to take it back}. A combination somebody
+        else has is asked about first, and one turned down is put back."""
+        changed = {}
+        if not hotkey.installs_shortcuts():
+            return changed
+        for which, (box, _status, _missing) in self._shortcut_rows.items():
+            spec = hotkey.SHORTCUTS[which]
+            typed, stored = box.currentText().strip(), self.conf[spec.setting]
+            if same_keys(typed, stored):
+                continue
+            current = hotkey.shortcut_status(spec.desktop_id)
+            if not typed:
+                if current:
+                    changed[which] = ""
+                continue
+            if current and same_keys(current, typed):
+                continue
+            if self.evdev_enabled.isChecked() and not current:
+                continue  # Dikte listens for it itself; the desktop never had it
+            if not self._confirm_shortcut(which, typed):
+                box.setCurrentText(stored)
+                continue
+            changed[which] = typed
+        return changed
+
+    def _confirm_shortcut(self, which, combo):
+        """Whether to go on with `combo`: asked only when something else on
+        this desktop answers to it already."""
+        clashes = hotkey.conflicting_shortcuts(combo, hotkey.SHORTCUTS[which].desktop_id)
+        return not clashes or QMessageBox.question(
+            self, t("Shortcut conflict"),
+            t("{shortcut} is also used by:\n\n{list}\n\nInstall anyway?",
+              shortcut=combo, list="\n".join(clashes[:6])),
+        ) == QMessageBox.StandardButton.Yes
+
+    def _hand_over_shortcuts(self, changed):
+        for which, combo in changed.items():
+            if combo:
+                self._register_shortcut(which, combo)
+            else:
+                hotkey.remove_shortcut(hotkey.SHORTCUTS[which].desktop_id)
+                _JUST_INSTALLED.discard(which)
+        if changed:
+            self.shortcuts_changed.emit()
 
     def _saved_box(self, box):
         """Count what `box` holds as saved: it is on disk already, so Apply
@@ -5012,15 +5187,6 @@ class SettingsWindow(QDialog):
                 index = listed.index(part)
                 self._saved_form[index] = values[index]
         self._show_dirty()
-
-    def _waits_for_install(self, which):
-        """Whether the combination in the box is one only Install stores: the
-        desktop keeps the shortcuts, and this is not the one it has."""
-        if not hotkey.installs_shortcuts() or self.evdev_enabled.isChecked():
-            return False
-        typed = self._shortcut_rows[which][0].currentText().strip()
-        current = hotkey.shortcut_status(hotkey.SHORTCUTS[which].desktop_id)
-        return bool(typed) and not (current and same_keys(current, typed))
 
     def shortcut_state(self, which):
         """Whether the key `which` works now: "live", "login" (registered a
@@ -5047,6 +5213,9 @@ class SettingsWindow(QDialog):
         current = hotkey.shortcut_status(hotkey.SHORTCUTS[which].desktop_id)
         wanted = typed or (hotkey.default_combo(which) if which == "toggle" else "")
         registered = bool(current) and same_keys(current, wanted)
+        # Typed and not applied yet: Apply is what is left to do.
+        stored = self.conf[hotkey.SHORTCUTS[which].setting]
+        waiting = not same_keys(typed, stored)
         if which in self._shortcut_buttons:
             tick, install, remove = self._shortcut_buttons[which]
             waits = registered and self.shortcut_state(which) == "login"
@@ -5056,11 +5225,11 @@ class SettingsWindow(QDialog):
                             t("Registered in {desktop}: {shortcut}",
                               desktop=hotkey.desktop_name(), shortcut=current or ""))
             tick.setAccessibleName(tick.toolTip())
-            install.setVisible(bool(wanted) and not registered)
+            install.setVisible(bool(wanted) and not registered and not waiting)
             install.setToolTip("\n".join(part for part in (
                 t("Install as a {desktop} shortcut", desktop=hotkey.desktop_name()),
                 "" if current else self._shortcut_tips.get(which, "")) if part))
-            remove.setVisible(bool(current) and (registered or not wanted))
+            remove.setVisible(bool(typed or current and not waiting))
         if which == "assist" and hasattr(self, "selection_assist") \
                 and not self.selection_assist.isChecked():
             # The link under the row says how to turn it on; a line repeating
@@ -5069,6 +5238,8 @@ class SettingsWindow(QDialog):
         elif registered and hotkey.installs_shortcuts():
             status.setText(t("Works after you log in again.")
                            if self.shortcut_state(which) == "login" else "")
+        elif waiting and hotkey.installs_shortcuts():
+            status.setText("")
         elif current and hotkey.installs_shortcuts():
             # Another combination than the one in the box, which is still the
             # one that works.
@@ -5386,10 +5557,17 @@ class SettingsWindow(QDialog):
             audio_kept or (written and status == "transcribed"))
         idle = self.meetings is not None and not self.meetings.busy
         words = t("Try again") if failed else t("Write it up")
+        # Out of credit or refused, another try ends the same way until that
+        # is put right: the way there comes first.
+        blocked = failed and bool(widgets.account_problem(row.get("error")))
         for button in (self.minutes_retry, self.minutes_pending.button):
             button.setText(words)
             button.setEnabled(self._minutes_offer and idle)
             button.setVisible(self._minutes_offer)
+            widgets.set_role(button, "" if blocked else "primary")
+        self.minutes_settings.setVisible(blocked and written)
+        self.minutes_pending.other.setVisible(blocked)
+        self.minutes_pending.set_top(failed)
         kept = t("The recording is kept.") if audio_kept else t("The recording is gone.")
         self.minutes_pending.label.setText(
             kept if failed or not audio_kept else t("The minutes have not been written yet."))
@@ -5623,8 +5801,10 @@ class SettingsWindow(QDialog):
         """The list, or a line in its place saying why there is none."""
         listed = self.history_listed()
         if not self.history.count():
-            self.history_empty.say(t("No recordings yet."))
+            self.history_empty.button.setText(t("Start dictating"))
+            self.history_empty.say(t("No recordings yet."), action=True)
         else:
+            self.history_empty.button.setText(t("Clear search"))
             self.history_empty.say(t("No results for “{text}”.",
                                      text=self.history_search.text().strip()), action=True)
         # Nothing recorded, nothing to search; a search typed already stays.
@@ -5634,6 +5814,12 @@ class SettingsWindow(QDialog):
         if self.history_stack.currentWidget() is not shown:
             self.history_stack.setCurrentWidget(shown)
             self.lists_changed.emit()
+
+    def _history_empty_action(self):
+        if self.history.count():
+            self._clear_search()
+        else:
+            self.history_action.emit("record")
 
     def _clear_search(self):
         self.history_search.clear()

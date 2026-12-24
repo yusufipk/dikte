@@ -16,6 +16,7 @@ from unittest import mock
 
 from PyQt6.QtCore import QPoint, QPointF, QRect, Qt
 from PyQt6.QtGui import QHideEvent, QShowEvent, QWheelEvent
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QLabel,
                              QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
                              QSpinBox, QVBoxLayout, QWidget)
@@ -1178,8 +1179,16 @@ class KdeSettings(Settings):
     desktop = "KDE"
     tools: ClassVar[tuple] = ("kwriteconfig6",)
 
+    def setUp(self):
+        super().setUp()
+        # Apply hands the keys to the desktop as well; nothing is written to one.
+        self.install = self.enterContext(mock.patch.object(
+            settings_ui.hotkey, "install_shortcut", return_value=(True, "")))
+        self.remove = self.enterContext(mock.patch.object(settings_ui.hotkey, "remove_shortcut"))
+        self.enterContext(mock.patch.object(settings_ui, "_JUST_INSTALLED", set()))
+
     def shown(self, window, which):
-        """Which of a row's check, Install and Remove are there."""
+        """Which of a row's check, Install and clearing cross are there."""
         return [not part.isHidden() for part in window._shortcut_buttons[which]]
 
     def test_a_shortcut_row_offers_the_one_thing_left_to_do(self):
@@ -1189,9 +1198,14 @@ class KdeSettings(Settings):
             box.setCurrentText("")
             window._refresh_shortcut_status("pause")
             self.assertEqual(self.shown(window, "pause"), [False, False, False])
+            # Typed: installing it is Apply's work.
             box.setCurrentText("Ctrl+Alt+P")
             window._refresh_shortcut_status("pause")
-            self.assertEqual(self.shown(window, "pause"), [False, True, False])
+            self.assertEqual(self.shown(window, "pause"), [False, False, True])
+            # Saved, and the desktop does not know it.
+            window.conf["pause_shortcut"] = "Ctrl+Alt+P"
+            window._refresh_shortcut_status("pause")
+            self.assertEqual(self.shown(window, "pause"), [False, True, True])
         # Written the other way round, it is the same key.
         with mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value="Alt+Ctrl+P"):
             window._refresh_shortcut_status("pause")
@@ -1201,8 +1215,62 @@ class KdeSettings(Settings):
             self.assertEqual((tick.name, tick.role), ("check", "accent"))
         with mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value="Ctrl+Alt+O"):
             window._refresh_shortcut_status("pause")
-            self.assertEqual(self.shown(window, "pause"), [False, True, False])
+            self.assertEqual(self.shown(window, "pause"), [False, True, True])
             self.assertIn("Ctrl+Alt+O", status.text())
+
+    def test_apply_installs_what_was_typed_and_takes_back_what_was_cleared(self):
+        window = self.window(self.config(pause_shortcut="Ctrl+Alt+P"))
+        told = []
+        window.shortcuts_changed.connect(lambda: told.append(True))
+        ids = settings_ui.hotkey.SHORTCUTS
+        with mock.patch.object(settings_ui.hotkey, "conflicting_shortcuts", return_value=[]), \
+                mock.patch.object(settings_ui.hotkey, "shortcut_status", side_effect=lambda which: (
+                    "Ctrl+Alt+P" if which == ids["pause"].desktop_id else "")):
+            window._shortcut_rows["cancel"][0].setCurrentText("Ctrl+Alt+X")
+            window._shortcut_buttons["pause"][2].click()
+            self.install.assert_not_called()
+            self.remove.assert_not_called()
+            window.apply_button.click()
+        self.assertEqual(self.install.call_args.args[0], "Ctrl+Alt+X")
+        self.assertEqual(self.install.call_args.kwargs["desktop_id"], ids["cancel"].desktop_id)
+        self.remove.assert_called_once_with(ids["pause"].desktop_id)
+        self.assertEqual((window.conf["cancel_shortcut"], window.conf["pause_shortcut"]),
+                         ("Ctrl+Alt+X", ""))
+        self.assertTrue(told)
+
+    def test_an_edit_elsewhere_leaves_the_desktops_shortcuts_alone(self):
+        window = self.window(self.config(pause_shortcut="Ctrl+Alt+P"))
+        window.audio_cues.toggle()
+        window.apply_button.click()
+        self.install.assert_not_called()
+        self.remove.assert_not_called()
+
+    def test_a_key_another_program_has_is_asked_about_and_can_be_kept_back(self):
+        window = self.window(self.config(pause_shortcut="Ctrl+Alt+P"))
+        box = window._shortcut_rows["pause"][0]
+        with mock.patch.object(settings_ui.hotkey, "conflicting_shortcuts",
+                               return_value=["Spectacle"]), \
+                mock.patch.object(QMessageBox, "question",
+                                  return_value=QMessageBox.StandardButton.No) as asked:
+            box.setCurrentText("Ctrl+Alt+S")
+            window.apply_button.click()
+        asked.assert_called_once()
+        self.install.assert_not_called()
+        self.assertEqual(window.conf["pause_shortcut"], "Ctrl+Alt+P")
+        self.assertEqual(box.currentText(), "Ctrl+Alt+P")
+
+    def test_keys_pressed_in_the_box_are_written_down(self):
+        window = self.window(cfg.Config())
+        window.show_page("shortcuts")
+        window.show()
+        box = window._shortcut_rows["pause"][0]
+        QTest.keyClick(box.lineEdit(), Qt.Key.Key_P, Qt.KeyboardModifier.ControlModifier
+                       | Qt.KeyboardModifier.AltModifier)
+        self.assertEqual(box.currentText(), "Ctrl+Alt+P")
+        # Typing works as ever.
+        box.setCurrentText("")
+        QTest.keyClicks(box.lineEdit(), "f9")
+        self.assertEqual(box.currentText(), "f9")
 
     def test_an_installed_shortcut_says_it_waits_for_the_next_login(self):
         window = self.window(cfg.Config())
@@ -2460,10 +2528,10 @@ class LocalModels(DikteTest):
         # theirs, and the model rather than the file deciding the order.
         self.assertEqual(rows[rows.index("medium"):],
                          ["medium",
-                          widgets.meta_line("Whisper Medium", "539.0 MB", "5-bit"),
-                          widgets.meta_line("Whisper Medium", "823.0 MB", "8-bit"),
+                          widgets.meta_line("Whisper Medium", "539 MB", "5-bit"),
+                          widgets.meta_line("Whisper Medium", "823 MB", "8-bit"),
                           "large-v3-turbo",
-                          widgets.meta_line("Whisper Large v3 Turbo", "574.0 MB",
+                          widgets.meta_line("Whisper Large v3 Turbo", "574 MB",
                                             "recommended", "5-bit"),
                           widgets.meta_line("Whisper Large v3 Turbo", "1.6 GB", "16-bit")])
         # The file is a detail, in the row's tooltip.
@@ -3003,7 +3071,7 @@ class LocalModels(DikteTest):
                 mock.patch.object(ggml, "total_memory", return_value=32 << 30):
             box._show_machine()
         self.assertIn("Vulkan", box.machine_label.text())
-        self.assertIn("32.0 GB", box.machine_label.text())
+        self.assertIn("32 GB", box.machine_label.text())
 
     def test_the_machine_summary_separates_selection_from_availability(self):
         identifier = "vulkan:00112233445566778899aabbccddeeff"
@@ -3012,13 +3080,13 @@ class LocalModels(DikteTest):
         )
         expected = {
             "cpu": ("Selected: Processor (CPU)",
-                    "Graphics: AMD Radeon RX 6750 XT (12.0 GB dedicated)",
-                    "Memory: 32.0 GB system"),
+                    "Graphics: AMD Radeon RX 6750 XT (12 GB dedicated)",
+                    "Memory: 32 GB system"),
             "auto": ("Selected: Automatic",
-                     "Graphics: AMD Radeon RX 6750 XT (12.0 GB dedicated)",
-                     "Memory: 32.0 GB system"),
+                     "Graphics: AMD Radeon RX 6750 XT (12 GB dedicated)",
+                     "Memory: 32 GB system"),
             identifier: ("Selected: AMD Radeon RX 6750 XT",
-                         "Memory: 12.0 GB dedicated graphics; 32.0 GB system"),
+                         "Memory: 12 GB dedicated graphics; 32 GB system"),
         }
         box = self.window(cfg.Config()).local_whisper
         with mock.patch.object(ggml, "total_memory", return_value=32 << 30):
@@ -3038,7 +3106,7 @@ class LocalModels(DikteTest):
         self.assertEqual(len(lines), 3)
         self.assertTrue(lines[0].startswith("Selected: Automatic"))
         self.assertTrue(lines[1].startswith("Graphics: AMD Radeon RX 6750 XT"))
-        self.assertTrue(lines[2].startswith("Memory: 32.0 GB system"))
+        self.assertTrue(lines[2].startswith("Memory: 32 GB system"))
 
     def test_automatic_cpu_threads_are_in_collapsed_advanced_options(self):
         conf = self.config()
@@ -3261,7 +3329,7 @@ class LocalModels(DikteTest):
         self.assertEqual(window.local_device.currentData(), identifier)
         self.assertNotIn("unavailable", window.local_device.currentText())
         self.assertEqual(window.local_device.currentText(), "AMD Radeon RX 6750 XT")
-        self.assertIn("12.0 GB dedicated graphics",
+        self.assertIn("12 GB dedicated graphics",
                       window.local_whisper.machine_label.text())
 
     def test_an_unmapped_raw_card_is_not_reported_as_selected(self):
@@ -3320,15 +3388,15 @@ class LocalModels(DikteTest):
         backend_probe.assert_called_once_with(str(binary), (device,))
         self.assertEqual(window.local_device.currentData(), identifier)
         self.assertEqual(window.local_device.currentText(), "AMD Radeon RX 6750 XT")
-        self.assertNotIn("12.0 GB", window.local_device.currentText())
-        self.assertIn("12.0 GB dedicated graphics",
+        self.assertNotIn("12 GB", window.local_device.currentText())
+        self.assertIn("12 GB dedicated graphics",
                       window.local_whisper.machine_label.text())
 
     def test_an_integrated_gpu_is_labelled_as_shared_memory(self):
         device = hardware.GraphicsDevice(
             "Intel UHD Graphics", 8 << 30, True, "vulkan:intel", 0,
         )
-        self.assertIn("Intel UHD Graphics (8.0 GB shared)",
+        self.assertIn("Intel UHD Graphics (8 GB shared)",
                       settings_ui._graphics_device_label(device))
 
     def test_a_machine_with_no_card_is_told_it_is_on_the_processor(self):
@@ -3462,6 +3530,53 @@ class Round6(Settings):
     """Layout that holds when a part of a page changes, and controls a
     keyboard can reach."""
 
+    def test_the_other_models_follow_the_form(self):
+        window = self.window(self.config(cleanup_enabled=True, cleanup_provider="openrouter",
+                                         cleanup_model="google/gemini-3.5-flash-lite"))
+        self.assertEqual(window._models_used["cleanup"].full, "gemini-3.5-flash-lite")
+        window.cleanup_model.setCurrentText("openai/gpt-6-mini")
+        self.assertEqual(window._models_used["cleanup"].full, "gpt-6-mini")
+        window.cleanup_enabled.setChecked(False)
+        self.assertEqual(window._models_used["cleanup"].full, "Off")
+
+    def test_change_opens_the_page_the_model_is_chosen_on(self):
+        window = self.window(self.config())
+        links = {link.accessibleName(): link for link in
+                 window.models_used.findChildren(settings_ui.QPushButton)}
+        for name, page in (("Cleanup", "editing"), ("Minutes", "meeting"),
+                           ("Assistant", "assistant")):
+            window.show_page("api")
+            links[f"Change: {name}"].click()
+            self.assertEqual(window.current_page(), page)
+
+    def test_written_files_are_said_with_their_folder(self):
+        window = self.window(self.config())
+        folder = self.path("Podcast")
+        folder.mkdir()
+        window._use_file(str(folder / "episode.m4a"))
+        with mock.patch.object(window.transcriber, "start"):
+            window._run_file()
+        self.assertEqual(window.file_run.objectName(), "primary")
+        window._on_file_progress("Saved: episode.txt, episode.srt")
+        window._on_file_finished("Hello", [(0.0, 1.0, "Hello")])
+        self.assertEqual(window.file_saved.text(), "Saved in Podcast.")
+        self.assertIn("episode.srt", window.file_saved.toolTip())
+        self.assertFalse(window.file_saved.isHidden())
+        # Transcribing it once more is no longer what the page is about.
+        self.assertNotEqual(window.file_run.objectName(), "primary")
+        self.assertTrue(window.file_save_txt.isEnabled())
+        self.assertTrue(window.file_save_srt.isEnabled())
+        with mock.patch.object(settings_ui.QDesktopServices, "openUrl") as opened:
+            window.file_saved.findChild(settings_ui.QPushButton).click()
+        self.assertEqual(opened.call_args.args[0].toLocalFile(), str(folder))
+
+    def test_a_part_that_was_not_written_is_not_called_saved(self):
+        window = self.window(self.config())
+        window._file_source = "/nowhere/episode.m4a"
+        window._on_file_progress("Saved: episode.txt. Could not autosave .srt: disk full")
+        self.assertTrue(window.file_saved.isHidden())
+        self.assertIn("disk full", window.file_status.text())
+
     def test_a_status_line_that_shows_itself_stays_in_its_form(self):
         """A spanning row that started out empty is not pinned hidden: once
         it has something to say it is laid out in its row, not drawn loose
@@ -3478,18 +3593,21 @@ class Round6(Settings):
         self.assertIn("no local command execution", window.assistant_provider.toolTip())
 
     def test_a_key_waiting_for_install_is_not_an_edit(self):
-        """Install stores the combination by itself, so Apply has nothing to
-        say about it; an ordinary edit beside it still counts."""
-        window = self.window(self.config())
+        """A combination that is saved and only missing from the desktop is
+        Install's to finish: Apply has nothing to say about it."""
+        window = self.window(self.config(pause_shortcut="Ctrl+Alt+P"))
         box = window._shortcut_rows["pause"][0]
         with mock.patch.object(settings_ui.hotkey, "installs_shortcuts", return_value=True), \
                 mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value=""):
-            box.setCurrentText("Ctrl+Alt+P")
+            window._refresh_shortcut_status("pause")
             self.assertFalse(window.apply_button.isEnabled())
             window.audio_cues.toggle()
             self.assertTrue(window.apply_button.isEnabled())
             window.audio_cues.toggle()
             self.assertFalse(window.apply_button.isEnabled())
+            # A new one is an edit like any other.
+            box.setCurrentText("Ctrl+Alt+O")
+            self.assertTrue(window.apply_button.isEnabled())
 
     def test_a_key_taken_away_is_an_edit(self):
         window = self.window(self.config(shortcut="Ctrl+Space"))
@@ -3741,3 +3859,22 @@ class SplitFitFirst(DikteTest):
             QApplication.processEvents()
         self.assertEqual(zone.height(), wanted)
         self.assertGreaterEqual(first.height(), first.sizeHint().height())
+
+
+class PressedKeys(unittest.TestCase):
+    """What a combination pressed in a shortcut box is written down as."""
+
+    def test_the_words_dikte_stores(self):
+        held, key = Qt.KeyboardModifier, Qt.Key
+        control, alt = held.ControlModifier, held.AltModifier
+        for pressed, modifiers, mac, words in (
+                (key.Key_Space, control | alt, False, "Ctrl+Alt+Space"),
+                (key.Key_P, held.MetaModifier | held.ShiftModifier, False, "Meta+Shift+P"),
+                (key.Key_F9, held.NoModifier, False, "F9"),
+                (key.Key_P, control | alt, True, "Cmd+Option+P"),
+                # Typing, or a combination that is not finished.
+                (key.Key_P, held.NoModifier, False, ""),
+                (key.Key_P, held.ShiftModifier, False, ""),
+                (key.Key_Control, control, False, "")):
+            with self.subTest(words=words, mac=mac):
+                self.assertEqual(widgets.KeyRecorder.words(pressed, modifiers, mac), words)

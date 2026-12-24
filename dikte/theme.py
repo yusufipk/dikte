@@ -101,7 +101,9 @@ QPushButton#tile {
     background: @surface; border: 1px solid @card_edge; border-radius: 12px;
     padding: 0; text-align: left;
 }
+QPushButton#tile[recommended="true"] { border-color: @accent; }
 QPushButton#tile:hover { background: @hover; border-color: @outline; }
+QPushButton#tile[recommended="true"]:hover { border-color: @accent; }
 QPushButton#tile:focus { border: 2px solid @accent; }
 QLabel#tiletitle { font-weight: 600; }
 QLabel#warning { color: @warn; }
@@ -123,6 +125,7 @@ QPushButton#primary[footer="true"]:disabled {
     background: @primary_idle; color: @disabled_text; border: 1px solid @primary_idle;
 }
 QPushButton[roomy="true"] { padding: 6px 16px; }
+QPushButton[opens="true"] { padding-right: 32px; }
 QToolButton#tool[roomy="true"] { padding: 5px 14px 5px 11px; }
 QPushButton#ghost {
     background: transparent; border: 1px solid @border; padding: 7px 14px;
@@ -188,7 +191,9 @@ QLineEdit:disabled, QPlainTextEdit:disabled, QListWidget:disabled,
 QComboBox:disabled, QSpinBox:disabled {
     color: @disabled_text; background: @disabled_bg;
 }
-QComboBox { padding-right: 28px; min-height: 18px; }
+/* Two more than a line edit's: its text keeps a margin of its own. */
+QComboBox { padding-left: 9px; padding-right: 28px; min-height: 18px; }
+QComboBox:editable { padding-left: 7px; }
 QComboBox::drop-down {
     subcontrol-origin: border; subcontrol-position: top right;
     width: 26px; border: none; background: transparent;
@@ -286,7 +291,9 @@ QPlainTextEdit[dim="true"] { color: @muted; }
 QPlainTextEdit#original { background: @base; color: @muted; border-color: @border; }
 QFrame#notice { background: @warn_tint; border: 1px solid @warn; border-radius: 8px; }
 QFrame#noticeDanger { background: @danger_tint; border: 1px solid @danger; border-radius: 8px; }
-QFrame#notice QPushButton#link, QFrame#noticeDanger QPushButton#link {
+QFrame#noticeInfo { background: @surface; border: 1px solid @outline; border-radius: 8px; }
+QFrame#notice QPushButton#link, QFrame#noticeInfo QPushButton#link,
+QFrame#noticeDanger QPushButton#link {
     color: @text; text-decoration: underline;
 }
 QGroupBox#flat { border: none; margin-top: 0; padding: 0; }
@@ -297,6 +304,7 @@ QLabel#meta { color: @muted; font-size: {-1}; }
 QLabel#danger { color: @danger; }
 QLabel#errorhead { color: @danger; font-weight: 600; }
 QLabel#editortitle { font-size: {+3}; font-weight: 600; }
+QLabel#profilename { font-size: {+5}; font-weight: 600; }
 QLabel#keycap {
     background: @surface; border: 1px solid @outline; border-bottom-width: 2px;
     border-radius: 5px; padding: 1px 7px; font-size: {-1}; font-weight: 600;
@@ -343,12 +351,22 @@ QToolButton#roundDanger:hover { background: @danger_tint; }
 QToolButton#roundDanger:focus { border: 2px solid @danger; }
 QToolButton#more, QToolButton#tool {
     background: @surface; border: 1px solid @border; border-radius: 7px;
-    padding: 5px 8px; min-height: 18px;
+    padding: 4px 8px; min-height: 19px;
 }
 QToolButton#more:hover, QToolButton#tool:hover { background: @hover; }
 QToolButton#more::menu-indicator { image: none; width: 0; }
 QToolButton#more:focus, QToolButton#tool:focus { border: 2px solid @accent; }
 QToolButton#more:disabled, QToolButton#tool:disabled { color: @disabled_text; background: @disabled_bg; }
+/* An icon that stands in a row or a card without a frame of its own. */
+QToolButton#plain {
+    background: transparent; border: 1px solid transparent; border-radius: 7px; padding: 5px;
+}
+QToolButton#plain:hover { background: @hover; }
+QToolButton#plain:focus { border: 1px solid @accent; }
+QPushButton::menu-indicator {
+    image: url("__ICONS__/chevron-down@arrow_suffix.svg"); width: 12px; height: 12px;
+    subcontrol-origin: padding; subcontrol-position: center right; right: 10px;
+}
 QToolButton#info {
     background: transparent; border: 1px solid transparent; border-radius: 10px; padding: 1px;
 }

@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import wave
 
 # A Wayland client cannot place a window in a screen corner, so the indicator
 # is drawn through XWayland.
@@ -205,6 +206,11 @@ class _ProfileLookup:
 # How long `record --seconds` waits past its seconds for a microphone that
 # has not delivered any sound yet before it gives up on the recording.
 MIC_OPEN_GRACE = 5.0
+
+# A dictation at least this long that is thrown away can be taken back, for
+# this long (seconds): the sound stays in memory only, and then goes.
+UNDO_FROM = 15
+UNDO_FOR = 20
 
 class Dikte:
     def __init__(self, app):
@@ -772,12 +778,21 @@ class Dikte:
         if not hasattr(self, "home_messages"):
             self.home_messages = {}
         self.home_messages.pop(kind + "_stage", None)
+        self.home_messages.pop(kind + "_outcome", None)
         if payload.get("cancelled"):
             message = t("Stopped.")
         elif payload.get("error"):
             message = t("Failed: {error}", error=payload["error"])
         elif payload.get("warning"):
             message = t("Completed with a warning: {error}", error=payload["warning"])
+            # What became of the words, which the window says before the cause.
+            pasted = getattr(self, "_last_paste", False)
+            uncleaned = _uncleaned(payload.get("raw"), payload.get("text"),
+                                   payload["warning"], pasted)
+            if kind == DICTATION and uncleaned:
+                self.home_messages[kind + "_outcome"] = (
+                    t("The text was pasted without cleanup.") if uncleaned == "pasted"
+                    else t("The text was copied without cleanup."))
         else:
             message = t("Transcript ready") if kind == DICTATION else ""
         self.home_messages[kind] = message
@@ -1096,6 +1111,7 @@ class Dikte:
         self.recorder_owner = owner
         self._stop_held_since = None
         self._run_id += 1
+        self._discarded = None
         self._heard = False
         self._clear_pause()
         self.elapsed.restart()
@@ -1253,10 +1269,16 @@ class Dikte:
         if not self.recording:
             return
         asking = self.ask_state == RECORDING
+        # Not for a start over (the silent cancel): its new recording takes
+        # the microphone, and the place on screen that offers this, at once.
+        keep = cue and not asking and self._recorded_seconds() >= UNDO_FROM
         self._stop_held_since = None
         self.ticker.stop()
         self._clear_pause()
-        self.recorder.cancel()
+        if keep:
+            self._keep_discarded(self.recorder.cancel(keep=True))
+        else:
+            self.recorder.cancel()
         if cue:
             self.cues.play("failed")
         # The preference dies with the run it was given for.
@@ -1278,6 +1300,38 @@ class Dikte:
             # recording was thrown away.
             self._set_state(BUSY if self._transcripts_pending else IDLE)
             self._settle(DICTATION, dropped)
+
+    def _keep_discarded(self, sound):
+        kept = self._discarded = (sound, getattr(self, "profile_before", None))
+
+        def forget():
+            if self._discarded is kept:
+                self._discarded = None
+        QTimer.singleShot(UNDO_FOR * 1000, forget)
+
+    def discarded(self):
+        """Whether the dictation thrown away last can still be taken back."""
+        return getattr(self, "_discarded", None) is not None
+
+    def restore_discarded(self):
+        """Take back the dictation thrown away last: it goes on as if it had
+        been stopped, and its text is copied. The window it was meant for is
+        behind this one by now, so nothing is pasted."""
+        if not self.discarded() or self.recording:
+            return
+        ((pcm, seconds, rms), profile), self._discarded = self._discarded, None
+        try:
+            path = audio.write_wav(pcm)
+        except (OSError, wave.Error) as exc:
+            self._on_error(t("Could not write the recording: {error}", error=exc))
+            return
+        self.recorder_owner = DICTATION
+        self.front_before, self.profile_before = None, profile
+        self.paste_override[DICTATION] = False
+        self.home_messages[DICTATION] = ""
+        self._set_state(BUSY)
+        self.overlay.show_busy(t("Transcribing…"))
+        self._on_recorded(path, seconds, rms)
 
     def _start_over(self):
         """Throw the dictation being recorded away, as a cancel does, and
@@ -2106,17 +2160,26 @@ def _warning_line(raw, text, warning, pasted):
     service's error; what the user needs in the corner is what happened to
     their words. Translation and paste failures already say that themselves.
     """
+    uncleaned = _uncleaned(raw, text, warning, pasted)
+    if uncleaned:
+        return (t("Cleanup failed. Pasted the raw text.") if uncleaned == "pasted"
+                else t("Cleanup failed. Copied the raw text."))
+    return t("Completed with a warning: {error}",
+             error=warning.splitlines()[0] if warning else "")
+
+
+def _uncleaned(raw, text, warning, pasted):
+    """What was done with words that arrived without their cleanup: "pasted",
+    "copied", or "" where the warning is about something else and says so."""
     first = warning.splitlines()[0] if warning else ""
     own = (t("Translation failed, so the original transcript was copied and not "
              "pasted: {error}", error="").split(":")[0],
            t("Copied, but pasting failed: {error}", error="").split(":")[0])
-    if text == raw and first and not any(first.startswith(part) for part in own):
-        # A paste that failed as well leaves the text on the clipboard only.
-        pasted = pasted and not any(line.startswith(own[1])
-                                    for line in warning.splitlines())
-        return (t("Cleanup failed. Pasted the raw text.") if pasted
-                else t("Cleanup failed. Copied the raw text."))
-    return t("Completed with a warning: {error}", error=first)
+    if text != raw or not first or any(first.startswith(part) for part in own):
+        return ""
+    # A paste that failed as well leaves the text on the clipboard only.
+    failed = any(line.startswith(own[1]) for line in warning.splitlines())
+    return "pasted" if pasted and not failed else "copied"
 
 
 def _preview(text):

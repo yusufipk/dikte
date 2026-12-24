@@ -193,6 +193,7 @@ def application(name, filled=True, prepare=None, **values):
             paste_override={}, overlay=indicator, ask_overlay=indicator,
             meeting_elapsed=SimpleNamespace(elapsed=lambda: MEETING_LENGTH * 1000),
             _recorded_seconds=lambda: RECORDED, open_settings=settings.show,
+            discarded=lambda: False, restore_discarded=mock.Mock(),
         )
         for method in ("reset_conversation", "_toggle_pause", "_cancel", "_start_over", "cancel_ask",
                        "cancel_meeting", "_toggle_meeting", "start", "stop", "start_ask", "stop_ask"):
@@ -237,7 +238,13 @@ def home_screens(app):
     warning = t("{service} is rate limiting you (HTTP 429). Try again in a moment.",
                 service="OpenRouter")
     messages["dictation"] = t("Completed with a warning: {error}", error=warning)
+    messages["dictation_outcome"] = t("The text was pasted without cleanup.")
     yield "dictation-warning", home, HOME
+    messages.clear()
+    messages["dictation"] = t("Recording discarded.")
+    controller.discarded = lambda: True
+    yield "dictation-discarded", home, HOME
+    controller.discarded = lambda: False
     timeout = t("No answer for {seconds} s.", seconds=60)
     failure = samples.failed("11-12 10:44:50", timeout, str(cfg.RECORDINGS_DIR / "kayit.wav"))
     cfg.append_history(failure)
@@ -247,7 +254,7 @@ def home_screens(app):
     messages.clear()
 
     home.show_mode("file")
-    settings._use_file(str(Path.home() / samples.FILE_NAME))
+    settings._use_file(str(Path.home() / "Ses kayıtları" / samples.FILE_NAME))
     with mock.patch.object(settings.transcriber, "start"):
         settings._run_file()
     settings._on_file_progress(t("Transcribing chunk {index}/{count}…", index=2, count=5))
@@ -383,19 +390,32 @@ def settings_screens(app):
             part.set_expanded(False)
 
     settings.show_page("shortcuts")
-    # A key waiting to be installed, and one installed a moment ago.
-    pause = settings._shortcut_rows["pause"][0]
-    pause.setCurrentText("Ctrl+Alt+P")
+    # A key the settings name and the desktop does not know, and one installed
+    # a moment ago.
+    pause = settings_ui.hotkey.SHORTCUTS["pause"]
+    registered = settings_ui.hotkey.shortcut_status
+    app.conf[pause.setting] = "Ctrl+Alt+P"
+    settings._discard_changes()
     with mock.patch.object(settings_ui, "_JUST_INSTALLED", {"toggle"}), \
-            mock.patch.object(settings_ui.hotkey, "shortcut_needs_restart", return_value=True):
-        settings._refresh_shortcut_status("toggle")
+            mock.patch.object(settings_ui.hotkey, "shortcut_needs_restart", return_value=True), \
+            mock.patch.object(settings_ui.hotkey, "shortcut_status", lambda desktop_id: (
+                "" if desktop_id == pause.desktop_id else registered(desktop_id))):
+        for which in ("toggle", "pause"):
+            settings._refresh_shortcut_status(which)
         yield "settings-shortcuts-install", settings, (720, 640)
-    pause.setCurrentText("")
-    settings._refresh_shortcut_status("toggle")
+    app.conf[pause.setting] = ""
+    settings._discard_changes()
     settings.show_page("profiles")
     settings.profiles_editor.select(1)
     yield "settings-profiles-edit", settings, (940, None)
     yield "settings-profiles-edit-wide", settings, (DESKTOP[0], None)
+    # A style and a target language that the two switches leave unused.
+    for switch in (settings.profiles_editor.use_style, settings.profiles_editor.translation):
+        switch.toggle()
+    settings.profiles_editor.select(2)
+    yield "settings-profiles-off", settings, (940, None)
+    for switch in (settings.profiles_editor.use_style, settings.profiles_editor.translation):
+        switch.toggle()
     record = samples.DICTIONARY[1]
     yield "dictionary-entry", profiles_ui.EntryDialog(
         settings.dictionary_editor, record["term"], record["spelling"]), None

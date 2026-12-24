@@ -113,6 +113,7 @@ class AnswerWindow(QDialog):
         self.resize(560, 440 if can_apply and selected else 360)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(*[widgets.DIALOG_PAD] * 4)
         layout.setSpacing(8)
         # One muted line of context: what was said, and what it was said
         # about. The full instruction and selection are in the tooltips.

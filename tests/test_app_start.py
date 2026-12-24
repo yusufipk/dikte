@@ -124,6 +124,59 @@ class Present(unittest.TestCase):
         hide.assert_not_called()
 
 
+class Discarded(unittest.TestCase):
+    """A dictation thrown away by hand can be taken back for a moment."""
+
+    def setUp(self):
+        StartOver.setUp(self)
+        self.later = []
+        patch = mock.patch.object(app.QTimer, "singleShot",
+                                  side_effect=lambda ms, fn: self.later.append((ms, fn)))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.target.home = self.target._home = mock.Mock()
+        self.target.recorder.cancel.return_value = (b"\0\0" * 100, 90.0, [0.2])
+        self.target._on_recorded = mock.Mock()
+
+    def cancel(self, seconds):
+        with mock.patch.object(app.Dikte, "_recorded_seconds", return_value=seconds):
+            self.target._cancel()
+
+    def test_a_long_one_is_kept_and_then_transcribed_for_copying(self):
+        self.cancel(90)
+        self.target.recorder.cancel.assert_called_once_with(keep=True)
+        self.assertTrue(self.target.discarded())
+        self.assertEqual(self.target.state, app.IDLE)
+        with mock.patch.object(app.audio, "write_wav", return_value="/x/take.wav") as write:
+            self.target.restore_discarded()
+        write.assert_called_once_with(b"\0\0" * 100)
+        self.target._on_recorded.assert_called_once_with("/x/take.wav", 90.0, [0.2])
+        self.assertEqual(self.target.state, app.BUSY)
+        # The window it was dictated for is no longer in front.
+        self.assertIs(self.target.paste_override[app.DICTATION], False)
+        self.assertEqual(self.target.profile_before, "profile lookup")
+        self.assertFalse(self.target.discarded())
+
+    def test_a_short_one_is_gone(self):
+        self.cancel(app.UNDO_FROM - 1)
+        self.target.recorder.cancel.assert_called_once_with()
+        self.assertFalse(self.target.discarded())
+        self.target.restore_discarded()
+        self.target._on_recorded.assert_not_called()
+
+    def test_it_is_forgotten_after_a_while_and_by_the_next_recording(self):
+        self.cancel(90)
+        ms, forget = self.later[-1]
+        self.assertEqual(ms, app.UNDO_FOR * 1000)
+        forget()
+        self.assertFalse(self.target.discarded())
+        self.target.state = app.RECORDING
+        self.cancel(90)
+        self.assertTrue(self.target.discarded())
+        self.target._begin_recording(app.DICTATION)
+        self.assertFalse(self.target.discarded())
+
+
 class StartOver(unittest.TestCase):
     """A dictation thrown away and recorded again, for the same window."""
 
