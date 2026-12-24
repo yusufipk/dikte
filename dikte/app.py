@@ -37,7 +37,8 @@ if sys.platform == "darwin":
 
 from PyQt6.QtCore import (QObject, QTimer, QElapsedTimer, QSocketNotifier,  # noqa: E402
                           Qt, QUrl, pyqtSignal)
-from PyQt6.QtGui import QAction, QCursor, QDesktopServices, QIcon  # noqa: E402
+from PyQt6.QtGui import (QAction, QCursor, QDesktopServices, QIcon,  # noqa: E402
+                         QKeySequence)
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon  # noqa: E402
 
@@ -1520,6 +1521,7 @@ class Dikte:
             return
         # Keep Stop and Cancel available while the other channel records.
         box = QMessageBox()
+        box.setWindowModality(Qt.WindowModality.NonModal)
         box.setWindowTitle("Dikte")
         box.setTextFormat(Qt.TextFormat.PlainText)
         box.setText(t("Microphone disconnected. Record with {name} instead? "
@@ -1528,6 +1530,11 @@ class Dikte:
         buttons = QMessageBox.StandardButton
         box.setStandardButtons(buttons.Yes | buttons.No)
         box.setDefaultButton(buttons.No)
+        # The user may be typing: without the focus or a letter to press Yes
+        # with, the text cannot answer this.
+        box.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        for button in box.buttons():
+            button.setShortcut(QKeySequence())
         box.finished.connect(lambda result: proposal.approved.set()
                              if result == buttons.Yes else None)
         self._mic_prompt = box
@@ -1541,12 +1548,14 @@ class Dikte:
     def _on_meeting_died(self):
         if self.meeting_state != M_RECORDING:
             return
-        self.tray.showMessage(
-            "Dikte",
-            t("The recording stopped on its own; the sound device may have gone "
-              "away. Keeping what was captured."),
-            QSystemTrayIcon.MessageIcon.Warning, 10000,
-        )
+        # With nothing to keep, stopping gives the reason.
+        if self.meeting_recorder.has_sound():
+            self.tray.showMessage(
+                "Dikte",
+                t("The recording stopped on its own; the sound device may have gone "
+                  "away. Keeping what was captured."),
+                QSystemTrayIcon.MessageIcon.Warning, 10000,
+            )
         self.stop_meeting()
 
     def _on_recorded(self, wav_path, duration, rms_values):

@@ -8,7 +8,8 @@
 # the emulation it runs everything else under.
 #
 #   powershell -ExecutionPolicy Bypass -File packaging\build-windows.ps1
-# Build dependencies: python -m pip install PyQt6 pyinstaller soundcard==0.4.6 numpy
+# Build dependencies, on Python 3.12: python -m pip install PyQt6 pyinstaller
+# and python -m pip install -r packaging\requirements-windows.txt
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot

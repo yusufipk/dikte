@@ -73,8 +73,8 @@ service while Dikte runs. The setup on the releases page carries the ffmpeg
 recording needs and asks for no administrator; from a checkout it is `winget
 install Gyan.FFmpeg`, `pip install PyQt6`, then `python -m dikte`, with an
 optional `install.ps1` for the Start Menu entry and the `dikte` command.
-Meetings are not supported there yet; the details are in the
-[Windows README](../README.windows.md).
+Meetings from a checkout need two more packages, listed in the
+[Windows README](../README.windows.md#requirements).
 
 `install.sh` adds the `dikte` command, a menu entry, an autostart entry and the
 two global shortcuts, whose keys are its two arguments, or the ones already in

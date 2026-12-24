@@ -79,7 +79,7 @@ jobs:
 
       - name: Install WASAPI meeting capture
         if: runner.os == 'Windows'
-        run: python -m pip install --quiet soundcard==0.4.6 numpy
+        run: python -m pip install --quiet --require-hashes -r packaging/requirements-windows.txt
 
       # Only for the builds off master: a tagged build already says the number
       # it was tagged with, and rewriting it would be rewriting the tag.

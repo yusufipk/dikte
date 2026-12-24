@@ -1,13 +1,39 @@
 """The two sides of a Windows meeting, on one monotonic clock."""
 
+import array
+import collections
 import contextlib
 import ctypes
 import queue
+import statistics
 import threading
 import time
 
 from . import audio
 from .i18n import t
+
+# How late a reader may come back for its next block without losing audio:
+# Windows buffers this much, and the playout waits as long. Seven blocks are
+# also the most that can be late without moving the median in Timeline.put.
+LATE_FRAMES = 7 * audio.CHUNK_FRAMES
+
+# How many blocks of 2 KB may wait for a disk that stalls: about two minutes of
+# a microphone and an output. The meeting ends there with what has been written.
+WAITING_BLOCKS = 4096
+
+
+def _widen_propvariant(mf):
+    # SoundCard issue 202: its PROPVARIANT is 8 bytes short on 64-bit, so
+    # reading a device's name or channels writes past the end of the buffer.
+    size = 24
+    if mf._ffi.sizeof("PROPVARIANT") >= size:
+        return
+
+    def allocate(self):
+        self.ptr = mf._ffi.cast("PROPVARIANT *", mf._ole32.CoTaskMemAlloc(size))
+        mf._ffi.memmove(self.ptr, bytes(size), size)
+
+    mf._PropVariant.__init__ = allocate
 
 
 def _libraries():
@@ -16,9 +42,11 @@ def _libraries():
     try:
         import numpy
         import soundcard
-    except (ImportError, OSError, RuntimeError) as exc:
+        from soundcard import mediafoundation
+        _widen_propvariant(mediafoundation)
+    except (ImportError, OSError, RuntimeError, AttributeError) as exc:
         raise OSError(t("Windows meeting recording needs soundcard and numpy. "
-                        "Run pip install soundcard numpy.")) from exc
+                        "Run pip install soundcard==0.4.6 numpy.")) from exc
     return soundcard, numpy
 
 
@@ -55,11 +83,31 @@ def _microphone(card, target):
     raise OSError(t("Select a connected microphone in Settings → Meeting."))
 
 
-def _endpoint(card, side, identifier):
+def _endpoints(card, side):
     # A loopback is listed alongside the real microphones, never accept
     # the latter as a substitute for the speakers.
-    return next((d for d in card.all_microphones(include_loopback=bool(side))
-                 if d.isloopback == bool(side) and d.id == identifier), None)
+    return {d.id: d for d in card.all_microphones(include_loopback=bool(side))
+            if d.isloopback == bool(side)}
+
+
+def _call_output():
+    """The output Windows gives to calls, or '' when it cannot be read.
+
+    It can differ from the default one, and SoundCard only asks for that.
+    """
+    try:
+        from soundcard import mediafoundation as mf
+        with mf._DeviceEnumerator() as enum:
+            found = mf._ffi.new("IMMDevice **")
+            render, communications = 0, 2
+            mf._com.check_error(enum._ptr[0][0].lpVtbl.GetDefaultAudioEndpoint(
+                enum._ptr[0], render, communications, found))
+            try:
+                return enum._device_id(found)
+            finally:
+                mf._com.release(found)
+    except Exception:
+        return ""
 
 
 @contextlib.contextmanager
@@ -80,35 +128,69 @@ def _pcm(block, np):
     return np.clip(mono * 32768, -32768, 32767).astype("<i2").tobytes()
 
 
+def _mix(blocks):
+    heard = [array.array("h", block) for block in blocks if any(block)]
+    if len(heard) < 2:
+        return heard[0].tobytes() if heard else blocks[0]
+    return array.array("h", (max(-32768, min(32767, sum(frame)))
+                             for frame in zip(*heard))).tobytes()
+
+
 class Timeline:
-    """A short playout buffer shared by two independent device clocks."""
+    """A short playout buffer shared by independent device clocks.
+
+    Side 0 is the microphone. Every other side is an output, and they are
+    mixed into the right channel.
+    """
 
     def __init__(self):
         self.frame = 0
-        self.pending = [bytearray(), bytearray()]
+        self.pending = collections.defaultdict(bytearray, {0: bytearray()})
+        # How far each packet of about the last second was from its place.
+        self.recent = collections.defaultdict(
+            lambda: collections.deque(maxlen=audio.RATE // audio.CHUNK_FRAMES))
+        # Any other side starts where its next packet arrives.
+        self.running = set()
 
     def put(self, side, end, pcm):
-        # Each packet ends at its arrival time. Keep successive packets
-        # contiguous across scheduler jitter, but correct a difference of
-        # more than 20 ms before a long call can accumulate seconds of skew.
-        buf = self.pending[side]
-        offset = end - len(pcm) // 2 - self.frame
-        delta = offset - len(buf) // 2
-        if not buf or abs(delta) > audio.RATE // 50:
-            if delta > 0:
-                buf.extend(bytes(delta * 2))
-            else:
-                pcm = pcm[-delta * 2:]
+        # A packet that arrives late lost nothing, so successive packets stay
+        # contiguous, even after the playout has run a side dry: placing the
+        # first one by its time would push the late ones behind it too far
+        # back. Only a median over the last second more than 15 ms out is
+        # corrected, for clock drift and for what Windows dropped. Both sides
+        # drifting apart at that limit stay within 40 ms.
+        buf, recent = self.pending[side], self.recent[side]
+        delta = end - len(pcm) // 2 - self.frame - len(buf) // 2
+        if side in self.running:
+            if delta < 0 and not any(pcm):
+                # SoundCard makes up zeros for the time an output was idle, all
+                # at once after a stall. Those the playout has already filled
+                # in would push the next words back, to be cut off later.
+                pcm, delta = pcm[-delta * 2:], 0
+            recent.append(delta)
+            delta = round(statistics.median(recent))
+            if len(recent) < recent.maxlen or abs(delta) <= audio.RATE * 15 // 1000:
+                delta = 0
+            delta = max(delta, -(len(pcm) // 2))
+            for index in range(len(recent)):
+                recent[index] -= delta
+        else:
+            recent.clear()
+            self.running.add(side)
+        if delta > 0:
+            buf.extend(bytes(delta * 2))
+        else:
+            pcm = pcm[-delta * 2:]
         buf.extend(pcm)
 
     def take(self, frames):
         channels = []
-        for buf in self.pending:
-            size = frames * 2
+        size = frames * 2
+        for buf in self.pending.values():
             channels.append(buf[:size].ljust(size, b"\0"))
             del buf[:size]
         self.frame += frames
-        return audio.interleave_mono(*channels)
+        return audio.interleave_mono(channels[0], _mix(channels[1:] or [bytes(size)]))
 
 
 class Replacement:
@@ -126,101 +208,164 @@ class Capture:
         try:
             mic = _microphone(self.card, microphone)
             speaker = output or self.card.default_speaker().id
-            if _endpoint(self.card, 1, speaker) is None:
+            if speaker not in _endpoints(self.card, 1):
                 raise OSError(t("Select a connected output in Settings → Meeting."))
-            self.ids = [mic.id, speaker]
+            self.ids = [mic.id, speaker]  # the second one is being followed
+            self.output = output  # empty to follow the Windows default
+            self.calls = ""  # the Windows default for calls, while it is used
         except OSError:
             raise
         except Exception as exc:
             raise OSError(t("Could not start recording: {error}", error=exc)) from exc
         self.stop = threading.Event()
-        self.packets = queue.Queue(maxsize=2 * audio.QUEUE_BLOCKS)
+        self.readers = {}
+        self.lock = threading.Lock()
+        self.packets = queue.Queue(maxsize=WAITING_BLOCKS)
         self.gaps = []
         self.error = ""
 
-    def _send(self, side, data):
+    def _send(self, packet):
         try:
-            self.packets.put((side, time.monotonic(), data), timeout=1)
+            self.packets.put_nowait(packet)
         except queue.Full:
             self.stop.set()
 
-    def _reader(self, side, ask):
+    def _start(self, side, ask, started=True):
+        with self.lock:
+            if side not in self.readers:
+                self.readers[side] = threading.Thread(
+                    target=self._reader, args=(side, ask, started), daemon=True)
+                self.readers[side].start()
+
+    def _follow(self, listed, since, ask):
+        # Only the reader of the followed output calls this, and handing over
+        # to another one is the last thing it does. The defaults only stand in
+        # for a chosen output while that is away.
+        if self.output in listed:
+            speaker, self.calls = self.output, ""
+        else:
+            speaker, self.calls = self.card.default_speaker().id, _call_output()
+            if self.calls:
+                self._start(self.calls, ask)
+        if speaker != self.ids[1]:
+            self._send((1, since, speaker))
+            self._start(speaker, ask)
+            self.ids[1] = speaker
+
+    def _reader(self, side, ask, started=False):
         # Each blocking read, from opening to closing, belongs to its own
         # thread. Waiting for an idle output must never stall the microphone.
         try:
             with _com():
-                self._record(side, ask)
+                self._record(side, ask, started)
         except Exception as exc:
-            self.error = str(exc)
-            self.stop.set()
+            if not self.stop.is_set():
+                # SoundCard checks the device's format with bare asserts.
+                self.error = str(exc) or t("The audio device's format is not supported.")
+                self.stop.set()
 
-    def _record(self, side, ask):
+    def _record(self, side, ask, started=False):
+        """Record the microphone (0) or, by its id, an output.
+
+        Windows does not say which output a call plays on, and the call may
+        stay where it was or be silent just now. So an output that has been
+        in use is recorded until the meeting ends, whenever it is connected.
+        Only a device the meeting starts with has to open at once.
+        """
         lost = False
-        started = False
+        pause = 1
+        failures = 0  # opens in a row that gave no block
         proposal = None
+        since = time.perf_counter()  # when the device was last known to work
         while not self.stop.is_set():
             try:
-                device = _endpoint(self.card, side, self.ids[side])
-                if device is None and lost:
-                    if side:
-                        device = _endpoint(self.card, side, self.card.default_speaker().id)
-                    else:
-                        candidate = self.card.default_microphone()
-                        if candidate.id == self.ids[0]:
-                            device = candidate
-                        elif proposal is None or proposal.id != candidate.id:
-                            proposal = Replacement(candidate)
-                            ask(proposal)
-                        elif proposal.approved.is_set():
-                            device = candidate
+                listed = _endpoints(self.card, side)
+                if not listed:
+                    # Asking for a default raises then.
+                    failures, pause = 0, 1
+                if side == self.ids[1]:
+                    self._follow(listed, since, ask)
+                device = listed.get(side or self.ids[0])
+                if device is None and lost and not side:
+                    candidate = self.card.default_microphone()
+                    if candidate.id == self.ids[0]:
+                        device = candidate
+                    elif proposal is None or proposal.id != candidate.id:
+                        proposal = Replacement(candidate)
+                        ask(proposal)
+                    elif proposal.approved.is_set():
+                        device = candidate
                 if device is None:
+                    failures = 0
+                    pause = 1
                     raise OSError(t("Audio device disconnected."))
                 if self.stop.is_set():
                     return
+                failures += 1
                 with device.recorder(samplerate=audio.RATE,
-                                     blocksize=audio.CHUNK_FRAMES) as stream:
-                    self.ids[side] = device.id
-                    checked = time.monotonic()
+                                     blocksize=LATE_FRAMES) as stream:
+                    if side == 0:
+                        self.ids[0] = device.id
+                    since = checked = time.perf_counter()
                     while not self.stop.is_set():
                         block = stream.record(numframes=audio.CHUNK_FRAMES)
+                        # Before anything slow: this is where the block ends.
+                        # monotonic() moves in 16 ms steps on Python 3.12.
+                        now = time.perf_counter()
                         if self.stop.is_set():
                             return
-                        now = time.monotonic()
-                        # Some drivers return silent blocks after removal.
-                        if now - checked >= 1:
-                            checked = now
-                            if _endpoint(self.card, side, device.id) is None:
-                                raise OSError(t("Audio device disconnected."))
                         if not len(block):
                             raise OSError(t("Audio device disconnected."))
-                        self._send(side, _pcm(block, self.np))
+                        self._send((side, now, _pcm(block, self.np)))
                         started = True
                         lost = False
+                        failures = 0
+                        # Windows moves a call to another output at once. A
+                        # microphone gets a second to return before the offer.
+                        pause = 0.1 if side else 1
                         if proposal is not None:
                             ask(None)
                             proposal = None
+                        # Counted from the end of the last check, or slow ones
+                        # would leave no time to read in between.
+                        if now - checked < 1:
+                            continue
+                        # Some drivers return silent blocks after removal.
+                        listed = _endpoints(self.card, side)
+                        if device.id not in listed:
+                            # It may have been silent since the last check.
+                            self._send((side, since, None))
+                            lost = True
+                            raise OSError(t("Audio device disconnected."))
+                        if side == self.ids[1]:
+                            self._follow(listed, since, ask)
+                        since = now
+                        checked = time.perf_counter()
             except Exception:  # HRESULTs, removed endpoints and failed reads
                 if not started:
                     raise
                 if not lost and not self.stop.is_set():
-                    self._send(side, None)
+                    since = time.perf_counter()
+                    self._send((side, since, None))
                     lost = True
-                self.stop.wait(1)
+                self.stop.wait(pause)
+                # One that is there but will not open is tried less and less
+                # often: SoundCard 0.4.6 leaks a little on every such try.
+                pause = min(2 ** failures, 10)
 
     def run(self, write, warn, ask):
-        start = time.monotonic()
+        start = time.perf_counter()
         timeline = Timeline()
         last = [0, 0]
         missing = [False, False]
-        readers = [threading.Thread(target=self._reader, args=(side, ask),
-                                    daemon=True) for side in (0, 1)]
-        for reader in readers:
-            reader.start()
+        followed = self.ids[1]
+        for side in (0, followed):
+            self._start(side, ask, started=False)
 
         def gap(side):
             if not missing[side]:
                 missing[side] = True
-                warn(t("Speaker output disconnected. The gap will be marked.")
+                warn(t("Speaker output disconnected or changed. The gap will be marked.")
                      if side else t("Microphone disconnected. The gap will be marked."))
 
         def resumed(side, frame):
@@ -233,25 +378,41 @@ class Capture:
                 try:
                     side, stamp, data = self.packets.get(timeout=0.025)
                 except queue.Empty:
-                    stamp, data = time.monotonic(), b""
+                    side, stamp, data = 0, time.perf_counter(), b""
                 now = round((stamp - start) * audio.RATE)
                 # Do not allocate an hour of silence on wake from suspend.
                 if now - timeline.frame > audio.STALL_SECONDS * audio.RATE:
                     return
-                if self.error and not all(last):
-                    return
-                if data is None:
-                    gap(side)
+                if side == 1:
+                    followed, data = data, None
+                    if followed in timeline.running:
+                        continue  # already recorded, nothing is missing
+                elif data is None:
+                    timeline.running.discard(side)
                 elif data:
-                    resumed(side, max(last[side], now - len(data) // 2))
                     timeline.put(side, now, data)
-                    last[side] = now
+                if side not in (0, 1, followed):
+                    # Not known to carry the call, so it has no gaps to mark.
+                    if data is None and side == self.calls:
+                        warn(t("The output Windows uses for calls disconnected or "
+                               "cannot be recorded. If your call plays there, part "
+                               "of the other side will be missing."))
+                    continue
+                channel = 1 if side else 0
+                if data is None:
+                    gap(channel)
+                    last[channel] = min(last[channel], now)
+                    continue  # an earlier stamp is no time to end on
+                if data:
+                    resumed(channel, max(last[channel], now - len(data) // 2))
+                    last[channel] = now
                 for index in (0, 1):
                     if now - last[index] >= audio.STALL_SECONDS * audio.RATE:
                         gap(index)
-                # Leave two blocks for a reader that woke up a little late.
                 final = self.stop.is_set() and self.packets.empty()
-                due = now if final else now - 2 * audio.CHUNK_FRAMES
+                if self.error and not all(last):
+                    raise audio.AudioDeviceError(self.error)
+                due = now if final else now - LATE_FRAMES
                 while due - timeline.frame >= (1 if final else audio.CHUNK_FRAMES):
                     if not write(timeline.take(min(audio.CHUNK_FRAMES, due - timeline.frame))):
                         return
@@ -262,5 +423,5 @@ class Capture:
             for index in (0, 1):
                 if last[index] < timeline.frame:
                     resumed(index, timeline.frame)
-            for reader in readers:
+            for reader in list(self.readers.values()):
                 reader.join(timeout=0.5)

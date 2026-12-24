@@ -54,15 +54,16 @@ python -m dikte
 ## Meetings
 
 Choose the microphone and the output used by the call in **Settings → Meeting**.
-Start and stop the meeting from Dikte. The left channel records the microphone
-and the right records **everything playing on that output**, including other
-applications, through WASAPI loopback. Muting yourself in the call does not
-mute Dikte. Use headphones and make sure everyone agrees to the recording.
+The left channel records the microphone and the right records **everything
+playing on that output**, including other applications. Muting yourself in the
+call does not mute Dikte. Use headphones and make sure everyone agrees to the
+recording.
 
 If a device disconnects, Dikte warns you and keeps the other channel running.
-It marks the missing interval in the minutes. If another microphone is
-available, Dikte asks before recording from it. Choose **No** to wait for the
-original one. A lost speaker output can resume on the Windows default output.
+It marks the missing interval in the minutes, and asks before recording from
+another microphone. Choose **No** to wait for the original one. The Windows
+defaults for sound and for calls stand in for an output that disconnects, and
+**Current output** records both. Outputs used earlier stay recorded.
 
 ## What is different from Linux and macOS
 

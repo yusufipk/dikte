@@ -21,7 +21,7 @@ import unittest
 import wave
 from unittest import mock
 
-from dikte import audio
+from dikte import audio, wasapi
 from tests.support import (
     DikteTest,
     FakeCompleted,
@@ -1270,13 +1270,84 @@ class WindowsDevices(OnWindows, DikteTest):
             self.assertEqual(audio.default_monitor(), "")
             self.assertEqual(audio.meeting_commands("mic", "sys"), [])
 
+    def test_an_unset_microphone_unplugged_since_the_listing_is_replaced(self):
+        audio._DSHOW_SEEN[:] = [("unplugged", "Headset")]
+        capture = object()
+        with self.listing() as run, \
+                mock.patch.object(wasapi, "Capture",
+                                  side_effect=[OSError("gone"), capture]) as opened:
+            self.assertIs(audio.DSHOW.native_meeting("", "out"), capture)
+        self.assertEqual(opened.call_args_list,
+                         [mock.call("unplugged", "out"), mock.call(self.MIC, "out")])
+        self.assertEqual(run.call_count, 1)
+
+    def test_a_chosen_microphone_that_is_missing_is_not_replaced(self):
+        with self.listing() as run, \
+                mock.patch.object(wasapi, "Capture", side_effect=OSError("gone")) as opened:
+            with self.assertRaisesRegex(OSError, "gone"):
+                audio.DSHOW.native_meeting("chosen", "out")
+        opened.assert_called_once_with("chosen", "out")
+        run.assert_not_called()
+
+    def test_an_empty_microphone_is_said_out_loud_apart_from_its_gaps(self):
+        class Capture:
+            def __init__(self, voice, gaps):
+                self.voice, self.gaps = voice, gaps
+                self.stop, self.error = threading.Event(), ""
+
+            def run(self, write, warn, ask):
+                write(audio.interleave_mono(self.voice, tone(26.0)))
+
+        for voice, gaps, warned in (
+                (silence(26.0), [], 1),
+                (silence(26.0), [(1, 0, 26)], 1),
+                (silence(15.0) + tone(11.0), [(0, 0, 15)], 0),
+                (silence(26.0), [(0, 0, 15)], 1),
+                # A noise suppressor leaves nothing between the words.
+                (silence(20.0) + tone(6.0), [], 0),
+                (tone(26.0), [], 0)):
+            with self.subTest(gaps=gaps, warned=warned):
+                recorder = audio.MeetingRecorder()
+                warnings, stopped = [], []
+                recorder.warned.connect(warnings.append)
+                recorder.stopped.connect(lambda *args, seen=stopped: seen.append(args))
+                with mock.patch.object(wasapi, "Capture",
+                                       return_value=Capture(voice, gaps)):
+                    recorder.start(str(self.path("meeting.wav")), "mic", "out")
+                    recorder._thread.join(timeout=5)
+                    recorder.stop()
+                self.assertEqual(len(stopped), 1)
+                self.assertEqual(len(warnings), warned)
+
+    def test_a_side_that_never_opened_is_explained_however_late(self):
+        class Capture:
+            gaps, error, stop = [], "unsupported format", threading.Event()
+
+            def run(self, write, warn, ask):
+                write(audio.interleave_mono(tone(1.0), silence(1.0)))
+                raise audio.AudioDeviceError(self.error)
+
+        recorder = audio.MeetingRecorder()
+        failed, stopped = [], []
+        recorder.failed.connect(failed.append)
+        recorder.stopped.connect(lambda *args: stopped.append(args))
+        path = str(self.path("meeting.wav"))
+        with mock.patch.object(wasapi, "Capture", return_value=Capture()):
+            recorder.start(path, "mic", "out")
+            recorder._thread.join(timeout=5)
+            self.assertFalse(recorder.has_sound())
+            recorder.stop()
+        self.assertEqual(stopped, [])
+        self.assertIn("unsupported format", failed[0])
+        self.assertFalse(os.path.exists(path))
+
     def test_a_missing_library_is_explained_when_a_meeting_starts(self):
         recorder = audio.MeetingRecorder()
         failures = []
         recorder.failed.connect(failures.append)
         with self.listing(), mock.patch.dict(sys.modules, soundcard=None):
             recorder.start(str(self.path("meeting.wav")))
-        self.assertIn("pip install soundcard numpy", failures[0])
+        self.assertIn("pip install soundcard==0.4.6 numpy", failures[0])
         self.assertFalse(recorder.active)
 
 

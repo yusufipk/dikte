@@ -16,6 +16,7 @@ from unittest import mock
 
 from PyQt6.QtCore import QPoint, QPointF, QRect, Qt
 from PyQt6.QtGui import QHideEvent, QShowEvent, QWheelEvent
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QLabel,
                              QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
                              QSpinBox, QVBoxLayout, QWidget)
@@ -1987,11 +1988,38 @@ class MicrophoneChange(DikteTest):
             box = controller._mic_prompt
             self.assertIn(proposal.name, box.text())
             self.assertEqual(box.defaultButton(), box.button(buttons.No))
+            # Stop and Cancel in the home window have to stay clickable.
+            self.assertTrue(box.isVisible())
+            self.assertFalse(box.isModal())
             self.assertFalse(proposal.approved.is_set())
             box.button(answer).click()
             self.assertEqual(proposal.approved.is_set(), answer == buttons.Yes)
         offer(None)
         self.assertIsNone(controller._mic_prompt)
+
+    def test_keeping_what_was_captured_is_said_only_if_there_is_any(self):
+        from dikte import app
+        for kept in (True, False):
+            controller = mock.Mock(meeting_state=app.M_RECORDING)
+            controller.meeting_recorder.has_sound.return_value = kept
+            app.Dikte._on_meeting_died(controller)
+            self.assertEqual(controller.tray.showMessage.called, kept)
+            controller.stop_meeting.assert_called_once()
+
+    def test_typing_does_not_answer_the_offer(self):
+        from dikte import app, wasapi
+        controller = mock.Mock(meeting_state=app.M_RECORDING, _mic_prompt=None)
+        proposal = wasapi.Replacement(mock.Mock(id="other"))
+        proposal.name = "Desk microphone"
+        app.Dikte._offer_microphone(controller, proposal)
+        box = controller._mic_prompt
+        self.addCleanup(box.close)
+        self.assertTrue(box.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating))
+        for key in (Qt.Key.Key_Y, Qt.Key.Key_N):
+            QTest.keyClick(box, key)
+            QTest.qWait(200)  # Qt presses the button of a letter for 100 ms
+            self.assertTrue(box.isVisible())
+        self.assertFalse(proposal.approved.is_set())
 
 
 class MeetingSources(DikteTest):
