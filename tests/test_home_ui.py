@@ -1069,6 +1069,64 @@ class OwnerRound(HomeFixture):
         self.assertEqual(delegate.flash(index), "")
         self.assertIsInstance(delegate, widgets.RowDelegate)
 
+    def test_the_body_breaks_where_word_by_word_measuring_breaks_it(self):
+        """The guess at where a line ends may only save measuring: every line
+        holds the words that fit and the next word would not have."""
+        from PyQt6.QtGui import QFontMetrics
+        from PyQt6.QtWidgets import QListWidget
+        from dikte import widgets
+        samples = [
+            "", "   ", "word", "a b c d e f g h i j k l m n o p q r s t u v w x y z",
+            "Bugün toplantıda konuştuğumuz konuları kısaca not almak istiyorum. " * 6,
+            "iiii llll iiii llll " * 12 + "WWWW MMMM WWWW MMMM " * 12,
+            "x" * 400, "short " + "x" * 400 + " short again", ("y" * 90 + " ") * 9,
+            "مرحبا بكم في هذا الاجتماع " * 9, "\U0001f600 emoji \u4f60\u597d\u4e16\u754c " * 14,
+        ]
+        view = QListWidget()
+        self.addCleanup(view.deleteLater)
+        for points in (7.0, 10.0, 17.0):
+            font = QFont(view.font())
+            font.setPointSizeF(points)
+            metrics = QFontMetrics(font)
+            for count in (1, 2, 4):
+                delegate = widgets.RowDelegate(view, lines=count)
+                for width in (80, 137, 300, 611):
+                    for text in samples:
+                        with self.subTest(points=points, count=count, width=width,
+                                          text=text[:20]):
+                            lines, left = [], text.split()
+                            while left and len(lines) < count:
+                                line = left.pop(0)
+                                while left and metrics.horizontalAdvance(
+                                        f"{line} {left[0]}") <= width:
+                                    line += " " + left.pop(0)
+                                lines.append(line)
+                            self.assertEqual(delegate._wrapped(text, metrics, width),
+                                             (lines, left))
+                            if left:
+                                lines[-1] = metrics.elidedText(
+                                    " ".join([lines[-1], *left]),
+                                    Qt.TextElideMode.ElideRight, width)
+                            self.assertEqual(delegate._body_lines(text, metrics, width), lines)
+
+    def test_invisible_characters_do_not_make_a_row_slow(self):
+        from PyQt6.QtWidgets import QListWidget
+        from dikte import widgets
+        view = QListWidget()
+        self.addCleanup(view.deleteLater)
+        seen = []
+
+        def advance(text):
+            seen.append(len(text))
+            return 7 * sum(c != "\u200b" for c in text)
+
+        metrics = mock.Mock(averageCharWidth=lambda: 7, horizontalAdvance=advance)
+        text = "\u200b" * 70 + " " + "x" * 60 + " " + "ab " * 7000
+        lines, rest = widgets.RowDelegate(view, lines=4)._wrapped(text, metrics, 300)
+        self.assertEqual(len(lines), 4)
+        self.assertEqual(" ".join([*lines, *rest]), " ".join(text.split()))
+        self.assertLess(sum(seen), 50_000)
+
     def test_keys_and_a_double_click_copy_the_selection(self):
         from PyQt6.QtGui import QKeySequence
         from PyQt6.QtTest import QTest

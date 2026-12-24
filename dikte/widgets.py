@@ -1346,25 +1346,51 @@ class RowDelegate(QStyledItemDelegate):
                 return True
         return super().eventFilter(viewport, event)
 
-    def _body_lines(self, text, metrics, width):
-        if not text:
-            return []
-        words, lines, current = text.split(), [], ""
-        for word in words:
-            trial = (current + " " + word).strip()
-            if metrics.horizontalAdvance(trial) <= width or not current:
-                current = trial
+    def _wrapped(self, text, metrics, width):
+        """The body broken at words into at most `lines` lines, and the words
+        there was no room for.
+
+        Every row of a list is measured before the first one is drawn, and
+        measuring text is nearly all of what that costs. So the end of a line
+        is guessed from how many characters fit and only settled by
+        measuring, rather than measured again after every word.
+        """
+        words, lines, start = text.split(), [], 0
+        per_char = max(1, metrics.averageCharWidth())
+
+        def measured(end):
+            line = " ".join(words[start:end])
+            return line, metrics.horizontalAdvance(line)
+
+        while start < len(words) and len(lines) < self.lines:
+            end, length = start + 1, len(words[start])
+            while end < len(words) and (length + 1 + len(words[end])) * per_char <= width:
+                length += 1 + len(words[end])
+                end += 1
+            line, used = measured(end)
+            if used > width:
+                # A word too long for a line still gets one of its own.
+                while used > width and end > start + 1:
+                    end -= 1
+                    line, used = measured(end)
             else:
-                lines.append(current)
-                current = word
-                if len(lines) == self.lines:
-                    break
-        if len(lines) < self.lines and current:
-            lines.append(current)
-        lines = lines[:self.lines]
-        used = sum(len(line.split()) for line in lines)
-        if used < len(words):
-            lines[-1] = metrics.elidedText(lines[-1] + " " + " ".join(words[used:]),
+                while end < len(words):
+                    longer, wider = measured(end + 1)
+                    if wider > width:
+                        break
+                    line, used, end = longer, wider, end + 1
+            # The next line is guessed by how wide this one's letters were,
+            # but never at under a pixel each: after a line of invisible ones
+            # the guess would take in all the rest of the text.
+            per_char = max(1, used / len(line))
+            lines.append(line)
+            start = end
+        return lines, words[start:]
+
+    def _body_lines(self, text, metrics, width):
+        lines, rest = self._wrapped(text, metrics, width)
+        if rest:
+            lines[-1] = metrics.elidedText(lines[-1] + " " + " ".join(rest),
                                            Qt.TextElideMode.ElideRight, width)
         return lines
 
@@ -1374,7 +1400,7 @@ class RowDelegate(QStyledItemDelegate):
         if self.inline:
             pad = self.PAD_V - 1
             return QSize(width, pad * 2 + QFontMetrics(body).lineSpacing())
-        lines = self._body_lines(index.data(BODY_ROLE) or "", QFontMetrics(body), width)
+        lines, _rest = self._wrapped(index.data(BODY_ROLE) or "", QFontMetrics(body), width)
         # A row with nothing to say under its text has no meta line at all.
         under = QFontMetrics(meta).height() + 3 if index.data(META_ROLE) else 0
         height = (self.PAD_V * 2 + under
