@@ -11,7 +11,7 @@ link away.
 import re
 import threading
 
-from PyQt6.QtCore import Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -82,6 +82,16 @@ def memory_need(size):
     return int(size * 1.2 + 250 * 1024 * 1024)
 
 
+def refusal(provider, exc):
+    """What a failed key test says: its first line is shown, the rest waits
+    in the tooltip. The key is right here, so a refused one is not sent to
+    Settings the way api.explain() words it for a dictation."""
+    if exc.status in (401, 403):
+        return (t("{service} rejected this key. Check the key.", service=service_name(provider))
+                + f"\nHTTP {exc.status}")
+    return str(exc)
+
+
 class SetupDialog(QDialog):
     """`route` is "cloud" or "local". `finished_setup` fires once transcription
     is set up and saved."""
@@ -91,6 +101,8 @@ class SetupDialog(QDialog):
 
     def __init__(self, settings, route="cloud", parent=None, open_full=None):
         super().__init__(parent)
+        # How much taller _fit has made the dialog, to give back.
+        self._grown = 0
         self.settings = settings
         # How the full Settings window is opened, so it comes up the way the
         # application always opens it.
@@ -198,7 +210,7 @@ class SetupDialog(QDialog):
         # A key already in Settings for this service is offered again rather
         # than asked for twice.
         self.key.setText(self._stored_key(self.provider()))
-        self.answer.set()
+        self._answer()
 
     def _get_key(self):
         QDesktopServices.openUrl(QUrl(KEY_PAGES[self.provider()]))
@@ -210,15 +222,15 @@ class SetupDialog(QDialog):
                 if provider in cfg.PRESETS else self.conf[cfg.TRANSCRIBERS[provider].url])
         self.test.setEnabled(False)
         self._testing = True
-        self._tested = provider
-        self.answer.set(t("Trying…"))
+        self._tested, self._tested_key = provider, key
+        self._answer(t("Trying…"))
         from .settings_ui import key_check
 
         def work():
             try:
                 self._checked.emit(True, key_check(provider, key, base))
             except api.ApiError as exc:
-                self._checked.emit(False, str(exc))
+                self._checked.emit(False, refusal(provider, exc))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -228,9 +240,41 @@ class SetupDialog(QDialog):
         if getattr(self, "_tested", None) != self.provider():
             return  # the answer is about a service no longer picked
         if ok:
-            self.answer.set(message)
+            self._answer(message)
         else:
-            self.answer.set("", message.splitlines()[0], message, "danger")
+            self._answer("", message.splitlines()[0], message, "danger")
+            # Straight to what has to change: pasting replaces the key. Not
+            # when another one is already being typed.
+            if getattr(self, "_tested_key", None) in (None, self.key.text().strip()):
+                self.key.setFocus()
+                self.key.selectAll()
+
+    def _answer(self, *what):
+        self._refit()
+        self.answer.set(*what)
+
+    def _refit(self):
+        """Before what the dialog says changes: note its own height, and fit
+        it once the change is laid out. Not on screen yet, it takes the
+        height it needs when it is shown."""
+        if not self.isVisible():
+            return
+        self._own = self.height() - self._grown
+        # A bound method: Qt drops the call if the dialog is deleted first.
+        QTimer.singleShot(0, self._fit)
+
+    def _fit(self):
+        """As tall as what it says now: Qt gives a dialog on screen no more
+        height for a wrapped line that appears in it, and the line is cut.
+        What was added goes again with the line."""
+        layout = self.layout()
+        layout.activate()
+        needed = (layout.totalHeightForWidth(self.width()) if layout.hasHeightForWidth()
+                  else layout.totalSizeHint().height())
+        height = max(self._own, needed)
+        self._grown = height - self._own
+        if height != self.height():
+            self.resize(self.width(), height)
 
     def _save_cloud(self):
         provider, key = self.provider(), self.key.text().strip()
@@ -420,6 +464,8 @@ class SetupDialog(QDialog):
         self.model_facts.setToolTip(t("The memory figure is an estimate."))
 
     def _show_progress(self, job, done, total):
+        if self.progress.isHidden():
+            self._refit()
         self.progress.show()
         self.progress.setRange(0, 1000 if total else 0)
         if total:
@@ -430,6 +476,7 @@ class SetupDialog(QDialog):
         self.local_status.set(what + share)
 
     def _download_ended(self, _name, error):
+        self._refit()
         self.progress.hide()
         if error:
             self.local_status.set("", error.splitlines()[0], error, "danger")

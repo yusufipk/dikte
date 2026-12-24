@@ -393,6 +393,12 @@ def read_transcript(document):
     return "\n".join(lines).strip()
 
 
+def without_marker(document):
+    """The document as a person reads it: the line that marks where the
+    transcript starts is for read_transcript, not for the reader."""
+    return document.replace(TRANSCRIPT_MARKER + "\n", "")
+
+
 def length_label(seconds):
     minutes = int(seconds) // 60
     if minutes < 60:

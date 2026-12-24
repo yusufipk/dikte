@@ -10,10 +10,13 @@ from PyQt6.QtGui import QFont
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QMessageBox, QPushButton
 
-from dikte import config as cfg, home_ui, i18n
+from dikte import config as cfg, home_ui, i18n, meeting, theme, widgets
 from dikte.app import Dikte
 from tests import test_ui
 from tests.support import DikteTest
+
+MINUTES = "## Summary\n\nThe release date stays."
+TRANSCRIPT = "[00:04] Ada: Shall we start?\n[00:11] Team: Yes, go ahead."
 
 
 class HomeFixture(DikteTest):
@@ -42,6 +45,20 @@ class HomeFixture(DikteTest):
         self.window.show()
         QApplication.processEvents()
 
+    def settle(self, times=5):
+        """Layouts that fit themselves after others have, run to the end."""
+        for _ in range(times):
+            QApplication.processEvents()
+
+    def save_meeting(self, title="Release planning", base="20261111-140000"):
+        cfg.MEETINGS_DIR.mkdir(parents=True, exist_ok=True)
+        row = {"base": base, "ts": "2026-11-11 14:00:00", "duration": 2220,
+               "title": title, "status": "done"}
+        cfg.save_meeting(row)
+        cfg.meeting_paths(base)[0].write_text(meeting.build_document(
+            title, row["ts"], row["duration"], MINUTES, TRANSCRIPT), encoding="utf-8")
+        return row
+
 
 class Home(HomeFixture):
     def test_empty_gateway_model_is_not_called_a_custom_server_default(self):
@@ -52,6 +69,8 @@ class Home(HomeFixture):
         self.assertIn("Custom server default model", home_ui.processing_locations(conf))
 
     def test_daily_tasks_are_reachable_outside_configuration(self):
+        cfg.append_history({"ts": "2026-11-08 10:00:00", "text": "An entry"})
+        self.save_meeting()
         for mode in ("dictation", "file", "meeting", "ask", "history"):
             self.window.show_mode(mode)
             QApplication.processEvents()
@@ -105,6 +124,9 @@ class Home(HomeFixture):
         """Dictation puts its recent entries beside it and the assistant how
         it runs, and the list pages use the width for a list beside a reader,
         centred too. Settings pages are centred in their pane."""
+        cfg.append_history({"ts": "2026-11-08 10:00:00", "text": "An entry"})
+        self.save_meeting()
+        self.window.refresh_results()
         self.window.resize(1900, 1000)
         sides = {"dictation": self.window.recent_panel, "ask": self.window.ask_side_panel}
         splits = {"file": self.settings.file_split, "meeting": self.settings.minutes_split}
@@ -138,6 +160,7 @@ class Home(HomeFixture):
                 self.assertLess(area.widget().width(), area.viewport().width())
 
     def test_meeting_and_assistant_actions_share_one_row(self):
+        self.save_meeting()
         self.window.resize(620, 760)
         for mode, labels in (
             # Open the folder and Delete are in the More menu beside Copy.
@@ -227,7 +250,7 @@ class Home(HomeFixture):
         # anything left over from a setup that is not there.
         self.assertFalse(self.window.setup_tile.isHidden())
         self.assertEqual([tile.title.text() for tile in self.window.setup_tiles],
-                         ["Cloud service", "On this computer", "Shortcut"])
+                         ["Cloud service", "On this computer"])
         self.assertTrue(self.window.capture_row.isHidden())
         self.assertFalse(self.window.capture_button.isEnabled())
         self.assertTrue(self.window.latest_card.isHidden())
@@ -697,11 +720,12 @@ class Round6(HomeFixture):
         self.assertEqual(self.window.capture_meter.levels, before)
         self.assertEqual(self.window.capture_meter.role, "warn")
 
-    def test_a_failure_makes_the_capture_area_compact(self):
+    def test_a_failure_takes_the_shortcut_lines_place(self):
         self.controller.home_messages["dictation"] = "Failed: Timed out"
         self.window.refresh()
-        self.assertEqual(self.window.capture_button.width(), 72)
+        self.assertEqual(self.window.capture_button.width(), 112)
         self.assertTrue(self.window.capture_hint.isHidden())
+        self.assertFalse(self.window.capture_error.notice.isHidden())
         self.controller.home_messages["dictation"] = ""
         self.window.refresh()
         self.assertEqual(self.window.capture_button.width(), 112)
@@ -714,24 +738,25 @@ class Round6(HomeFixture):
     def test_the_profile_chip_shows_and_switches_the_next_profile(self):
         self.conf["profiles"] = [{"name": "Mail", "translate_to": "de"}]
         self.conf["translation_enabled"] = True
+        self.window.resize(900, 700)
         self.settings.profiles_editor.load(self.conf)
         self.settings._saved_form = self.settings._form_values()
         self.window.refresh()
         chip = self.window.profile_chip
         self.assertFalse(chip.isHidden())
-        self.assertEqual(chip.text(), "Default")
+        self.assertEqual(chip.text(), "Profile: Default")
         self.window._fill_profile_menu()
         mail = next(action for action in self.window.profile_menu.actions()
                     if action.text() == "Mail")
         mail.trigger()
         self.assertEqual(self.conf["profile_override"], "Mail")
-        self.assertEqual(chip.text(), "Mail \u2192 German")
+        self.assertEqual(chip.text(), "Profile: Mail \u2192 German")
         # Kept, not waiting for Apply.
         self.assertFalse(self.settings.apply_button.isEnabled())
         self.assertEqual(self.settings.profiles_editor.active_profile()["name"], "Mail")
         self.window._use_profile("")
         self.assertEqual(self.conf["profile_override"], "")
-        self.assertEqual(chip.text(), "Default")
+        self.assertEqual(chip.text(), "Profile: Default")
 
     def test_no_profiles_no_chip(self):
         self.window.refresh()
@@ -1252,3 +1277,248 @@ class StartOverButton(HomeFixture):
         row = self.window._capture_buttons
         centre = self.window.capture_button.geometry().center().x()
         self.assertAlmostEqual(centre, row.rect().center().x(), delta=2)
+
+
+class CaptureArea(HomeFixture):
+    """The record button is where it was pressed, whatever the page says."""
+
+    def test_the_button_keeps_its_place_and_size_in_every_state(self):
+        self.conf["profiles"] = [{"name": "Mail"}]
+        self.window.resize(640, 580)
+        cfg.append_history({"ts": "2026-11-08 10:00:00", "text": "A few words. " * 20})
+        self.window.refresh_results()
+
+        def place():
+            self.window.refresh()
+            self.settle()
+            button = self.window.capture_button
+            corner = button.mapTo(self.window, button.rect().topLeft())
+            return corner.x(), corner.y(), button.width(), button.height()
+
+        idle = place()
+        self.assertEqual(idle[2:], (112, 112))
+        self.controller.state, self.controller.recording = "recording", True
+        self.assertEqual(place(), idle)
+        self.controller.state, self.controller.recording = "busy", False
+        self.assertEqual(place(), idle)
+        self.controller.state = "idle"
+        self.controller.home_messages["dictation"] = "Failed: Timed out"
+        self.assertEqual(place(), idle)
+
+    def test_the_first_window_shows_the_whole_page(self):
+        """A long text scrolls in its box; the page itself does not."""
+        self.window.resize(640, 580)
+        cfg.append_history({"ts": "2026-11-08 10:00:00", "text": "A few words. " * 60})
+        self.window.refresh_results()
+        self.window.refresh()
+        self.settle()
+        bar = self.window.mode_pages["dictation"].verticalScrollBar()
+        self.assertEqual(bar.maximum(), 0)
+
+    def test_transcribing_offers_a_new_recording(self):
+        self.controller.state = "busy"
+        self.window.refresh()
+        self.assertEqual(self.window.capture_action.text(), "New recording")
+        self.assertEqual(self.window.capture_action.objectName(), "muted")
+        self.controller.state = "idle"
+        self.window.refresh()
+        self.assertEqual(self.window.capture_action.objectName(), "action")
+
+    def test_a_long_profile_name_is_cut_before_the_state(self):
+        name = "Answers to customers of the web shop in German"
+        self.conf["profiles"] = [{"name": name}]
+        self.conf["profile_override"] = name
+        self.window.resize(640, 580)
+        self.controller.state = "busy"
+        self.window.refresh()
+        self.settle()
+        chip, status = self.window.profile_chip, self.window.capture_status
+        self.assertTrue(chip.text().endswith("\u2026"))
+        self.assertIn(name, chip.toolTip())
+        words = status.fontMetrics().horizontalAdvance(status.text())
+        end = status.mapTo(self.window, status.rect().center()).x() + words // 2
+        self.assertLess(end, chip.mapTo(self.window, chip.rect().topLeft()).x())
+
+
+class FirstRun(HomeFixture):
+    def setUp(self):
+        super().setUp()
+        self.conf["transcribe_provider"] = "local"
+
+    def test_the_two_ways_sit_side_by_side_and_stack_when_narrow(self):
+        self.window.resize(700, 600)
+        self.window.refresh()
+        self.settle()
+        first, second = self.window.setup_tiles
+        self.assertEqual(first.geometry().top(), second.geometry().top())
+        self.assertEqual(first.size(), second.size())
+        self.window.resize(480, 600)
+        self.settle()
+        self.assertGreater(second.geometry().top(), first.geometry().bottom())
+
+    def test_a_wide_window_centres_one_column(self):
+        self.window.resize(1440, 900)
+        self.window.refresh()
+        self.settle()
+        self.assertTrue(self.window.recent_panel.isHidden())
+        main = self.window._dictation_main
+        self.assertLessEqual(main.width(), home_ui.SINGLE_COLUMN)
+        self.assertAlmostEqual(main.geometry().center().x(),
+                               main.parentWidget().rect().center().x(), delta=1)
+
+    def test_the_shortcut_line_says_what_the_key_waits_for(self):
+        for state, words, offered in (
+                ("live", "starts and stops dictation in any program", False),
+                ("login", "works after you log in again", False),
+                ("missing", "is not installed yet", True)):
+            with self.subTest(state=state), \
+                    mock.patch.object(self.settings, "shortcut_state", return_value=state), \
+                    mock.patch.object(self.window, "_keys", return_value=["Ctrl", "Space"]):
+                self.settings.shortcuts_changed.emit()
+                self.assertIn(words, self.window.setup_hint.accessibleName())
+                self.assertEqual(self.window.setup_shortcut.isHidden(), not offered)
+
+
+class EmptyLists(HomeFixture):
+    """A list with nothing in it says so, over the whole page."""
+
+    def test_no_history_hides_the_reader_and_the_search(self):
+        self.window.resize(1440, 900)
+        self.window.show_mode("history")
+        self.settle()
+        self.assertTrue(self.settings.history_empty.isVisible())
+        self.assertEqual(self.settings.history_empty.label.text(), "No recordings yet.")
+        self.assertTrue(self.window.history_reader.isHidden())
+        self.assertTrue(self.settings.history_empty.button.isHidden())
+
+    def test_a_search_that_finds_nothing_can_be_cleared(self):
+        cfg.append_history({"ts": "2026-11-08 10:00:00", "text": "An entry"})
+        self.window.resize(1440, 900)
+        self.window.show_mode("history")
+        self.settle()
+        self.assertFalse(self.window.history_reader.isHidden())
+        self.settings.history_search.setText("invoice")
+        self.settle()
+        self.assertEqual(self.settings.history_empty.label.text(),
+                         "No results for \u201cinvoice\u201d.")
+        self.assertTrue(self.window.history_reader.isHidden())
+        self.settings.history_empty.button.click()
+        self.settle()
+        self.assertEqual(self.settings.history_search.text(), "")
+        self.assertTrue(self.settings.history.isVisible())
+        self.assertFalse(self.window.history_reader.isHidden())
+
+    def test_no_meetings(self):
+        self.window.show_mode("meeting")
+        self.settle()
+        self.assertTrue(self.settings.minutes_empty.isVisible())
+        self.assertFalse(self.settings.minutes_view.isVisible())
+
+
+class Minutes(HomeFixture):
+    def open(self):
+        self.save_meeting()
+        self.window.show_mode("meeting")
+        self.settle()
+
+    def test_the_newest_meeting_is_open(self):
+        self.open()
+        self.assertIn("The release date stays.", self.settings.minutes_view.toPlainText())
+
+    def test_the_marker_is_neither_shown_nor_copied(self):
+        self.open()
+        self.assertNotIn("dikte:transcript", self.settings.minutes_view.toPlainText())
+        self.settings.minutes_copy.click()
+        copied = QApplication.clipboard().text()
+        self.assertIn("Shall we start?", copied)
+        self.assertNotIn("dikte:transcript", copied)
+
+    def test_each_turn_is_a_paragraph_with_its_name_bold(self):
+        self.open()
+        lines = self.settings.minutes_view.toPlainText().splitlines()
+        self.assertIn("[00:04] Ada: Shall we start?", lines)
+        self.assertIn("[00:11] Team: Yes, go ahead.", lines)
+        cursor = self.settings.minutes_view.document().find("Ada:")
+        self.assertGreater(cursor.charFormat().fontWeight(), QFont.Weight.Normal)
+
+    def test_a_live_meeting_has_both_meters_and_no_minutes_buttons(self):
+        self.save_meeting()
+        self.window.resize(640, 580)
+        self.controller.meeting_state = "recording"
+        self.window.show_mode("meeting")
+        self.settle()
+        self.assertTrue(self.settings.minutes_bar.isHidden())
+        panel = self.window.meeting_live
+        for meter in (self.window.mic_meter, self.window.system_meter):
+            self.assertTrue(meter.isVisible())
+            bottom = meter.mapTo(panel, meter.rect().bottomLeft()).y()
+            self.assertLess(bottom, panel.height())
+
+
+class SmallerThings(HomeFixture):
+    def test_the_folder_chip_says_the_folder_and_its_tooltip_the_path(self):
+        from dikte import assistant
+        self.conf["assistant_provider"] = "claude"
+        with mock.patch.object(assistant, "working_dir",
+                               return_value="/home/ada/projects/recipes"):
+            self.window.refresh()
+        chips = {chip.full: chip.toolTip() for chip in self.window.ask_scope.chips}
+        self.assertIn("recipes", chips)
+        self.assertIn("/home/ada/projects/recipes", chips["recipes"])
+
+    def test_a_refused_key_is_said_whole_and_ready_to_be_replaced(self):
+        from dikte import api, setup_ui
+        dialog = setup_ui.SetupDialog(self.settings, "cloud")
+        self.addCleanup(dialog.deleteLater)
+        dialog.show()
+        dialog.key.setText("sk-or-wrong")
+        self.settle()
+        before = dialog.height()
+        dialog._tested = dialog.provider()
+        dialog._on_checked(False, setup_ui.refusal("openrouter", api.ApiError("no", 401)))
+        self.settle()
+        notice = dialog.answer.notice
+        self.assertEqual(notice.text(), "OpenRouter rejected this key. Check the key.")
+        self.assertIn("HTTP 401", notice.toolTip())
+        self.assertGreaterEqual(notice.label.height(),
+                                notice.label.heightForWidth(notice.label.width()))
+        self.assertEqual(len(dialog.key.selectedText()), len("sk-or-wrong"))
+        self.assertGreater(dialog.height(), before)
+        dialog._answer()
+        self.settle()
+        self.assertEqual(dialog.height(), before)
+
+    def test_another_failure_keeps_its_own_words(self):
+        from dikte import api, setup_ui
+        self.assertEqual(setup_ui.refusal("openrouter", api.ApiError("Out of credit", 402)),
+                         "Out of credit")
+
+
+class Contrast(DikteTest):
+    """Text on the fills this window adds stays readable in every theme."""
+
+    @staticmethod
+    def ratio(one, other):
+        def light(color):
+            parts = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            parts = [p / 12.92 if p <= 0.03928 else ((p + 0.055) / 1.055) ** 2.4 for p in parts]
+            return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+        high, low = sorted((light(one), light(other)), reverse=True)
+        return (high + 0.05) / (low + 0.05)
+
+    def test_words_on_fills(self):
+        for name in theme.PALETTES:
+            colors = theme.palette(name)
+            with self.subTest(theme=name):
+                selected = widgets.mix(colors["surface"], colors["accent"], 0.14)
+                self.assertGreaterEqual(self.ratio(colors["text"], selected), 4.5)
+                self.assertGreaterEqual(self.ratio(colors["accent_text"], colors["accent"]), 4.5)
+                self.assertGreaterEqual(self.ratio(colors["muted"], colors["surface"]), 4.5)
+                for fill in ("tint", "warn_tint", "danger_tint"):
+                    self.assertGreaterEqual(self.ratio(colors["text"], colors[fill]), 4.5)
+
+    def test_links_in_a_notice_take_the_text_colour(self):
+        for name in theme.PALETTES:
+            sheet = theme.stylesheet(name, 10)
+            rule = sheet.split("QFrame#noticeDanger QPushButton#link {")[1].split("}")[0]
+            self.assertIn(theme.palette(name)["text"], rule)

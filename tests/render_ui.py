@@ -28,11 +28,11 @@ from PyQt6.QtWidgets import QApplication, QDialog, QScrollArea
 from tests import ui_samples as samples
 from tests.support import make_wav, tone
 from tests.test_ui import Settings
-from dikte import answer_window, assistant, audio, config as cfg, dictionary, ggml, i18n
+from dikte import answer_window, api, assistant, audio, config as cfg, dictionary, ggml, i18n
 from dikte import meeting, overlay, phone_ui, profiles_ui, settings_ui, theme, widgets
 from dikte.home_ui import HomeWindow
 from dikte.i18n import t
-from dikte.setup_ui import SetupDialog
+from dikte.setup_ui import SetupDialog, refusal
 
 # Sizes are (width, height). A height of None grows a settings page until
 # nothing on it is left to scroll; a size of None is the dialog's own.
@@ -249,6 +249,7 @@ def home_screens(app):
     with mock.patch.object(settings.transcriber, "start"):
         settings._run_file()
     settings._on_file_progress(t("Transcribing chunk {index}/{count}…", index=2, count=5))
+    settings._on_file_step(1, 5)
     yield "file-busy", home, HOME
     settings._on_file_progress(t("Saved: {path}", path="podcast-bölüm-12.txt, podcast-bölüm-12.srt"))
     settings._on_file_finished(samples.FILE_TRANSCRIPT, [(0.0, 5.0, "")])
@@ -328,6 +329,10 @@ def setup_screens(app):
     app.home.show_mode("dictation")
     yield "setup", app.home, HOME
     yield "setup-wide", app.home, DESKTOP
+    with mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value=""):
+        app.settings.shortcuts_changed.emit()
+        yield "setup-shortcut", app.home, HOME
+    app.settings.shortcuts_changed.emit()
     dialog = SetupDialog(app.settings, "cloud", app.home)
     yield "setup-cloud", dialog, None
     # What happens to an open dialog happens to it while it is on screen, so
@@ -335,8 +340,7 @@ def setup_screens(app):
     dialog.show()
     dialog.key.setText("screenshot-only")
     dialog._tested = dialog.provider()
-    dialog._on_checked(False, t("{service} rejected the API key (HTTP {code}). Open Settings and check it.",
-                                service="OpenRouter", code=401))
+    dialog._on_checked(False, refusal(dialog.provider(), api.ApiError("", 401)))
     settle()
     yield "setup-cloud-error", dialog, (dialog.width(), dialog.height())
     dialog = SetupDialog(app.settings, "local", app.home)
@@ -373,6 +377,16 @@ def settings_screens(app):
         for part in folded:
             part.set_expanded(False)
 
+    settings.show_page("shortcuts")
+    # A key waiting to be installed, and one installed a moment ago.
+    pause = settings._shortcut_rows["pause"][0]
+    pause.setCurrentText("Ctrl+Alt+P")
+    with mock.patch.object(settings_ui, "_JUST_INSTALLED", {"toggle"}), \
+            mock.patch.object(settings_ui.hotkey, "shortcut_needs_restart", return_value=True):
+        settings._refresh_shortcut_status("toggle")
+        yield "settings-shortcuts-install", settings, (720, 640)
+    pause.setCurrentText("")
+    settings._refresh_shortcut_status("toggle")
     settings.show_page("profiles")
     settings.profiles_editor.select(1)
     yield "settings-profiles-edit", settings, (940, None)

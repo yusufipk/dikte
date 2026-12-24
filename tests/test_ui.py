@@ -1096,9 +1096,28 @@ class Settings(DikteTest):
             with self.subTest(language=language):
                 self.write_config({"ui_language": language})
                 window = self.window(cfg.Config())
+                window._use_file("/recordings/talk.wav")
                 window.file_run.setEnabled(False)
                 window._on_file_progress(settings_ui.t("Stopped."))
                 self.assertTrue(window.file_run.isEnabled())
+
+    def test_file_buttons_wait_for_something_to_act_on(self):
+        window = self.window(cfg.Config())
+        for button in (window.file_run, window.file_copy, window.file_save):
+            self.assertFalse(button.isEnabled())
+        window._use_file("/recordings/talk.wav")
+        self.assertTrue(window.file_run.isEnabled())
+        with mock.patch.object(window.transcriber, "start"):
+            window._run_file()
+        self.assertFalse(window.file_pick.isEnabled())
+        self.assertFalse(window.file_options.isEnabled())
+        self.assertFalse(window.file_progress.isHidden())
+        window._on_file_step(1, 4)
+        self.assertEqual((window.file_progress.value(), window.file_progress.maximum()), (1, 4))
+        window._on_file_finished("Hello.", None)
+        self.assertTrue(window.file_progress.isHidden())
+        for button in (window.file_run, window.file_pick, window.file_copy, window.file_save):
+            self.assertTrue(button.isEnabled())
 
     def test_stop_leaves_nothing_to_press_twice(self):
         window = self.window(cfg.Config())
@@ -1158,6 +1177,53 @@ class KdeSettings(Settings):
 
     desktop = "KDE"
     tools: ClassVar[tuple] = ("kwriteconfig6",)
+
+    def shown(self, window, which):
+        """Which of a row's check, Install and Remove are there."""
+        return [not part.isHidden() for part in window._shortcut_buttons[which]]
+
+    def test_a_shortcut_row_offers_the_one_thing_left_to_do(self):
+        window = self.window(cfg.Config())
+        box, status, _missing = window._shortcut_rows["pause"]
+        with mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value=""):
+            box.setCurrentText("")
+            window._refresh_shortcut_status("pause")
+            self.assertEqual(self.shown(window, "pause"), [False, False, False])
+            box.setCurrentText("Ctrl+Alt+P")
+            window._refresh_shortcut_status("pause")
+            self.assertEqual(self.shown(window, "pause"), [False, True, False])
+        # Written the other way round, it is the same key.
+        with mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value="Alt+Ctrl+P"):
+            window._refresh_shortcut_status("pause")
+            self.assertEqual(self.shown(window, "pause"), [True, False, True])
+            self.assertEqual(status.text(), "")
+        with mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value="Ctrl+Alt+O"):
+            window._refresh_shortcut_status("pause")
+            self.assertEqual(self.shown(window, "pause"), [False, True, False])
+            self.assertIn("Ctrl+Alt+O", status.text())
+
+    def test_an_installed_shortcut_says_it_waits_for_the_next_login(self):
+        window = self.window(cfg.Config())
+        box, status, _missing = window._shortcut_rows["pause"]
+        told = []
+        window.shortcuts_changed.connect(lambda: told.append(True))
+        with mock.patch.object(settings_ui, "_JUST_INSTALLED", set()), \
+                mock.patch.object(settings_ui.hotkey, "conflicting_shortcuts", return_value=[]), \
+                mock.patch.object(settings_ui.hotkey, "install_shortcut",
+                                  return_value=(True, "")), \
+                mock.patch.object(settings_ui.hotkey, "shortcut_needs_restart",
+                                  return_value=True), \
+                mock.patch.object(settings_ui.hotkey, "shortcut_status",
+                                  return_value="Ctrl+Alt+P"), \
+                mock.patch.object(QMessageBox, "information") as modal:
+            box.setCurrentText("Ctrl+Alt+P")
+            window._install_shortcut("pause")
+            self.assertEqual(status.text(), "Works after you log in again.")
+            self.assertEqual(window.shortcut_state("pause"), "login")
+        modal.assert_not_called()
+        self.assertEqual(told, [True])
+        # Saved by the install itself: nothing is left for Apply.
+        self.assertFalse(window.apply_button.isEnabled())
 
     def test_the_shortcut_tab_talks_about_this_session_and_no_other(self):
         window = self.window(cfg.Config())

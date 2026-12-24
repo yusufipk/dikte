@@ -10,14 +10,15 @@ import sys
 import threading
 
 from PyQt6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, QUrl, QSignalBlocker, pyqtSignal
-from PyQt6.QtGui import (QAction, QDesktopServices, QFont, QGuiApplication, QKeySequence, QShortcut,
-                         QTextCharFormat, QTextCursor, QTextDocument, QTextFormat,
+from PyQt6.QtGui import (QAction, QColor, QDesktopServices, QFont, QGuiApplication, QKeySequence,
+                         QShortcut, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat,
                          QTextListFormat)
 from PyQt6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QAbstractSpinBox, QButtonGroup, QCheckBox, QComboBox, QDialog,
     QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit,
-    QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTabWidget, QTextBrowser,
+    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTabWidget,
+    QTextBrowser,
     QToolButton,
     QVBoxLayout, QWidget,
 )
@@ -78,12 +79,19 @@ PAGE_GUTTER = 20
 # one before it whatever is on it; the ones with more to show go to two
 # columns before they reach it.
 PAGE_WIDTH = 1240
+# The sidebar with its labels, and the window width under which they go.
+SIDEBAR_WIDTH = 168
+COMPACT_BELOW = 700
 
 
 def key_label(combo):
     """"ctrl+shift+v" as a keyboard says it: "Ctrl+Shift+V"."""
     return "+".join(part.strip()[:1].upper() + part.strip()[1:]
                     for part in str(combo).split("+") if part.strip())
+
+
+# A turn of a meeting's transcript: "[00:04] Selin: ...", its time and speaker.
+_TURN = r"(\[(?:\d+:)?\d\d:\d\d\]) ([^:\n]{1,60}:) "
 
 
 def reflow(text):
@@ -270,6 +278,22 @@ AUDIO_FILTER = ("*.mp3 *.wav *.m4a *.ogg *.opus *.flac *.aac *.wma "
                 "*.mp4 *.mkv *.webm *.mov *.avi")
 
 
+# The shortcuts installed since Dikte started. A desktop that reads its
+# registry at login has not seen these yet. Kept here rather than on the
+# window, which is replaced when the language changes.
+_JUST_INSTALLED = set()
+
+
+def same_keys(one, other):
+    """Whether two spellings are one combination: "Meta+Alt+A", "alt+super+a"."""
+    names = {"meta": "super", "win": "super", "control": "ctrl", "option": "alt"}
+
+    def keys(combo):
+        parts = [part.strip().casefold() for part in str(combo).split("+") if part.strip()]
+        return {names.get(part, part) for part in parts}
+    return keys(one) == keys(other)
+
+
 class WrappedLabel(QLabel):
     """A label that wraps, and keeps the height the wrapping calls for.
 
@@ -437,15 +461,15 @@ class LocalModelBox(QGroupBox):
                   "are too big to run here and the ones that are not for "
                   "cleaning up text."))
             self.every_repo.toggled.connect(self._every_repo_changed)
-            form.addRow(t("Publisher"),
-                        self._side_by_side(self.repo, self.every_repo))
             # A repository id names the publisher, the parameter count and the
             # shape of the weights, and says nothing about whether it is the
-            # one to click.
-            self.repo_note = WrappedLabel()
-            form.addRow("", self.repo_note)
+            # one to click: the (i) beside it does, for those with a note.
+            self.repo_note = widgets.InfoIcon("", topic=t("Publisher"))
+            form.addRow(t("Publisher"),
+                        self._side_by_side(self.repo, self.repo_note, self.every_repo))
 
         self.model = QComboBox()
+        widgets.ElidedCombo(self.model)
         self.model.setToolTip(
             t("large-v3 makes the fewest mistakes and is the slowest of them. "
               "large-v3-turbo is that model with a four layer decoder in place "
@@ -704,6 +728,8 @@ class LocalModelBox(QGroupBox):
     def _show_repo_note(self):
         note = ggml.SUGGESTED_LLM_NOTE.get(self.repository(), "")
         self.repo_note.setText(t(note) if note else "")
+        self.repo_note.set_text(self.repo_note.text())
+        self.repo_note.setVisible(bool(note))
 
     def _every_repo_changed(self):
         self._fill_repos_box(self._found_repos)
@@ -1191,6 +1217,11 @@ class SettingsWindow(QDialog):
     # "record" (dictate it again) or "check" (the connection settings). The
     # owner of the home window acts on it.
     history_action = pyqtSignal(str)
+    # A global shortcut was installed or removed.
+    shortcuts_changed = pyqtSignal()
+    # The history or the minutes went from having rows to show to having none,
+    # or back.
+    lists_changed = pyqtSignal()
 
     def _sources_once(self):
         """One device listing per window build, shared by every combo.
@@ -1236,6 +1267,7 @@ class SettingsWindow(QDialog):
         self._shortcut_rows = {}
         self._shortcut_forms = {}
         self._shortcut_tips = {}
+        self._shortcut_buttons = {}
         # Each provider keeps its own transcription model, so switching the
         # provider back and forth never overwrites the other one's.
         self._models = dict.fromkeys((name for name in cfg.TRANSCRIBERS if name != "custom"), "")
@@ -1375,6 +1407,7 @@ class SettingsWindow(QDialog):
         self._test_done.connect(self._on_test_done)
         self._update_checked.connect(self._on_update_checked)
         self.transcriber.progress.connect(self._on_file_progress)
+        self.transcriber.step.connect(self._on_file_step)
         self.transcriber.finished.connect(self._on_file_finished)
         self.transcriber.failed.connect(self._on_file_failed)
         if self.meetings is not None:
@@ -1404,6 +1437,9 @@ class SettingsWindow(QDialog):
         # line edit beside it starts 7 px in.
         for box in self.findChildren(QSpinBox):
             box.lineEdit().setTextMargins(7, 0, 0, 0)
+        for box in self.tabs.findChildren(QComboBox):
+            if box not in (self.local_whisper.model, self.local_llm.model):
+                widgets.ElidedCombo(box)  # those two have theirs
         # A long entry (a model file and its "not downloaded" note) would
         # otherwise set the box's minimum width and push the page sideways.
         for box in self.tabs.findChildren(QComboBox):
@@ -1413,6 +1449,11 @@ class SettingsWindow(QDialog):
                 meeting_model_control = (box is self.meeting_provider
                                          or box in self._meeting_models.values())
                 box.setMinimumContentsLength(10 if meeting_model_control else 14)
+                if not box.minimumWidth():
+                    # The least it asks for was worked out from its entries
+                    # when it was laid out, and Qt keeps that number.
+                    box.setMinimumWidth(120 if box is self.meeting_provider
+                                        else 190 if meeting_model_control else 160)
         # Listed once, in a fixed order. findChildren follows the order of the
         # children, and showing a tab raises its page to the end of that, so a
         # list read again after the user moved between tabs would compare its
@@ -1465,9 +1506,11 @@ class SettingsWindow(QDialog):
     def _short_selects(self):
         """The boxes that hold a short choice or a number, which share one
         width: every fixed list but the ones naming a device or a model file,
-        whose entries are as long as somebody else decided."""
+        whose entries are as long as somebody else decided, and the two that
+        say in a sentence what the assistant may do."""
         stretch = {self.mic, self.meeting_mic, self.meeting_system, self.local_device,
-                   self.meeting_provider}
+                   self.meeting_provider, self.assistant_permission,
+                   self.assistant_codex_sandbox}
         boxes = []
         for box in self.tabs.findChildren((QComboBox, QSpinBox)):
             if box in stretch or isinstance(box.parentWidget(), QSpinBox):
@@ -1642,24 +1685,27 @@ class SettingsWindow(QDialog):
         for row, (name, _title, short, glyph) in enumerate(PAGES):
             item = self.nav.item(row)
             changed = name in dirty
-            item.setIcon(widgets.glyph(glyph, colors["text"], 18,
+            item.setIcon(widgets.glyph(glyph, colors["muted"], 18,
                                        dot=colors["accent"] if changed else None,
-                                       aside=True))
+                                       aside=True, selected=colors["accent"]))
             item.setToolTip(t("{page} (unsaved changes)", page=t(short)) if changed
                             else t(short))
 
     def _set_compact(self, compact):
-        """Below a comfortable width the sidebar keeps its icons only."""
+        """Below a comfortable width the sidebar keeps its icons only, and
+        the page says its name over itself; with the names in the sidebar a
+        heading would only say it twice."""
         if compact == self._compact:
             return
         self._compact = compact
         for row, (_name, _title, short, _glyph) in enumerate(PAGES):
             self.nav.item(row).setText("" if compact else t(short))
-        self.side.setFixedWidth(64 if compact else 196)
+        self.side.setFixedWidth(64 if compact else SIDEBAR_WIDTH)
+        self.page_title.setVisible(compact)
         QTimer.singleShot(0, self._align_title)
 
     def resizeEvent(self, event):
-        self._set_compact(event.size().width() < 800)
+        self._set_compact(event.size().width() < COMPACT_BELOW)
         super().resizeEvent(event)
 
     def _discard_changes(self):
@@ -2063,7 +2109,7 @@ class SettingsWindow(QDialog):
         if role != "transcribe":
             model = QComboBox()
             model.setEditable(True)
-            fetch = QPushButton(t("Fetch model list"))
+            fetch = widgets.GlyphButton("retry", t("Fetch model list"))
             fetch.clicked.connect(lambda: self._load_preset_models(role))
             form.addRow(t("Model"), self._row(model, fetch))
             rows.update(model=model, fetch=fetch)
@@ -2238,7 +2284,7 @@ class SettingsWindow(QDialog):
         self.stt_form = stt_form
         self.transcribe_model = QComboBox()
         self.transcribe_model.setEditable(True)
-        self.refresh_transcribe_models = QPushButton(t("Fetch model list"))
+        self.refresh_transcribe_models = widgets.GlyphButton("retry", t("Fetch model list"))
         self.refresh_transcribe_models.clicked.connect(self._load_transcribe_models)
         self.transcribe_model_row = self._row(self.transcribe_model,
                                               self.refresh_transcribe_models)
@@ -2371,7 +2417,7 @@ class SettingsWindow(QDialog):
         self.cleanup_model = QComboBox()
         self.cleanup_model.setEditable(True)
         self.cleanup_model.addItems(CLEANUP_MODELS)
-        self.refresh_models = QPushButton(t("Fetch model list"))
+        self.refresh_models = widgets.GlyphButton("retry", t("Fetch model list"))
         self.refresh_models.clicked.connect(self._load_models)
         self.cleanup_model_row = self._row(self.cleanup_model, self.refresh_models)
         orr_form.addRow(t("Model"), self.cleanup_model_row)
@@ -2794,7 +2840,8 @@ class SettingsWindow(QDialog):
             "tools, and Codex and Antigravity are not sent it. The history "
             "keeps your instruction and the reply, not the selection."))
         selected_form.addRow("", self.selection_assist)
-        # The link to the Shortcuts page is in How it runs already.
+        # The link to the Shortcuts page is in How it runs already; here one
+        # shows only while this key is not set at all.
         self._shortcut_link(selected_form, "assist", t("Shortcut"), link=False)
 
         instructions, instructions_form = self._section(t("Instructions"))
@@ -3037,7 +3084,9 @@ class SettingsWindow(QDialog):
         self.minutes_delete = more.actions_[t("Delete selected")]
         self.minutes_delete.setEnabled(False)
         widgets.roomy(copy, self.minutes_retry)
-        row = QHBoxLayout()
+        self.minutes_bar = QWidget()
+        row = QHBoxLayout(self.minutes_bar)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(widgets.BUTTON_GAP)
         row.addWidget(self.minutes_status, 1)
         row.addWidget(copy)
@@ -3052,14 +3101,18 @@ class SettingsWindow(QDialog):
         self.minutes_reader.flush = True
         self.minutes_reader.addWidget(self.minutes_view)
         self.minutes_live_panel = None
-        reader = self._card((self.minutes_reader, 1), row)
+        reader = self._card((self.minutes_reader, 1), self.minutes_bar)
         # Stacked, the list opens two rows tall (the live recording among
         # them) and the minutes, which are what this page is read for, take
         # the rest. The handle still lets it grow.
         self.minutes_split = widgets.Split(self.minutes_list, reader, side=300,
                                            threshold=820, splitter=True, name="minutes",
                                            share=0.0, min_rows=2)
-        layout.addWidget(self.minutes_split, 1)
+        self.minutes_empty = widgets.EmptyState("meeting", t("No meetings yet."))
+        self.minutes_stack = QStackedWidget()
+        self.minutes_stack.addWidget(self.minutes_split)
+        self.minutes_stack.addWidget(self.minutes_empty)
+        layout.addWidget(self.minutes_stack, 1)
         return page
 
     def _file_tab(self):
@@ -3084,12 +3137,21 @@ class SettingsWindow(QDialog):
         layout.addWidget(self.file_drop)
         layout.addSpacing(4)
 
+        # In a box of their own, greyed out as one while a file is worked on:
+        # what they say then is what the run was started with.
+        self.file_pick = pick
+        self.file_options = QWidget()
+        choices = QVBoxLayout(self.file_options)
+        choices.setContentsMargins(0, 0, 0, 0)
+        choices.setSpacing(8)
+        layout.addWidget(self.file_options)
+
         self.file_timestamps = QCheckBox(t("Add timestamps"))
         self._timestamps_tip = t(
             "Prefixes every segment with [mm:ss]. Uses whisper-1 on whichever "
             "provider you picked, the only model that returns segment times.")
         self.file_timestamps.setToolTip(self._timestamps_tip)
-        layout.addWidget(self.file_timestamps)
+        choices.addWidget(self.file_timestamps)
 
         # Hidden rather than greyed out: most models cannot do it, and a box
         # that is always off says nothing about the one that is selected.
@@ -3098,21 +3160,21 @@ class SettingsWindow(QDialog):
             t("Puts who is talking in front of every line. Only offered for the "
               "models known to label speakers.")
         )
-        layout.addWidget(self.file_speakers)
+        choices.addWidget(self.file_speakers)
 
         self.file_cleanup = QCheckBox(t("Run the cleanup model afterwards"))
         self.file_cleanup.setToolTip(
             t("With its own rules, under Cleanup rules: written for subtitles, so "
               "the lines keep their place and nothing is shortened.")
         )
-        layout.addWidget(self.file_cleanup)
+        choices.addWidget(self.file_cleanup)
 
         self.file_wrap = QCheckBox(t("Break long subtitle lines"))
         self.file_wrap.setToolTip(
             t("Splits a cue longer than 42 characters into balanced lines in "
               "the .srt. The text and timing stay the same.")
         )
-        layout.addWidget(self.file_wrap)
+        choices.addWidget(self.file_wrap)
 
         # Transcribe and Stop take turns in one place: only the one that can
         # be pressed is there.
@@ -3140,6 +3202,12 @@ class SettingsWindow(QDialog):
         self.file_status.setWordWrap(True)
         self.file_status.hide()
         layout.addWidget(self.file_status)
+        self.file_progress = QProgressBar()
+        self.file_progress.setTextVisible(False)
+        self.file_progress.setFixedHeight(6)
+        self.file_progress.setAccessibleName(t("Progress"))
+        self.file_progress.hide()
+        layout.addWidget(self.file_progress)
         # The file, its options and Transcribe stay together at the top.
         layout.addStretch(1)
 
@@ -3149,12 +3217,13 @@ class SettingsWindow(QDialog):
         self.file_output.setMinimumHeight(100)
         widgets.cap_reading(self.file_output)
 
-        copy = QPushButton(t("Copy"))
+        copy = self.file_copy = QPushButton(t("Copy"))
         copy.clicked.connect(
             lambda: QGuiApplication.clipboard().setText(self.file_output.toPlainText())
         )
-        save = QPushButton(t("Save as .txt"))
+        save = self.file_save = QPushButton(t("Save as .txt"))
         save.clicked.connect(self._save_transcript)
+        self.file_output.textChanged.connect(self._sync_file_actions)
         # There only when the run gave segment times to make subtitles from.
         self.file_save_srt = QPushButton(t("Save as .srt"))
         self.file_save_srt.setToolTip(
@@ -3178,7 +3247,20 @@ class SettingsWindow(QDialog):
         self.file_split = widgets.Split(controls, transcript, side=330, threshold=820,
                                         fit_first=True)
         outer.addWidget(self.file_split, 1)
+        self._sync_file_actions()
         return page
+
+    def _sync_file_actions(self):
+        """Each button only with something to act on: a file to transcribe,
+        a transcript to copy or save. While a run is on, the file and its
+        options stay as they were started with."""
+        busy = not self.file_stop.isHidden()
+        self.file_pick.setEnabled(not busy)
+        self.file_options.setEnabled(not busy)
+        self.file_run.setEnabled(bool(getattr(self, "file_path", "")) and not busy)
+        written = bool(self.file_output.toPlainText().strip())
+        self.file_copy.setEnabled(written)
+        self.file_save.setEnabled(written)
 
     def _set_srt(self, available):
         """Offer the subtitles only when the transcript has times to give them."""
@@ -3325,7 +3407,12 @@ class SettingsWindow(QDialog):
             widgets.glyph("search", theme.palette(self.conf["theme"])["muted"], 16),
             QLineEdit.ActionPosition.LeadingPosition)
         self.history_search.textChanged.connect(self._filter_history)
-        layout.addWidget(self.history_search)
+        search = QHBoxLayout()
+        search.addWidget(self.history_search, 1)
+        # Takes what a capped search box leaves (the home window caps it at
+        # the list's width when a reader sits beside the list).
+        search.addStretch(0)
+        layout.addLayout(search)
 
         # Rows copied a moment ago, by key, and the timer that lets their
         # confirmation go again.
@@ -3362,7 +3449,12 @@ class SettingsWindow(QDialog):
         self.history.setMinimumHeight(90)
         # A filled card like every other list, not an outlined frame.
         self.history.setProperty("card", True)
-        layout.addWidget(self.history, 1)
+        self.history_empty = widgets.EmptyState("history", action=t("Clear search"),
+                                                callback=self._clear_search)
+        self.history_stack = QStackedWidget()
+        self.history_stack.addWidget(self.history)
+        self.history_stack.addWidget(self.history_empty)
+        layout.addWidget(self.history_stack, 1)
 
         # What a row offers beyond copying, in its More menu and in the
         # context menu alike, enabled for what is selected.
@@ -3596,17 +3688,37 @@ class SettingsWindow(QDialog):
 
     def _shortcut_row(self, form, which, label, placeholder="",
                       tooltip="", missing_tip=""):
-        """One global shortcut: the combination, Install, Remove, and a line
-        saying what the desktop has registered. `missing_tip` is the rest of
-        that line when the desktop has nothing registered."""
+        """One global shortcut: the combination, a check once the desktop
+        has it registered, and the one thing left to do about it: Install a
+        combination it does not have yet, or Remove the one it has.
+        `missing_tip` is the rest of Install's tooltip."""
         missing = t("Not assigned.")
         box = self._shortcut_box(placeholder or t("Not assigned"))
         if tooltip:
             box.setToolTip(tooltip)
-        form.addRow(label, self._row(box, *self._install_buttons(
+        buttons = self._install_buttons(
             lambda: self._install_shortcut(which),
             lambda: self._remove_shortcut(which),
-        )))
+        )
+        if buttons:
+            # Both take turns in one place, so the boxes of a page end at the
+            # same x whichever is there, or neither.
+            tick = widgets.GlyphLabel("check", "accent", 16)
+            slot = QWidget()
+            turns = QHBoxLayout(slot)
+            turns.setContentsMargins(0, 0, 0, 0)
+            for button in buttons:
+                turns.addWidget(button)
+            turns.addStretch(1)
+            slot.setFixedWidth(max(widgets.body_sized(button).sizeHint().width()
+                                   for button in buttons))
+            policy = tick.sizePolicy()
+            policy.setRetainSizeWhenHidden(True)
+            tick.setSizePolicy(policy)
+            self._shortcut_buttons[which] = (tick, *buttons)
+            form.addRow(label, self._row(box, tick, slot))
+        else:
+            form.addRow(label, self._row(box))
         status = QLabel("")
         status.setObjectName("muted")
         status.setWordWrap(True)
@@ -3631,7 +3743,12 @@ class SettingsWindow(QDialog):
             form.addRow(label, self._row(current, button))
         else:
             current.setToolTip(t("Change in Shortcuts"))
-            form.addRow(label, current)
+            button = current.assign = QPushButton(t("Assign shortcut"))
+            button.setObjectName("link")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda: self.show_page("shortcuts"))
+            form.addRow(label, self._row(current, button))
         if not hasattr(self, "_shortcut_summaries"):
             self._shortcut_summaries = {}
         self._shortcut_summaries[which] = current
@@ -3662,10 +3779,13 @@ class SettingsWindow(QDialog):
         """
         if not hotkey.installs_shortcuts():
             return []
-        install = QPushButton(t("Install as a {desktop} shortcut",
-                                desktop=hotkey.desktop_name()))
+        install = QPushButton(t("Install"))
+        install.setToolTip(t("Install as a {desktop} shortcut",
+                             desktop=hotkey.desktop_name()))
         install.clicked.connect(install_handler)
         remove = QPushButton(t("Remove"))
+        remove.setToolTip(t("Remove the {desktop} shortcut",
+                            desktop=hotkey.desktop_name()))
         remove.clicked.connect(remove_handler)
         return [install, remove]
 
@@ -3858,6 +3978,7 @@ class SettingsWindow(QDialog):
                 self.file_timestamps.setChecked(False)
         if not hasattr(self, "file_path"):
             self.file_path = ""
+        self._sync_file_actions()
 
         for which, (box, _status, _missing) in self._shortcut_rows.items():
             box.setCurrentText(conf[hotkey.SHORTCUTS[which].setting])
@@ -4573,6 +4694,7 @@ class SettingsWindow(QDialog):
             return
         self.file_path = path
         self.file_label.setText(os.path.basename(path))
+        self._sync_file_actions()
         self.conf["file_last_dir"] = os.path.dirname(path)
         self._remember_file_choices()
 
@@ -4601,10 +4723,12 @@ class SettingsWindow(QDialog):
             return
         # Keep the previous transcript and its timings until a replacement arrives.
         self._file_source = self.file_path
-        self.file_run.setEnabled(False)
         self.file_run.hide()
         self.file_stop.setEnabled(True)
         self.file_stop.show()
+        self._sync_file_actions()
+        self._on_file_step(0, 0)
+        self.file_progress.show()
         self.transcriber.start(
             self._file_source,
             self.file_timestamps.isChecked(),
@@ -4619,6 +4743,12 @@ class SettingsWindow(QDialog):
         self.file_stop.setEnabled(False)
         self._file_say(t("Stopping…"))
         self.transcriber.stop()
+
+    def _on_file_step(self, done, total):
+        """The bar under the status: chunks done of all, or moving to and fro
+        while that cannot be told."""
+        self.file_progress.setRange(0, total)
+        self.file_progress.setValue(done)
 
     def _on_file_progress(self, message):
         self._file_say(message)
@@ -4640,10 +4770,11 @@ class SettingsWindow(QDialog):
         self._file_idle()
 
     def _file_idle(self):
-        self.file_run.setEnabled(True)
         self.file_run.show()
         self.file_stop.setEnabled(False)
         self.file_stop.hide()
+        self.file_progress.hide()
+        self._sync_file_actions()
 
     def _save_transcript(self):
         self._write_transcript(self.file_output.toPlainText(), ".txt",
@@ -4702,8 +4833,13 @@ class SettingsWindow(QDialog):
             combo, ipc.command_for(spec.verb), name=spec.name,
             desktop_id=spec.desktop_id,
         )
-        QMessageBox.information(self, t("Shortcut"), message)
-        if ok:
+        if not ok:
+            QMessageBox.warning(self, t("Shortcut"), message)
+        else:
+            # The row says the rest: the check, and whether it has to wait
+            # for the next login.
+            _JUST_INSTALLED.add(which)
+            box.setCurrentText(combo)
             self.conf[spec.setting] = combo
             try:
                 self.conf.save()
@@ -4711,11 +4847,39 @@ class SettingsWindow(QDialog):
                 QMessageBox.warning(self, "Dikte",
                                     t("Could not save the settings: {error}",
                                       error=exc))
+            else:
+                self._saved_box(box)
         self._refresh_shortcut_status(which)
+        self.shortcuts_changed.emit()
 
     def _remove_shortcut(self, which):
         hotkey.remove_shortcut(hotkey.SHORTCUTS[which].desktop_id)
+        _JUST_INSTALLED.discard(which)
         self._refresh_shortcut_status(which)
+        self.shortcuts_changed.emit()
+
+    def _saved_box(self, box):
+        """Count what `box` holds as saved: it is on disk already, so Apply
+        has nothing left to do about it."""
+        listed = [entry for entry in getattr(self, "_form_boxes", [])
+                  if not (isinstance(entry, QPlainTextEdit) and entry.isReadOnly())]
+        values = self._form_values()
+        # The field inside a box that can be typed in is listed as well.
+        for part in (box, box.lineEdit()):
+            if part in listed:
+                index = listed.index(part)
+                self._saved_form[index] = values[index]
+        self._show_dirty()
+
+    def shortcut_state(self, which):
+        """Whether the key `which` works now: "live", "login" (registered a
+        moment ago, and read by the desktop at the next login) or "missing"."""
+        if not hotkey.installs_shortcuts() or self.conf["evdev_hotkey"]:
+            return "live"
+        if not hotkey.shortcut_status(hotkey.SHORTCUTS[which].desktop_id):
+            return "missing"
+        return ("login" if which in _JUST_INSTALLED and hotkey.shortcut_needs_restart()
+                else "live")
 
     def _refresh_shortcut_status(self, which):
         box, status, missing = self._shortcut_rows[which]
@@ -4727,14 +4891,33 @@ class SettingsWindow(QDialog):
             summary.setObjectName("" if shown else "muted")
             summary.style().unpolish(summary)
             summary.style().polish(summary)
+            if hasattr(summary, "assign"):
+                summary.assign.setVisible(not shown)
         current = hotkey.shortcut_status(hotkey.SHORTCUTS[which].desktop_id)
-        status.setToolTip("")
+        wanted = typed or (hotkey.default_combo(which) if which == "toggle" else "")
+        registered = bool(current) and same_keys(current, wanted)
+        if which in self._shortcut_buttons:
+            tick, install, remove = self._shortcut_buttons[which]
+            tick.setVisible(registered)
+            tick.setToolTip(t("Registered in {desktop}: {shortcut}",
+                              desktop=hotkey.desktop_name(), shortcut=current or ""))
+            tick.setAccessibleName(tick.toolTip())
+            install.setVisible(bool(wanted) and not registered)
+            install.setToolTip("\n".join(part for part in (
+                t("Install as a {desktop} shortcut", desktop=hotkey.desktop_name()),
+                "" if current else self._shortcut_tips.get(which, "")) if part))
+            remove.setVisible(bool(current) and (registered or not wanted))
         if which == "assist" and hasattr(self, "selection_assist") \
                 and not self.selection_assist.isChecked():
             # The link under the row says how to turn it on; a line repeating
             # it would be the same thing twice.
             status.setText("")
+        elif registered and hotkey.installs_shortcuts():
+            status.setText(t("Works after you log in again.")
+                           if self.shortcut_state(which) == "login" else "")
         elif current and hotkey.installs_shortcuts():
+            # Another combination than the one in the box, which is still the
+            # one that works.
             status.setText(t("Registered in {desktop}: {shortcut}",
                              desktop=hotkey.desktop_name(), shortcut=current))
         elif current:
@@ -4742,18 +4925,13 @@ class SettingsWindow(QDialog):
             # process is holding, which is the only sense in which it exists.
             status.setText(t("Held by Dikte while it runs: {shortcut}",
                              shortcut=current))
-        elif not typed and which != "toggle":
-            # The empty box already says "Not assigned"; a line under it
-            # saying it again is noise.
-            status.setText("")
-        elif not hotkey.installs_shortcuts():
-            # Where there is no registry, a combination in the box is the one
-            # Dikte takes as it starts. The page says that once, under "How
-            # shortcuts work here"; a line under every key repeating it is noise.
-            status.setText("")
         else:
-            status.setText(t("Not registered with the desktop."))
-            status.setToolTip(self._shortcut_tips.get(which, ""))
+            # Nothing registered: the empty box says "Not assigned", or
+            # Install stands beside the combination. Where there is no
+            # registry, a combination in the box is the one Dikte takes as it
+            # starts, which the page says once, under "How shortcuts work
+            # here".
+            status.setText("")
         form = self._shortcut_forms.get(which)
         if form is not None:
             form.setRowVisible(status, bool(status.text()))
@@ -4911,6 +5089,7 @@ class SettingsWindow(QDialog):
             self.minutes_retry.setEnabled(False)
             self.minutes_retry.hide()
         self._sync_minutes_actions()
+        self._sync_minutes_empty()
 
     def use_profile_now(self, name):
         """Switch the profile dictation uses, from outside this window (the
@@ -4952,6 +5131,7 @@ class SettingsWindow(QDialog):
                     pass
                 self._live_item = None
                 self.minutes_split._place()
+                self._sync_minutes_empty()
             return
         self._live_meeting = (title, meta)
         if item is None:
@@ -4960,11 +5140,17 @@ class SettingsWindow(QDialog):
             item.setData(widgets.KIND_ROLE, "mic")
             self.minutes_list.insertItem(0, item)
             self._live_item = item
+            self._sync_minutes_empty()
             self.minutes_list.setCurrentItem(item)
             self.minutes_split._place()
         item.setText(title)
         item.setData(widgets.BODY_ROLE, title)
         item.setData(widgets.META_ROLE, meta)
+
+    def _sync_minutes_empty(self):
+        """The list and its reader, or one line while there is no meeting."""
+        self.minutes_stack.setCurrentWidget(
+            self.minutes_split if self.minutes_list.count() else self.minutes_empty)
 
     def _sync_minutes_actions(self):
         """Copy and Delete only with a meeting in the reader to act on."""
@@ -4990,6 +5176,8 @@ class SettingsWindow(QDialog):
                 and self.minutes_list.currentItem() is self._live_item)
         self.minutes_reader.setCurrentWidget(self.minutes_live_panel if live
                                              else self.minutes_view)
+        # Nothing to copy, open or delete yet: the meters get the room.
+        self.minutes_bar.setVisible(not live)
         if not row:
             self._set_minutes_text("")
             self.minutes_retry.setEnabled(False)
@@ -4998,7 +5186,8 @@ class SettingsWindow(QDialog):
             return
         doc_path, _wav = cfg.meeting_paths(row["base"])
         try:
-            self._set_minutes_text(doc_path.read_text(encoding="utf-8"), markdown=True)
+            self._set_minutes_text(meeting.without_marker(
+                doc_path.read_text(encoding="utf-8")), markdown=True)
         except OSError:
             self._set_minutes_text(
                 row.get("error") or t("Nothing has been written yet.")
@@ -5013,20 +5202,33 @@ class SettingsWindow(QDialog):
     def _set_minutes_text(self, text, markdown=False):
         """Show minutes rendered, and keep their text for Copy."""
         self._minutes_text = text
+        self._minutes_markdown = markdown
         if markdown:
-            self.minutes_view.setHtml(self._minutes_html(text, self.minutes_view.font()))
+            self.minutes_view.setHtml(self._minutes_html(
+                text, self.minutes_view.font(), widgets.colors_for(self.minutes_view)))
         else:
             self.minutes_view.setPlainText(text)
 
+    def restyle_minutes(self):
+        """The minutes on screen again, in the theme now in use."""
+        if getattr(self, "_minutes_markdown", False):
+            self._set_minutes_text(self._minutes_text, markdown=True)
+
     @staticmethod
-    def _minutes_html(text, font):
+    def _minutes_html(text, font, colors):
         """Markdown as HTML set like a short document.
 
         Read straight into a styled viewer, Markdown headings all came out at
         the text's own size, and Qt's own sizes are poster sized and run into
         each other. Here the title is one step under a page heading, sections
         a step above the text with room above them, paragraphs sit close, and
-        a bullet keeps a space between itself and its line."""
+        a bullet keeps a space between itself and its line. The day is said
+        the way the list beside it says it, and every turn of the transcript
+        starts a line of its own, its time muted and its speaker in bold."""
+        text = re.sub(r"^\*(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?) · (.*)\*$",
+                      lambda found: f"{widgets.day_time(found.group(1))} · {found.group(2)}",
+                      text, count=1, flags=re.MULTILINE)
+        text = re.sub(rf"\n(?={_TURN})", "\n\n", text)
         document = QTextDocument()
         document.setDefaultFont(font)
         # Raw HTML in the model's text stays text; Markdown links still render.
@@ -5034,7 +5236,7 @@ class SettingsWindow(QDialog):
                              | QTextDocument.MarkdownFeature.MarkdownNoHTML)
         base = font.pointSizeF() if font.pointSizeF() > 0 else 10.0
         # Points from pixels at the 96 dpi the stylesheet's px assume.
-        sizes = {1: 15.0, 2: 11.75, 3: max(base, 10.5)}
+        sizes = {1: base + 5, 2: base + 2, 3: base + 0.5}
         cursor = QTextCursor(document)
         block = document.begin()
         lists = []
@@ -5060,6 +5262,18 @@ class SettingsWindow(QDialog):
             else:
                 fmt.setTopMargin(0)
                 fmt.setBottomMargin(6)
+                turn = re.match(_TURN, block.text())
+                spans = ([(0, turn.end(1), True), (turn.start(2), turn.end(2), False)] if turn
+                         else [(0, len(block.text()), True)] if block.blockNumber() == 1 else [])
+                for start, end, quiet in spans:
+                    cursor.setPosition(block.position() + start)
+                    cursor.setPosition(block.position() + end, QTextCursor.MoveMode.KeepAnchor)
+                    char = QTextCharFormat()
+                    if quiet:
+                        char.setForeground(QColor(colors["muted"]))
+                    else:
+                        char.setFontWeight(QFont.Weight.DemiBold)
+                    cursor.mergeCharFormat(char)
             cursor.setPosition(block.position())
             cursor.setBlockFormat(fmt)
             block = block.next()
@@ -5180,6 +5394,32 @@ class SettingsWindow(QDialog):
             item.setHidden(hidden)
             if hidden:
                 item.setSelected(False)
+        self._sync_history_empty()
+
+    def history_listed(self):
+        """Whether the history has a row to show, after the search."""
+        return any(not self.history.item(index).isHidden()
+                   for index in range(self.history.count()))
+
+    def _sync_history_empty(self):
+        """The list, or a line in its place saying why there is none."""
+        listed = self.history_listed()
+        if not self.history.count():
+            self.history_empty.say(t("No recordings yet."))
+        else:
+            self.history_empty.say(t("No results for “{text}”.",
+                                     text=self.history_search.text().strip()), action=True)
+        # Nothing recorded, nothing to search; a search typed already stays.
+        self.history_search.setVisible(bool(self.history.count()
+                                            or self.history_search.text()))
+        shown = self.history if listed else self.history_empty
+        if self.history_stack.currentWidget() is not shown:
+            self.history_stack.setCurrentWidget(shown)
+            self.lists_changed.emit()
+
+    def _clear_search(self):
+        self.history_search.clear()
+        self.history_search.setFocus()
 
     def _reveal_history(self, item):
         try:

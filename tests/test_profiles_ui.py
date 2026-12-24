@@ -428,6 +428,31 @@ class ActiveProfile(DikteTest):
         editor.select(1)
         self.assertTrue(editor.everyone.expanded())
 
+    def test_picking_by_program_leaves_no_single_profile_in_use(self):
+        with mock.patch.object(profiles_ui.ProfilesEditor, "matching_available",
+                               return_value=True):
+            editor = self.editor(self.config(profiles=[{"name": "Mail", "apps": ["thunderbird"]}],
+                                             profile_by_app=True))
+            editor.select(0)
+            self.assertEqual(editor.use_button.text(), "Picked automatically")
+            self.assertFalse(editor.use_button.isEnabled())
+            self.assertFalse(editor.list.item(0).data(widgets.CHECK_ROLE))
+            editor.by_app.click()
+            self.assertEqual(editor.use_button.text(), "In use")
+            self.assertTrue(editor.list.item(0).data(widgets.CHECK_ROLE))
+
+    def test_example_fields_come_with_learned_styles(self):
+        editor = self.editor(self.config(style_learning=False))
+        editor.learning.set_expanded(True)
+        self.assertTrue(editor.teach.isHidden())
+        editor.style_learning.click()
+        self.assertFalse(editor.teach.isHidden())
+
+    def test_no_translation_is_called_off(self):
+        editor = self.editor(self.config())
+        self.assertEqual(editor.target.itemText(0), "Off")
+        self.assertEqual(editor.target.itemData(0), "")
+
 
 class ProfilesLayout(DikteTest):
     def editor(self, conf):
@@ -493,3 +518,20 @@ class ProfilesLayout(DikteTest):
         self.assertFalse(editor.split.wide)
         self.assertEqual(editor.layout().indexOf(editor.everyone),
                          editor.layout().indexOf(editor.detection) + 1)
+
+    def test_stacked_only_the_page_scrolls(self):
+        names = [{"name": f"Profile {index}"} for index in range(4)]
+        editor = self.editor(self.config(profiles=names))
+        editor.resize(560, 700)
+        editor.show()
+        self.addCleanup(editor.hide)
+        for _ in range(8):
+            _app.processEvents()
+        self.assertFalse(editor.split.wide)
+        self.assertEqual(editor.list.verticalScrollBar().maximum(), 0)
+        self.assertGreaterEqual(editor.editor_scroll.minimumHeight(),
+                                editor.editor.minimumSizeHint().height())
+        editor.resize(560, editor.minimumSizeHint().height())
+        for _ in range(8):
+            _app.processEvents()
+        self.assertEqual(editor.editor_scroll.verticalScrollBar().maximum(), 0)

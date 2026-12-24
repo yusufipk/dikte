@@ -68,6 +68,9 @@ Cancelled = api.Aborted
 
 class FileTranscriber(QObject):
     progress = pyqtSignal(str)
+    # Chunks done and chunks in all; (0, 0) while there is no telling how far
+    # the step under way has got.
+    step = pyqtSignal(int, int)
     finished = pyqtSignal(str, list)   # text, [(start, end, text)] when timestamped
     failed = pyqtSignal(str)
 
@@ -188,6 +191,7 @@ class FileTranscriber(QObject):
                            index=index, count=len(chunks))
                          if len(chunks) > 1 else t("Transcribing…"))
                 self.progress.emit(stage)
+                self.step.emit(*((index - 1, len(chunks)) if len(chunks) > 1 else (0, 0)))
                 if speakers:
                     heard = self._attempt(lambda: api.transcribe_speakers(
                         target,
@@ -232,6 +236,7 @@ class FileTranscriber(QObject):
             if do_cleanup and text:
                 self._check()
                 self.progress.emit(t("Cleaning up…"))
+                self.step.emit(0, 0)
                 text = self._cleanup(text, timestamps, speakers)
 
             self._check()

@@ -73,20 +73,20 @@ TR = {
     "Assistant: {model}": "Asistan: {model}",
     "Completed with a warning: {error}": "Uyarıyla tamamlandı: {error}",
     "Dikte: completed with a warning": "Dikte: uyarıyla tamamlandı",
-    "Connect OpenRouter in Settings to write minutes. The recording is kept if writing fails.": "Tutanak yazmak için ayarlardan OpenRouter bağlantısını kurun. Tutanak yazılamazsa kayıt korunur.",
+    "Connect OpenRouter in Settings to write minutes. The recording is kept if writing fails.": "Tutanak yazmak için ayarlardan OpenRouter bağlantısını kur. Tutanak yazılamazsa kayıt korunur.",
     "Set up assistant": "Asistanı ayarla",
-    "Install the selected assistant CLI or configure its connection in Settings.": "Seçili asistanın CLI uygulamasını kurun veya ayarlardan bağlantısını yapılandırın.",
-    "The local editing model is missing. Set it up in Settings; the original transcript is kept if editing fails.": "Yerel düzenleme modeli eksik. Ayarlardan yapılandırın; düzenleme başarısız olursa ham metin korunur.",
+    "Install the selected assistant CLI or configure its connection in Settings.": "Seçili asistanın CLI uygulamasını kur veya ayarlardan bağlantısını yapılandır.",
+    "The local editing model is missing. Set it up in Settings; the original transcript is kept if editing fails.": "Yerel düzenleme modeli eksik. Ayarlardan yapılandır; düzenleme başarısız olursa ham metin korunur.",
     # Compact desktop workspace.
     'Audio: {sound}\nText: {text}': 'Ses: {sound}\nMetin: {text}',
     'This computer': 'Bu bilgisayar',
     'Editing off': 'Düzenleme kapalı',
-    'Record your microphone and the other participants. Use headphones.': 'Mikrofonunuzu ve diğer katılımcıları kaydedin. Kulaklık kullanın.',
+    'Record your microphone and the other participants. Use headphones.': 'Mikrofonunu ve diğer katılımcıları kaydeder. Kulaklık kullan.',
     'Minutes: OpenRouter': 'Tutanak: OpenRouter',
-    'Use the shortcut in the app where you want to write.': 'Yazmak istediğiniz uygulamada kısayola basın.',
-    'Button recordings stay here and are copied to the clipboard.': 'Düğmeyle başlattığınız kayıtların metni burada kalır ve panoya kopyalanır.',
+    'Use the shortcut in the app where you want to write.': 'Yazmak istediğin uygulamada kısayola bas.',
+    'Button recordings stay here and are copied to the clipboard.': 'Düğmeyle başlattığın kayıtların metni burada kalır ve panoya kopyalanır.',
     'Latest text': 'Son metin',
-    'Your first transcript will appear here.': 'İlk kaydınızın metni burada görünecek.',
+    'Your first transcript will appear here.': 'İlk kaydının metni burada görünecek.',
     'Open text': 'Metni aç',
     'Assistant reply': 'Asistan yanıtı',
     "The assistant's reply will appear here.": 'Asistanın yanıtı burada görünecek.',
@@ -94,7 +94,7 @@ TR = {
     'Set up transcription': 'Yazıya çevirmeyi ayarla',
     'Automatic language': 'Dil otomatik',
     '{mic} / {language}': '{mic} / {language}',
-    'Meeting recording is not supported on this system. You can still transcribe a file.': 'Bu sistemde toplantı kaydı desteklenmiyor. Ses dosyalarını yazıya çevirebilirsiniz.',
+    'Meeting recording is not supported on this system. You can still transcribe a file.': 'Bu sistemde toplantı kaydı desteklenmiyor. Ses dosyalarını yine de yazıya dökebilirsin.',
     '{name}\nPermissions: {permission}\nWorking directory: {directory}\nShortcut: {shortcut}\nThis button sends a spoken command to the assistant. Its reply is copied without automatic pasting.': '{name}\nYetkiler: {permission}\nÇalışma dizini: {directory}\nKısayol: {shortcut}\nBu düğme asistana sesli komut gönderir. Yanıtı otomatik yapıştırılmadan kopyalanır.',
     '{name} CLI (provider connection)': '{name} CLI (sağlayıcı bağlantısı)',
     'Assistant: {name}': 'Asistan: {name}',
@@ -102,8 +102,8 @@ TR = {
     'Back to dictation': 'Dikteye dön',
     'Open selected text': 'Seçili metni aç',
     'Paused': 'Duraklatıldı',
-    'Choose a connection or download a local model in Settings.': 'Ayarlardan bir bağlantı seçin veya yerel model indirin.',
-    'On macOS, set up BlackHole or Loopback and select the system audio source in Settings first.': 'macOS üzerinde önce BlackHole veya Loopback kurun ve ayarlardan sistem sesi kaynağını seçin.',
+    'Choose a connection or download a local model in Settings.': 'Ayarlardan bir bağlantı seç veya yerel model indir.',
+    'On macOS, set up BlackHole or Loopback and select the system audio source in Settings first.': 'macOS üzerinde önce BlackHole veya Loopback kur ve ayarlardan sistem sesi kaynağını seç.',
     'Stop and send command': 'Bitir ve komutu gönder',
     "Uses the CLI's configured permissions": 'CLI için yapılandırılmış yetkileri kullanır',
     'Chat provider; no local command execution': 'Sohbet sağlayıcısı; yerel komut çalıştırmaz',
@@ -116,7 +116,7 @@ TR = {
     'Assistant': 'Asistan',
     'Read files; write in the working directory': 'Dosyaları oku; çalışma dizinine yaz',
     'Open Dikte': 'Dikteyi aç',
-    '{error}\n\nThe recording has been kept. Meeting → Minutes can try again.': '{error}\n\nKayıt korundu. Toplantı → Tutanaklar bölümünden yeniden deneyebilirsiniz.',
+    '{error}\n\nThe recording has been kept. Meeting → Minutes can try again.': '{error}\n\nKayıt korundu. Toplantı → Tutanaklar bölümünden yeniden deneyebilirsin.',
     'Original text kept, cleanup failed: {error}': 'Ham metin korundu, düzenleme başarısız: {error}',
     'Transcript ready: {preview}': 'Metin hazır: {preview}',
     'Editing did not finish. The original text was kept. {error}': 'Düzenleme tamamlanamadı. Ham metin korundu. {error}',
@@ -125,7 +125,7 @@ TR = {
     'Settings category': 'Ayar kategorisi',
     'Apply changes': 'Değişiklikleri uygula',
     'Discard changes': 'Değişikliklerden vazgeç',
-    'Unsaved changes': 'Kaydedilmemiş değişiklikler',
+    'Unsaved changes': 'Kaydedilmedi',
     'Dictionary': 'Sözlük',
     'File': 'Dosya',
 
@@ -320,14 +320,14 @@ TR = {
     "Dikte {version} is out…": "Dikte {version} çıkmış…",
     "Dikte {version} is out. The tray menu has the release page.":
         "Dikte {version} çıkmış. Sürüm sayfası tepsi menüsünde.",
-    "{repo} has published no release.": "{repo} için yayımlanmış sürüm yok.",
+    "{repo} has published no release.": "{repo} için yayınlanmış sürüm yok.",
 
     # --- settings: api --------------------------------------------------
     "Keys": "Anahtarlar",
     "Speech to text": "Sesi yazıya çevirme",
     "Use MAI Clean for dictation": "Diktede MAI Clean kullan",
     "Turn off model cleanup to use MAI alone.":
-        "Yalnızca MAI kullanmak için modelle temizlemeyi kapatın.",
+        "Yalnızca MAI kullanmak için modelle temizlemeyi kapat.",
     "Transcript cleanup": "Transkripti temizleme",
     "Preset": "Hazır ayar",
     "Other": "Diğer",
@@ -357,8 +357,8 @@ TR = {
     "Connection works. {count} models visible.":
         "Bağlantı tamam. {count} model görünüyor.",
     "Empty: the server's default model": "Boş: sunucunun varsayılan modeli",
-    "Pick a model from the list": "Listeden bir model seçin",
-    "Choose a {service} model in Settings.": "Ayarlar'da bir {service} modeli seçin.",
+    "Pick a model from the list": "Listeden bir model seç",
+    "Choose a {service} model in Settings.": "Ayarlar'da bir {service} modeli seç.",
     "Test": "Test et",
     "Trying…": "Deneniyor…",
     "Runs on OpenRouter.": "OpenRouter üzerinde çalışır.",
@@ -491,7 +491,7 @@ TR = {
     "Remove": "Kaldır",
     "Registered in KDE: {shortcut}": "KDE'de kayıtlı: {shortcut}",
     "No KDE shortcut installed.": "KDE kısayolu kurulu değil.",
-    "Registered in {desktop}: {shortcut}": "{desktop}'da kayıtlı: {shortcut}",
+    "Registered in {desktop}: {shortcut}": "Kayıtlı ({desktop}): {shortcut}",
     "Held by Dikte while it runs: {shortcut}":
         "Dikte çalıştığı sürece tutuyor: {shortcut}",
     "No global shortcut installed.": "Global kısayol kurulu değil.",
@@ -943,7 +943,7 @@ TR = {
     "A model is loading or answering right now. Try again in a "
     "moment.":
         "Bir model şu anda yükleniyor ya da cevap veriyor. Az sonra tekrar "
-        "deneyin.",
+        "dene.",
     "Local whisper": "Yerel whisper",
     "Local model": "Yerel model",
     "Model folder": "Model klasörü",
@@ -951,8 +951,8 @@ TR = {
     "an ASCII-only path on Windows if your user folder contains "
     "characters whisper.cpp cannot open. Empty uses the default.":
         "Yerel whisper ve llama modellerinin ortak klasörü. Windows kullanıcı "
-        "klasörünüzde whisper.cpp'nin açamadığı karakterler varsa yalnızca ASCII "
-        "karakterlerden oluşan bir yol seçin. Boş bırakılırsa varsayılan kullanılır.",
+        "klasöründe whisper.cpp'nin açamadığı karakterler varsa yalnızca ASCII "
+        "karakterlerden oluşan bir yol seç. Boş bırakılırsa varsayılan kullanılır.",
     "Not loaded.": "Yüklü değil.",
     "Loaded; it did not say what it is running on.":
         "Yüklendi; neyin üzerinde çalıştığını söylemedi.",
@@ -962,7 +962,7 @@ TR = {
     "Loaded on the processor: only the CPU backend was loaded. Check the "
     "server log for graphics backend or driver errors.":
         "İşlemciye yüklendi: yalnızca CPU arka ucu yüklendi. Ekran kartı arka "
-        "ucu veya sürücü hataları için sunucu günlüğünü kontrol edin.",
+        "ucu veya sürücü hataları için sunucu günlüğünü kontrol et.",
     "Loaded on the processor: the graphics card is switched on, but could not "
     "be used.":
         "İşlemciye yüklendi: ekran kartı açık, ama kullanılamadı.",
@@ -983,11 +983,11 @@ TR = {
     "Nothing downloaded yet.": "Henüz bir şey indirilmedi.",
     "{name} has not been downloaded yet.": "{name} henüz indirilmedi.",
     "{name} is here, but the program above is not. Download it first.":
-        "{name} burada, ama yukarıdaki program değil. Önce onu indirin.",
+        "{name} burada, ama yukarıdaki program değil. Önce onu indir.",
     "{name} is not on this machine and this publisher does not offer it. "
     "Choose another model, or another publisher.":
         "{name} bu makinede yok ve bu yayıncı da sunmuyor. Başka bir model, "
-        "ya da başka bir yayıncı seçin.",
+        "ya da başka bir yayıncı seç.",
     "downloaded": "indirildi",
     "not downloaded": "indirilmedi",
     "recommended": "önerilen",
@@ -996,7 +996,7 @@ TR = {
     "All": "Tümü",
     "Everything ggml-org publishes, including the models that are too big to "
     "run here and the ones that are not for cleaning up text.":
-        "ggml-org'un yayımladığı her şey; burada çalıştırılamayacak kadar "
+        "ggml-org'un yayınladığı her şey; burada çalıştırılamayacak kadar "
         "büyük olanlar ve metin temizlemek için olmayanlar dahil.",
     "Google Gemma 4, the small one. The default: nothing else this size "
     "follows an instruction as closely, and cleanup is all instruction.":
@@ -1018,6 +1018,8 @@ TR = {
         "Aşağıdaki Düşünme kapalı değilse cevaplamadan önce düşünür.",
     "too big for this machine": "bu makine için fazla büyük",
     "This machine": "Bu makine",
+    "This machine (whisper.cpp)": "Bu makine (whisper.cpp)",
+    "This machine (llama.cpp)": "Bu makine (llama.cpp)",
     "Graphics: {name}.": "Ekran kartı: {name}.",
     "No graphics interface found, so this runs on the processor.":
         "Ekran kartı arayüzü bulunamadı, bu yüzden işlemcide çalışıyor.",
@@ -1036,9 +1038,9 @@ TR = {
     "{repo} publishes nothing that can be run here. Its models are split "
     "across files, larger than {cap}, or pieces of a model rather than one. "
     "Choose another publisher.":
-        "{repo} burada çalıştırılabilecek bir şey yayımlamıyor. Modelleri "
+        "{repo} burada çalıştırılabilecek bir şey yayınlamıyor. Modelleri "
         "birden çok dosyaya bölünmüş, {cap} boyutundan büyük ya da modelin "
-        "kendisi değil parçaları. Başka bir yayıncı seçin.",
+        "kendisi değil parçaları. Başka bir yayıncı seç.",
     "large-v3 makes the fewest mistakes and is the slowest of them. "
     "large-v3-turbo is that model with a four layer decoder in place of a "
     "thirty-two layer one: several times faster, at one to two points of word "
@@ -1128,10 +1130,10 @@ TR = {
     "{name} is longer than it said it would be.":
         "{name} bildirdiğinden daha uzun çıktı.",
     "{name} does not match its published checksum. Nothing was installed.":
-        "{name} yayımlanan sağlama toplamıyla uyuşmuyor. Hiçbir şey kurulmadı.",
+        "{name} yayınlanan sağlama toplamıyla uyuşmuyor. Hiçbir şey kurulmadı.",
     "{name} is published without a checksum, so there is no way to tell what "
     "arrived. Nothing was installed.":
-        "{name} sağlama toplamı olmadan yayımlanmış; gelenin ne olduğu "
+        "{name} sağlama toplamı olmadan yayınlanmış; gelenin ne olduğu "
         "doğrulanamaz. Hiçbir şey kurulmadı.",
     "{name} was not in the download.": "{name} indirilenin içinde yoktu.",
     "{name} downloaded, but the old file is held open by the running server. "
@@ -1319,7 +1321,6 @@ TR = {
     "No preference": "Tercih yok",
     "e.g. Write numbers as digits": "örn. Sayıları rakamla yaz",
     "Also": "Ayrıca",
-    "Do not translate": "Çevirme",
     "Translate into": "Şu dile çevir",
     "Reset learned style": "Öğrenilen üslubu sıfırla",
     "Learned from your examples: {preferences}": "Örneklerinden öğrenilen: {preferences}",
@@ -1491,7 +1492,6 @@ TR = {
 
     # --- interface overhaul, second pass ------------------------------------
     "Not assigned.": "Atanmamış.",
-    "Not registered with the desktop.": "Masaüstüne kayıtlı değil.",
     "Off until Ask about the selected text is on, under Assistant.":
         "Asistan sayfasında Seçili metin hakkında sor açılana kadar kapalı.",
     "Change in Shortcuts": "Kısayollar'da değiştir",
@@ -1574,8 +1574,6 @@ TR = {
     "{shortcut} pastes into your app. This button copies.":
         "{shortcut} metni uygulamana yapıştırır. Bu düğme kopyalar.",
     "This button copies the text.": "Bu düğme metni kopyalar.",
-    "{shortcut} starts and stops dictation in any program.":
-        "{shortcut} her programda dikteyi başlatıp durdurur.",
     "Stop and copy": "Durdur ve kopyala",
     "Conversation": "Konuşma",
     "You asked: {question}": "Sorun: {question}",
@@ -1588,8 +1586,6 @@ TR = {
     "No system audio yet. Is the other side playing?":
         "Henüz sistem sesi yok. Karşı taraf duyuluyor mu?",
     "Cloud service": "Bulut hizmeti",
-    "Paste a key from OpenRouter, OpenAI, Groq or Google.":
-        "OpenRouter, OpenAI, Groq ya da Google anahtarını yapıştır.",
     "On this computer": "Bu bilgisayarda",
     "Download a speech model; nothing leaves this machine.":
         "Bir konuşma modeli indir; hiçbir şey bu makineden çıkmaz.",
@@ -1618,7 +1614,6 @@ TR = {
     "Edit {name}": "{name} profilini düzenle",
     "When nothing else matches": "Başka hiçbiri eşleşmezse",
     "Chosen by hand": "Elle seçilir",
-    "Pick automatically": "Otomatik seç",
     "All model settings": "Bütün model ayarları",
     "One key also writes meeting minutes and cleans transcripts up.":
         "Tek anahtar toplantı tutanağı da yazar, metni de temizler.",
@@ -1647,7 +1642,6 @@ TR = {
     "Open the minutes in a window": "Tutanağı ayrı bir pencerede aç",
     "Assign a shortcut to dictate into any program.":
         "Herhangi bir programa dikte etmek için bir kısayol ata.",
-    "Transcribe audio on this computer.": "Sesi bu bilgisayarda yazıya dök.",
     "Record": "Kayda başla",
     "All set. Press": "Hazır. Herhangi bir programda",
     "in any program and start talking.": "tuşlarına bas ve konuşmaya başla.",
@@ -1686,9 +1680,30 @@ TR = {
     "More about {topic}": "{topic} hakkında daha fazla bilgi",
     "More information": "Daha fazla bilgi",
     "Clean up with {service}": "{service} ile temizle",
-    "Please wait": "Lütfen bekleyin",
-    "to stop and paste": "durdurup yapıştırmak için",
-    "to stop and copy": "durdurup kopyalamak için",
+    "Install": "Kur",
+    "Remove the {desktop} shortcut": "{desktop} kısayolunu kaldır",
+    "Works after you log in again.": "Yeniden oturum açınca çalışır.",
+    "No recordings yet.": "Henüz kayıt yok.",
+    "No results for “{text}”.": "“{text}” için sonuç yok.",
+    "Clear search": "Aramayı temizle",
+    "No meetings yet.": "Henüz toplantı yok.",
+    "Progress": "İlerleme",
+    "New recording": "Yeni kayıt",
+    "Profile: {profile}": "Profil: {profile}",
+    "Picked automatically": "Otomatik seçiliyor",
+    "Pick automatically": "Otomatik seç",
+    "{service} rejected this key. Check the key.":
+        "{service} bu anahtarı reddetti. Anahtarı kontrol et.",
+    "Fast, needs an API key.":
+        "Hızlıdır, bir API anahtarı ister.",
+    "Free, your voice stays here.":
+        "Ücretsizdir, sesin burada kalır.",
+    "starts and stops dictation in any program": "her programda dikteyi başlatır ve durdurur",
+    "works after you log in again": "yeniden oturum açınca çalışır",
+    "is not installed yet": "henüz kurulmadı",
+    "Please wait": "Lütfen bekle",
+    "to stop and paste": "durdur ve yazdığın yere yapıştır",
+    "to stop and copy": "durdur ve kopyala",
     "Picks a profile by the program in front.": "Profili öndeki programa göre seçer.",
     "Next dictation uses: {profile}": "Sonraki dikte bunu kullanır: {profile}",
     "Profile for the next dictation: {profile}": "Sonraki diktenin profili: {profile}",
@@ -1698,13 +1713,13 @@ TR = {
     "Discard this recording and record again": "Bu kaydı at ve yeniden kaydet",
     "New text ready": "Yeni metin hazır",
     "Show": "Göster",
-    "Replace your edits with the new text": "Düzenlemelerinizi bırakıp yeni metne geç",
+    "Replace your edits with the new text": "Düzenlemelerini bırakıp yeni metne geç",
     "Edit before copying. Enter copies; Shift+Enter starts a new line.":
-        "Kopyalamadan önce düzenleyin. Enter kopyalar, Shift+Enter yeni satır açar.",
+        "Kopyalamadan önce düzenle. Enter kopyalar, Shift+Enter yeni satır açar.",
     "Revert": "Geri al",
     "Put the transcript back": "Metni ilk haline döndür",
     "Selected entry": "Seçili kayıt",
-    "Select an entry to read it.": "Okumak için bir kayıt seçin.",
+    "Select an entry to read it.": "Okumak için bir kayıt seç.",
     "Copy the whole entry": "Kaydın tamamını kopyala",
     "{count} entries": "{count} kayıt",
 }

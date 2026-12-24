@@ -9,13 +9,14 @@ Nord, Dracula, Classic dark and Classic light.
 import datetime
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen,
                          QPixmap, QTextOption)
 from PyQt6.QtWidgets import (
     QBoxLayout, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPlainTextEdit,
-    QScrollArea, QTextEdit,
-    QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget, QWidgetItem,
+    QPushButton, QScrollArea, QTextEdit,
+    QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionComboBox, QStylePainter,
+    QToolButton, QVBoxLayout, QWidget, QWidgetItem,
 )
 
 from . import theme
@@ -287,10 +288,15 @@ def glyph_pixmap(name, color, size=20, ratio=2.0, dot=None, aside=False):
     return pixmap
 
 
-def glyph(name, color, size=20, dot=None, aside=False):
+def glyph(name, color, size=20, dot=None, aside=False, selected=None):
+    """Glyph `name` as an icon. In a selected list row it is drawn in
+    `selected` (by default the same colour), never in the tint Qt mixes from
+    the desktop's own highlight."""
     icon = QIcon()
     for ratio in (1.0, 2.0, 3.0):
         icon.addPixmap(glyph_pixmap(name, color, size, ratio, dot, aside))
+        icon.addPixmap(glyph_pixmap(name, selected or color, size, ratio, dot, aside),
+                       QIcon.Mode.Selected)
     return icon
 
 
@@ -420,6 +426,79 @@ class Badge(QLabel):
     def showEvent(self, event):
         self.restyle()
         super().showEvent(event)
+
+
+class EmptyState(QFrame):
+    """What a list says while it has nothing in it: a glyph, one line and, if
+    something can be done about it, a button, in the middle of the card the
+    list would fill."""
+
+    def __init__(self, name, text="", action="", callback=None, parent=None):
+        super().__init__(parent)
+        self.setObjectName("card")
+        column = QVBoxLayout(self)
+        column.setContentsMargins(CARD_PAD, CARD_PAD, CARD_PAD, CARD_PAD)
+        column.setSpacing(GROUP_GAP)
+        column.addStretch(1)
+        self.badge = Badge(name, "accent", 44)
+        column.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.label = QLabel(text)
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
+        self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.label.setWordWrap(True)
+        column.addWidget(self.label)
+        self.button = QPushButton(action)
+        self.button.setAutoDefault(False)
+        self.button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        roomy(self.button)
+        if callback is not None:
+            self.button.clicked.connect(callback)
+        column.addWidget(self.button, 0, Qt.AlignmentFlag.AlignHCenter)
+        # A little above the middle, where the eye takes the middle to be.
+        column.addStretch(2)
+        self.button.setVisible(bool(action))
+
+    def say(self, text, action=False):
+        self.label.setText(text)
+        self.button.setVisible(action)
+
+
+class ElidedCombo(QObject):
+    """Ends the text of a closed combo box in an ellipsis when it is longer
+    than the box. Under a stylesheet Qt cuts it at the edge instead, in the
+    middle of a letter. The list that drops down shows every entry whole.
+    A box that can be typed in shows the start of its text instead of its
+    end while nobody types in it."""
+
+    def __init__(self, box):
+        super().__init__(box)
+        self.box = box
+        box.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if watched is not self.box:
+            return False
+        if watched.isEditable():
+            if event.type() in (QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.FocusOut):
+                watched.lineEdit().setCursorPosition(0)
+            return False
+        if event.type() != QEvent.Type.Paint:
+            return False
+        option = QStyleOptionComboBox()
+        watched.initStyleOption(option)
+        style = watched.style()
+        room = style.subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
+                                    QStyle.SubControl.SC_ComboBoxEditField, watched).width()
+        shown = option.fontMetrics.elidedText(option.currentText,
+                                              Qt.TextElideMode.ElideRight, room - 6)
+        if shown == option.currentText:
+            return False
+        option.currentText = shown
+        painter = QStylePainter(watched)
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
+        painter.end()
+        return True
 
 
 class Notice(QFrame):
@@ -1459,7 +1538,10 @@ class RowDelegate(QStyledItemDelegate):
                              Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, line)
             y += body_metrics.lineSpacing()
         painter.setFont(meta)
-        painter.setPen(QColor(colors["danger"] if kind == "failed" else colors["muted"]))
+        tone = colors["danger"] if kind == "failed" else colors["muted"]
+        # On the selected row's wash of the accent the muted tones need some
+        # of the text colour to stay readable.
+        painter.setPen(QColor(mix(tone, colors["text"], 0.35) if selected else tone))
         painter.drawText(QRect(left, y + 3, width, meta_metrics.height()),
                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                          meta_metrics.elidedText(index.data(META_ROLE) or "",
@@ -1896,11 +1978,13 @@ class FileName(QLabel):
     """A file name that fits its width by losing the middle of its stem, so
     the end of the name and its extension stay readable
     ("workshop-inter…-03.m4a"). `text()` is always the whole name, which is
-    also the tooltip."""
+    also the tooltip. `prompt` is what it says before there is a file: a
+    sentence, so it wraps instead of losing its middle."""
 
-    def __init__(self, text="", parent=None):
+    def __init__(self, text="", parent=None, prompt=""):
         super().__init__(parent)
         self._full = ""
+        self._prompt = prompt
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setMinimumWidth(60)
@@ -1917,13 +2001,25 @@ class FileName(QLabel):
 
     def sizeHint(self):
         hint = super().sizeHint()
-        return QSize(self.fontMetrics().horizontalAdvance(self._full) + 4, hint.height())
+        # Wrapped, its height is the one _render claims for the width it has;
+        # QLabel's own guess is for a width of its choosing.
+        height = self.minimumHeight() if self.wordWrap() else hint.height()
+        return QSize(self.fontMetrics().horizontalAdvance(self._full) + 4, height)
+
+    def hasHeightForWidth(self):
+        return False
 
     def _render(self):
         room = max(20, self.width())
         metrics = self.fontMetrics()
         full = self._full
-        if metrics.horizontalAdvance(full) <= room:
+        wraps = bool(full) and full == self._prompt
+        self.setWordWrap(wraps)
+        # Claimed as a minimum: the row it is in is measured before its width
+        # is known, as if one line were enough.
+        self.setMinimumHeight(metrics.boundingRect(
+            QRect(0, 0, room, 0), int(Qt.TextFlag.TextWordWrap), full).height() if wraps else 0)
+        if wraps or metrics.horizontalAdvance(full) <= room:
             shown = full
         else:
             stem, dot, ext = full.rpartition(".")
@@ -1966,7 +2062,7 @@ class DropZone(QFrame):
         self.top.setSpacing(12)
         self.badge = Badge("doc", "accent", 36)
         self.top.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.title = FileName(title)
+        self.title = FileName(title, prompt=title)
         self.title.setObjectName("tiletitle")
         self.top.addWidget(self.title, 1, Qt.AlignmentFlag.AlignVCenter)
         self.top.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -2046,6 +2142,16 @@ class DropZone(QFrame):
 
 # ---- forms ------------------------------------------------------------------
 
+def body_sized(widget):
+    """Give `widget` the size of the interface's text now, for a width that is
+    measured while a page is built: the stylesheet that sets the size reaches
+    it only once the page is in its window."""
+    font = widget.font()
+    font.setPointSizeF(max(theme.BODY_POINTS, font.pointSizeF()))
+    widget.setFont(font)
+    return widget
+
+
 def _span_unlabelled(form):
     """Turn every row of `form` that has no label text into a spanning row."""
     row = 0
@@ -2092,7 +2198,7 @@ def align_form(forms):
                 labels.append(item.widget())
     if not labels:
         return 0
-    width = min(LABEL_MAX, max(label.sizeHint().width() for label in labels))
+    width = min(LABEL_MAX, max(body_sized(label).sizeHint().width() for label in labels))
     for label in labels:
         label.setWordWrap(True)
         label.setFixedWidth(width)
