@@ -7,7 +7,7 @@ only ever painted into this window, never written to a file or the clipboard.
 
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap
-from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PyQt6.QtWidgets import QDialog, QLabel, QPushButton, QVBoxLayout
 
 from . import phone, qr, widgets
 from .i18n import t
@@ -78,14 +78,11 @@ class PhoneDialog(QDialog):
             self.status.set(warning=" ".join(said))
         column.addWidget(self.status)
 
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
         close = QPushButton(t("Close"))
         close.setObjectName("primary")
         close.setDefault(True)
         close.clicked.connect(self.accept)
-        buttons.addWidget(close)
-        column.addLayout(buttons)
+        column.addLayout(widgets.dialog_buttons(close))
         self.setMinimumWidth(420)
         # The pixmap holds the keys; it goes with the dialog, not with the
         # settings window the dialog is parented to.

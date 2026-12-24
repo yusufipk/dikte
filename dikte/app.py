@@ -61,6 +61,8 @@ from . import profiles  # noqa: E402
 from . import selection  # noqa: E402
 from . import trayicon  # noqa: E402
 from . import update  # noqa: E402
+from . import widgets  # noqa: E402
+from . import worker  # noqa: E402
 from .i18n import t  # noqa: E402
 from .meeting import MeetingPipeline  # noqa: E402
 from . import answer_window  # noqa: E402
@@ -1478,7 +1480,8 @@ class Dikte:
         self._set_meeting_state(M_IDLE)
         self._settle(MEETING, {"ok": False, "base": _base, "error": error})
         first_line = error.strip().splitlines()[0]
-        self.overlay.show_error(t("Meeting failed: {error}", error=first_line))
+        self.overlay.show_error(widgets.without_code(first_line), title=t("The meeting failed"),
+                                remedy=t("Try again from the Meeting tab."))
         self.tray.showMessage(
             t("Dikte: the meeting could not be written up"),
             t("{error}\n\nThe recording has been kept. Meeting → Minutes can "
@@ -1755,7 +1758,13 @@ class Dikte:
             self.tray.showMessage("Dikte", message,
                                   QSystemTrayIcon.MessageIcon.Warning, 8000)
         else:
-            self._report(message, self.overlay)
+            # Its row is in the history by now, with the recording if it was
+            # kept.
+            newest = next(iter(cfg.read_history(1)), {})
+            kept = (newest.get("failed") and (newest.get("error") or "") in message
+                    and worker.is_kept_recording(newest.get("audio")))
+            self._report(message, self.overlay, t("Dictation failed"),
+                         t("Try again from History.") if kept else "")
         self._transcript_settled({"ok": False, "error": message})
 
     def _on_recorder_died(self):
@@ -1795,13 +1804,13 @@ class Dikte:
 
     def _on_ask_error(self, message):
         self.cues.play("failed")
-        self._report(message, self.ask_overlay)
+        self._report(message, self.ask_overlay, t("The assistant failed"))
         self._set_ask_state(IDLE)
         self._settle(ASK, {"ok": False, "error": message})
 
-    def _report(self, message, overlay):
+    def _report(self, message, overlay, title="", remedy=""):
         first_line = message.strip().splitlines()[0]
-        overlay.show_error(first_line)
+        overlay.show_error(widgets.without_code(first_line), title=title, remedy=remedy)
         if len(message) > len(first_line):
             self.tray.showMessage("Dikte", message, QSystemTrayIcon.MessageIcon.Warning, 8000)
 

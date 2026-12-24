@@ -1197,6 +1197,8 @@ class KdeSettings(Settings):
             window._refresh_shortcut_status("pause")
             self.assertEqual(self.shown(window, "pause"), [True, False, True])
             self.assertEqual(status.text(), "")
+            tick = window._shortcut_buttons["pause"][0]
+            self.assertEqual((tick.name, tick.role), ("check", "accent"))
         with mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value="Ctrl+Alt+O"):
             window._refresh_shortcut_status("pause")
             self.assertEqual(self.shown(window, "pause"), [False, True, False])
@@ -1220,6 +1222,8 @@ class KdeSettings(Settings):
             window._install_shortcut("pause")
             self.assertEqual(status.text(), "Works after you log in again.")
             self.assertEqual(window.shortcut_state("pause"), "login")
+            tick = window._shortcut_buttons["pause"][0]
+            self.assertEqual((tick.name, tick.role), ("history", "warn"))
         modal.assert_not_called()
         self.assertEqual(told, [True])
         # Saved by the install itself: nothing is left for Apply.
@@ -2022,6 +2026,20 @@ class Overlay(DikteTest):
         widget.show_warning("cleanup failed")
         widget.show_error("no microphone")
 
+    def test_a_failure_with_a_reason_has_a_line_for_each(self):
+        widget = self.overlay()
+        widget.show_error("no microphone")
+        plain = widget.height()
+        widget.show_error("No answer for 60 s. " * 20, title="Dictation failed",
+                          remedy="Try again from the history.")
+        self.assertEqual(widget.message, "Dictation failed")
+        self.assertGreater(widget.height(), plain)
+        self.assertLessEqual(widget.width(), overlay_module.MAX_WIDTH)
+        widget.grab()
+        # The next outcome starts over.
+        widget.show_done("Pasted")
+        self.assertEqual((widget.height(), widget.reason, widget.remedy), (plain, "", ""))
+
     def test_one_indicator_can_stack_above_another(self):
         first = self.overlay()
         first.show_recording()
@@ -2340,11 +2358,13 @@ class LocalModels(DikteTest):
         mine.write_text("#!/bin/sh\n")
         mine.chmod(0o755)
         self.patch_attr(ggml.shutil, "which", lambda name: None)
-        box = self.window(self.config(local_binary=str(mine))).local_whisper
+        window = self.window(self.config(local_binary=str(mine)))
+        box = window.local_whisper
         self.assertIn("Using custom build:", box.program_label.text())
         self.assertIn(str(mine.resolve()), box.program_label.text())
         # A managed build may still be downloaded without changing this draft.
-        self.assertTrue(box.install_button.isVisibleTo(box))
+        window.local_advanced.set_expanded(True)
+        self.assertTrue(box.install_button.isVisibleTo(window.local_advanced))
 
     def test_a_model_over_a_program_set_by_hand_is_ready(self):
         # The program is there, it is just named by the settings rather than
@@ -2358,7 +2378,10 @@ class LocalModels(DikteTest):
         path.write_bytes(b"not really a model")
         box = self.window(self.config(local_binary=str(mine))).local_whisper
         box.load("ggml-small.bin")
-        self.assertIn("Ready", box.status.text())
+        # Nothing to say and nothing left to download.
+        self.assertEqual(box.status.text(), "")
+        self.assertTrue(box.download_button.isHidden())
+        self.assertFalse(box.delete_button.isHidden())
 
     def test_changing_the_publisher_changes_the_model(self):
         # The model chosen under the old publisher is not published by the new
@@ -2437,12 +2460,16 @@ class LocalModels(DikteTest):
         # theirs, and the model rather than the file deciding the order.
         self.assertEqual(rows[rows.index("medium"):],
                          ["medium",
-                          "ggml-medium-q5_0.bin  (539.0 MB, 5-bit)",
-                          "ggml-medium-q8_0.bin  (823.0 MB, 8-bit)",
+                          widgets.meta_line("Whisper Medium", "539.0 MB", "5-bit"),
+                          widgets.meta_line("Whisper Medium", "823.0 MB", "8-bit"),
                           "large-v3-turbo",
-                          "ggml-large-v3-turbo-q5_0.bin  "
-                          "(574.0 MB, 5-bit, recommended)",
-                          "ggml-large-v3-turbo.bin  (1.6 GB, 16-bit)"])
+                          widgets.meta_line("Whisper Large v3 Turbo", "574.0 MB",
+                                            "recommended", "5-bit"),
+                          widgets.meta_line("Whisper Large v3 Turbo", "1.6 GB", "16-bit")])
+        # The file is a detail, in the row's tooltip.
+        self.assertEqual(box.model.itemData(rows.index("medium") + 1,
+                                            Qt.ItemDataRole.ToolTipRole),
+                         "ggml-medium-q5_0.bin")
         # A heading is not a model, and nothing can be saved from one.
         self.assertIsNone(box.model.itemData(rows.index("medium")))
 
@@ -2607,19 +2634,20 @@ class LocalModels(DikteTest):
         self.assertEqual(conf["local_llm_binary"], str(custom))
 
     def test_automatic_program_selection_is_a_draft_until_save(self):
-        conf = self.config(local_binary="/custom/a", local_llm_binary="/custom/llm")
+        # Each program's row is there while its provider is this machine.
+        conf = self.config(local_binary="/custom/a", local_llm_binary="/custom/llm",
+                           transcribe_provider="local", cleanup_provider="local")
         with mock.patch.object(ggml.shutil, "which", return_value="/system/server"), \
                 mock.patch.object(ggml, "installed_program", return_value="/managed/b"):
             window = self.window(conf)
             for box in (window.local_whisper, window.local_llm):
-                buttons = [b for b in box.findChildren(settings_ui.QPushButton)
-                           if b.text() == "Use automatic selection"]
-                self.assertEqual(len(buttons), 1)
-                self.assertFalse(buttons[0].isHidden())
-                buttons[0].click()
+                button = box.automatic_button
+                self.assertEqual(button.text(), "Use automatic selection")
+                self.assertFalse(button.isHidden())
+                button.click()
                 self.assertIn("/system/server", box.program_label.text())
                 self.assertNotIn("Downloaded:", box.program_label.text())
-                self.assertTrue(buttons[0].isHidden())
+                self.assertTrue(button.isHidden())
             self.assertEqual(conf["local_binary"], "/custom/a")
             self.assertEqual(conf["local_llm_binary"], "/custom/llm")
             with mock.patch.object(QMessageBox, "information"):
@@ -3017,10 +3045,11 @@ class LocalModels(DikteTest):
         window = self.window(conf)
         self.assertEqual(window.local_threads.value(), 0)
         self.assertFalse(window.local_threads.isVisibleTo(window.local_options))
-        self.assertTrue(window.local_device.isVisibleTo(window.local_options))
+        self.assertFalse(window.local_device.isVisibleTo(window.local_options))
         self.assertTrue(window.local_preload.isVisibleTo(window.local_options))
         window.local_advanced_toggle.click()
         self.assertTrue(window.local_threads.isVisibleTo(window.local_options))
+        self.assertTrue(window.local_device.isVisibleTo(window.local_options))
         self.assertEqual(conf["local_threads"], 0)
         window.local_advanced_toggle.click()
         self.assertFalse(window.local_threads.isVisibleTo(window.local_options))
@@ -3349,8 +3378,12 @@ class LocalModels(DikteTest):
         self.path("bin/whisper/installed.json").write_text(json.dumps(
             {"tag": "v1.9.3", "binary": str(binary)}))
         self.patch_attr(ggml.shutil, "which", lambda name: None)
-        box = self.window(cfg.Config()).local_whisper
-        self.assertTrue(box.install_button.isVisibleTo(box))
+        window = self.window(cfg.Config())
+        box = window.local_whisper
+        # A thing that works is under Advanced, not among the choices.
+        self.assertFalse(box.install_button.isVisibleTo(window))
+        window.local_advanced.set_expanded(True)
+        self.assertTrue(box.install_button.isVisibleTo(window.local_advanced))
         self.assertEqual(box.install_button.text(), t("Download again"))
 
     def test_a_system_copy_is_not_offered_for_download(self):
@@ -3434,14 +3467,48 @@ class Round6(Settings):
         it has something to say it is laid out in its row, not drawn loose
         over the card's border."""
         window = self.window(self.config(assistant_provider="claude"))
-        form = window.assistant_how_form
-        row, _role = form.getWidgetPosition(window.assistant_found)
-        self.assertTrue(window.assistant_found.text())
-        self.assertTrue(form.isRowVisible(row))
+        found = window.assistant_found
+        self.assertTrue(found.text())
+        self.assertFalse(found.isHidden())
+        # Right under the box it is about, in the same column.
+        self.assertIs(found.parentWidget(), window.assistant_provider.parentWidget())
         window._select_data(window.assistant_provider, "openrouter")
-        self.assertFalse(form.isRowVisible(row))
+        self.assertTrue(found.isHidden())
         # A chat provider's "runs no commands here" is its tooltip, not a line.
         self.assertIn("no local command execution", window.assistant_provider.toolTip())
+
+    def test_a_key_waiting_for_install_is_not_an_edit(self):
+        """Install stores the combination by itself, so Apply has nothing to
+        say about it; an ordinary edit beside it still counts."""
+        window = self.window(self.config())
+        box = window._shortcut_rows["pause"][0]
+        with mock.patch.object(settings_ui.hotkey, "installs_shortcuts", return_value=True), \
+                mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value=""):
+            box.setCurrentText("Ctrl+Alt+P")
+            self.assertFalse(window.apply_button.isEnabled())
+            window.audio_cues.toggle()
+            self.assertTrue(window.apply_button.isEnabled())
+            window.audio_cues.toggle()
+            self.assertFalse(window.apply_button.isEnabled())
+
+    def test_a_key_taken_away_is_an_edit(self):
+        window = self.window(self.config(shortcut="Ctrl+Space"))
+        with mock.patch.object(settings_ui.hotkey, "installs_shortcuts", return_value=True), \
+                mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value=""):
+            window._shortcut_rows["toggle"][0].setCurrentText("")
+            self.assertTrue(window.apply_button.isEnabled())
+
+    def test_every_page_name_fits_the_sidebar(self):
+        for language in ("en", "tr"):
+            with self.subTest(language=language):
+                window = self.window(self.config(language=language))
+                window.resize(940, 700)
+                window.show()
+                for _ in range(3):
+                    _app.processEvents()
+                self.assertLessEqual(window.nav.sizeHintForColumn(0),
+                                     window.nav.viewport().width())
+                window.close()
 
     def test_one_label_column_per_page(self):
         window = self.window(self.config())
@@ -3594,6 +3661,20 @@ class ColumnsGrid(DikteTest):
         tops = [box.y() for box in (a, c, b, d)]
         self.assertEqual(tops, sorted(tops))
         self.assertEqual(len({box.x() for box in (a, b, c, d)}), 1)
+
+
+class ClosedCombo(DikteTest):
+    def test_a_text_in_parts_loses_whole_parts(self):
+        metrics = QLabel().fontMetrics()
+        text = widgets.meta_line("Whisper Large v3 Turbo", "downloaded", "recommended")
+        whole = metrics.horizontalAdvance(text)
+        fitted = widgets.ElidedCombo.fitted
+        self.assertEqual(fitted(text, metrics, whole + 2), text)
+        self.assertEqual(fitted(text, metrics, whole - 4),
+                         widgets.meta_line("Whisper Large v3 Turbo", "downloaded"))
+        name = metrics.horizontalAdvance("Whisper Large v3 Turbo")
+        self.assertEqual(fitted(text, metrics, name + 2), "Whisper Large v3 Turbo")
+        self.assertTrue(fitted(text, metrics, name - 10).endswith("\u2026"))
 
 
 class SpanUnlabelled(DikteTest):

@@ -171,8 +171,6 @@ class AnswerWindow(QDialog):
         self.problem.setVisible(False)
         layout.addWidget(self.problem)
 
-        row = QHBoxLayout()
-        row.addStretch(1)
         self.apply_button = QPushButton(t("Replace selection"))
         self.apply_button.setObjectName("primary")
         self.apply_button.setToolTip(t(
@@ -185,6 +183,8 @@ class AnswerWindow(QDialog):
         # Cancel where there is an edit to throw away; a plain reply has
         # nothing to cancel, only a window to close.
         editable = bool(can_apply and apply_fn)
+        if not editable:
+            self.copy_button.setObjectName("primary")
         self.cancel_button = QPushButton(t("Cancel") if editable else t("Close"))
         if editable:
             self.cancel_button.setToolTip(t("Closes this and leaves the original text alone."))
@@ -196,8 +196,8 @@ class AnswerWindow(QDialog):
             # clipboard or Apply.
             button.setAutoDefault(False)
             button.setDefault(False)
-            row.addWidget(button)
-        layout.addLayout(row)
+        layout.addLayout(widgets.dialog_buttons(
+            self.cancel_button, self.copy_button, self.apply_button))
         # The window itself holds the focus when it opens, so stray typing
         # reaches neither the rewrite nor a button. A click goes anywhere,
         # and Escape still cancels, which leaves everything as it was.

@@ -8,7 +8,6 @@ saves is exactly what Settings would have saved, and the full form stays one
 link away.
 """
 
-import re
 import threading
 
 from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
@@ -47,19 +46,8 @@ def service_name(name):
     return t(cfg.TRANSCRIBERS[name].service)
 
 
-def friendly_model(name):
-    """A whisper file as people call the model: "ggml-large-v3-turbo-q5_0.bin"
-    is "Whisper Large v3 Turbo". The quantisation and the file are left to
-    the tooltip and the Advanced part."""
-    stem = re.sub(r"\.bin$", "", name or "")
-    stem = re.sub(r"^ggml-", "", stem)
-    stem = re.sub(r"-(q\d[\w]*|f16|f32)$", "", stem, flags=re.IGNORECASE)
-    english = stem.endswith(".en")
-    stem = stem.removesuffix(".en")
-    words = [word if re.fullmatch(r"v\d+", word) else word.capitalize()
-             for word in stem.split("-") if word]
-    title = " ".join(["Whisper"] + words) if words else name
-    return t("{model} (English)", model=title) if english else title
+# The model's own name; its file is left to the tooltip and to Advanced.
+friendly_model = ggml.model_title
 
 
 def rough_size(count):
@@ -122,26 +110,21 @@ class SetupDialog(QDialog):
             self._cloud(column)
         else:
             self._local(column)
-        buttons = QHBoxLayout()
         self.full = QPushButton(t("All model settings"))
         self.full.setObjectName("link")
         self.full.setCursor(Qt.CursorShape.PointingHandCursor)
         self.full.setAutoDefault(False)
         self.full.clicked.connect(self._open_full)
-        buttons.addWidget(self.full)
-        buttons.addStretch(1)
         cancel = QPushButton(t("Cancel"))
         cancel.setAutoDefault(False)
         cancel.clicked.connect(self.reject)
-        buttons.addWidget(cancel)
         self.go = QPushButton(t("Save and start") if route == "cloud"
                               else t("Download and use"))
         self.go.setObjectName("primary")
         self.go.setAutoDefault(False)
         self.go.clicked.connect(self._save_cloud if route == "cloud" else self._local_next)
-        buttons.addWidget(self.go)
         column.addSpacing(6)
-        column.addLayout(buttons)
+        column.addLayout(widgets.dialog_buttons(cancel, self.go, link=self.full))
         self._checked.connect(self._on_checked)
         self.setMinimumWidth(520)
         # After every widget exists: filling the key in calls _sync, which
@@ -349,7 +332,7 @@ class SetupDialog(QDialog):
         self.cleanup_keep = QCheckBox()
         self.cleanup_keep.setChecked(True)
         self.cleanup_keep.setToolTip(t(
-            "Cleanup can be set up on this computer later, under Models in Settings."))
+            "Cleanup can be set up on this computer later, in Settings."))
         self.cleanup_keep.toggled.connect(self._show_privacy)
         column.addWidget(self.cleanup_keep)
 

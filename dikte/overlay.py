@@ -18,6 +18,7 @@ NOTE_HEIGHT = 18   # a line under a recording that says what came with it
 NOTE_LINES = 2     # how many of them a note may take before it is elided
 MIN_WIDTH = 210
 MAX_WIDTH = 460
+ERROR_HEIGHT = 58   # a failure's two lines
 MARGIN = 28
 GAP = 10        # between two indicators sharing a corner
 FOLLOW_EVERY = 8   # ticks between two looks for the pointer: about four a second
@@ -126,6 +127,8 @@ class Overlay(QWidget):
         self.state = "idle"
         self.message = ""
         self.note = ""   # a line under a recording; see set_note
+        # Under a failure's title: why, and what can be done about it.
+        self.reason = self.remedy = ""
         self.levels = [0.0] * BARS
         self.levels2 = [0.0] * BARS   # the other side, while a meeting records
         self.seconds = 0.0
@@ -242,13 +245,16 @@ class Overlay(QWidget):
         """Finished, but something the user should know about went wrong."""
         self._finish("warning", message, msec)
 
-    def show_error(self, message, msec=6000):
-        self._finish("error", message, msec)
+    def show_error(self, message, msec=6000, title="", remedy=""):
+        """A failure. With a `title` (what failed) the message goes under it,
+        smaller, followed by the `remedy`, which is never the part cut off."""
+        self._finish("error", title or message, msec, message if title else "", remedy)
 
-    def _finish(self, state, message, msec):
+    def _finish(self, state, message, msec, reason="", remedy=""):
         """An outcome always shows, even one that was told to be quiet: waving
         the progress away asks not to be watched, not to be kept in the dark."""
         self.muted = False
+        self.reason, self.remedy = reason, remedy
         self.state = state
         self.message = message
         self._appear()
@@ -334,7 +340,10 @@ class Overlay(QWidget):
         if self.paused and self.state in LIVE:
             name = t("Paused")
         description = self.message or self.note
-        if name and description and self.state not in LIVE:
+        if self._explained:
+            # The title is the state already.
+            name = f"{self.message}. {self.reason} {self.remedy}".strip()
+        elif name and description and self.state not in LIVE:
             name = f"{name}. {description}"
         if self.accessibleDescription() != description:
             self.setAccessibleDescription(description)
@@ -383,8 +392,12 @@ class Overlay(QWidget):
         else:
             metrics = QFontMetrics(self._label_font())
             extra = 76 + (18 if self._can_dismiss else 0)
-            width = max(MIN_WIDTH,
-                        min(MAX_WIDTH, metrics.horizontalAdvance(self.message) + extra))
+            wanted = metrics.horizontalAdvance(self.message)
+            if self._explained:
+                wanted = max(wanted, QFontMetrics(self._note_font()).horizontalAdvance(
+                    f"{self.reason} {self.remedy}".strip()))
+                height = ERROR_HEIGHT
+            width = max(MIN_WIDTH, min(MAX_WIDTH, wanted + extra))
         self.resize(width, height)
 
     def _screen(self):
@@ -506,10 +519,17 @@ class Overlay(QWidget):
                 self._draw_time(painter)
             if self.note:
                 self._draw_note(painter)
+        elif self._explained:
+            self._draw_failure(painter)
         else:
             self._draw_message(painter)
             if self._can_dismiss:
                 self._draw_dismiss(painter)
+
+    @property
+    def _explained(self):
+        """A failure with its reason on a line of its own."""
+        return self.state == "error" and bool(self.reason)
 
     @property
     def _held(self):
@@ -561,6 +581,7 @@ class Overlay(QWidget):
         else:
             # A warning or an error: the app's own glyph in a tinted circle,
             # the badge the same notice wears inside the windows.
+            cy = self.height() / 2
             self._draw_badge(painter, cx, cy, "warning" if self.state == "warning" else "failed",
                              QColor(accent))
 
@@ -678,6 +699,24 @@ class Overlay(QWidget):
         painter.drawText(
             box, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), text
         )
+
+    def _draw_failure(self, painter):
+        """What failed, and under it why and what to do about it."""
+        left, room = 46, self.width() - 60
+        flags = int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        title, note = QFontMetrics(self._label_font()), QFontMetrics(self._note_font())
+        top = (self.height() - title.height() - note.height() - 2) / 2
+        painter.setFont(self._label_font())
+        painter.setPen(self.colors["text"])
+        painter.drawText(QRectF(left, top, room, title.height()), flags,
+                         title.elidedText(self.message, Qt.TextElideMode.ElideRight, room))
+        remedy = f" {self.remedy}" if self.remedy else ""
+        # A long reason gives way; the way out of it stays whole.
+        text = note.elidedText(self.reason, Qt.TextElideMode.ElideRight,
+                               max(0, room - note.horizontalAdvance(remedy))) + remedy
+        painter.setFont(self._note_font())
+        painter.setPen(self.colors["muted"])
+        painter.drawText(QRectF(left, top + title.height() + 2, room, note.height()), flags, text)
 
     def _note_lines(self):
         """The note broken at words to fit the widest indicator, NOTE_LINES at

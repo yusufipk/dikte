@@ -110,6 +110,8 @@ def fill(conf):
     for row in samples.MEETINGS:
         cfg.save_meeting(row)
     row = samples.MEETINGS[-1]
+    # The one that failed keeps its recording, which is what it is tried from.
+    make_wav(cfg.meeting_paths(samples.MEETINGS[2]["base"])[1], tone(0.2))
     cfg.meeting_paths(row["base"])[0].write_text(meeting.build_document(
         row["title"], row["ts"], row["duration"], samples.MINUTES, samples.MEETING_TRANSCRIPT),
         encoding="utf-8")
@@ -264,6 +266,7 @@ def home_screens(app):
     yield "meeting-opened", home.findChildren(QDialog)[-1], (680, 560)
     settings.minutes_list.setCurrentRow(1)
     yield "meeting-failed", home, HOME
+    yield "meeting-failed-wide", home, DESKTOP
     settings.minutes_list.setCurrentItem(None)
     controller.meeting_state, controller.recording = "recording", True
     app.indicator.levels, app.indicator.levels2 = wave(0.4), wave(1.7)
@@ -273,7 +276,9 @@ def home_screens(app):
     yield "meeting-recording-wide", home, DESKTOP
     controller.meeting_state, controller.recording = "working", False
     controller.meeting_message = t("Writing the meeting up…")
+    home._meeting_since = time.monotonic() - 12
     yield "meeting-busy", home, HOME
+    yield "meeting-busy-wide", home, DESKTOP
     controller.meeting_state = "idle"
 
     home.show_mode("ask")
@@ -404,6 +409,12 @@ def local_screens(app):
     app.settings.show_page("api")
     yield "settings-api-local", app.settings, (940, None)
     yield "settings-api-local-wide", app.settings, (DESKTOP[0], None)
+    app.settings.local_advanced.set_expanded(True)
+    yield "settings-api-local-expanded", app.settings, (940, None)
+    app.settings.local_advanced.set_expanded(False)
+    app.settings.show_page("editing")
+    yield "settings-editing-local", app.settings, (940, None)
+    yield "settings-editing-local-wide", app.settings, (DESKTOP[0], None)
 
 
 def overlay_screens(app):
@@ -439,7 +450,8 @@ def overlay_screens(app):
         yield still("overlay-done", bar)
         bar.show_warning(t("Cleanup failed. Pasted the raw text."))
         yield still("overlay-warning", bar)
-        bar.show_error(t("No answer for {seconds} s.", seconds=60))
+        bar.show_error(t("No answer for {seconds} s.", seconds=60), title=t("Dictation failed"),
+                       remedy=t("Try again from History."))
         yield still("overlay-error", bar)
         asking.show_recording(asking=True)
         asking.set_note(t("Selected ({count} characters): {preview}", count=len(samples.SELECTION),

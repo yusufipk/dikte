@@ -665,7 +665,6 @@ TR = {
 
     # --- settings: the agent ------------------------------------------------
     "Agent": "Ajan",
-    "How it runs": "Nasıl çalışıyor",
     "Runs on": "Şunun üstünde çalışır",
     "More thinking is slower, and you are standing in front of the screen while "
     "it happens. Worth it for a job that has to be worked out rather than "
@@ -768,7 +767,6 @@ TR = {
     "Meeting recorded, writing it up…": "Toplantı kaydedildi, tutanak çıkarılıyor…",
     "Meeting written up: {title}": "Tutanak hazır: {title}",
     "Dikte: the meeting is written up": "Dikte: tutanak hazır",
-    "Meeting failed: {error}": "Toplantı başarısız: {error}",
     "Dikte: the meeting could not be written up": "Dikte: tutanak çıkarılamadı",
     "{error}\n\nThe recording has been kept. Settings → Minutes can try again.":
         "{error}\n\nSes kaydı duruyor. Ayarlar → Tutanaklar üzerinden yeniden "
@@ -826,8 +824,6 @@ TR = {
 
     # --- settings: meeting --------------------------------------------------
     "Minutes": "Tutanaklar",
-    "Custom server and local models use the targets set under Models.":
-        "Özel sunucu ve yerel modeller, Modeller sekmesinde seçilen hedefleri kullanır.",
     "Thinking (this machine)": "Düşünme (bu bilgisayar)",
     "Sound": "Ses",
     "Same as dictation": "Diktedekiyle aynı",
@@ -906,7 +902,6 @@ TR = {
     "waiting to be written up": "tutanak bekliyor",
     "transcript ready, minutes missing": "transkript hazır, tutanak eksik",
     "failed": "başarısız",
-    "Nothing has been written yet.": "Henüz bir şey yazılmadı.",
     "Done: {title}": "Bitti: {title}",
     "This one is being written up right now.": "Bunun tutanağı şu anda çıkarılıyor.",
     "Delete this meeting, its minutes and its recording?":
@@ -979,7 +974,6 @@ TR = {
     "Starting the download…": "İndirme başlatılıyor…",
     "Downloading: {done} of {total}{share}": "İndiriliyor: {done} / {total}{share}",
     "Download stopped.": "İndirme durduruldu.",
-    "Ready: {name}.": "Hazır: {name}.",
     "Nothing downloaded yet.": "Henüz bir şey indirilmedi.",
     "{name} has not been downloaded yet.": "{name} henüz indirilmedi.",
     "{name} is here, but the program above is not. Download it first.":
@@ -992,7 +986,6 @@ TR = {
     "not downloaded": "indirilmedi",
     "recommended": "önerilen",
     "{bits}-bit": "{bits} bit",
-    "English only": "yalnızca İngilizce",
     "All": "Tümü",
     "Everything ggml-org publishes, including the models that are too big to "
     "run here and the ones that are not for cleaning up text.":
@@ -1395,7 +1388,6 @@ TR = {
         "Telefon yalnızca Türkçe ve İngilizce bilir, kendi dilinde kalır.",
     "OK": "Tamam",
     "Models": "Modeller",
-    "Editing": "Düzenleme",
     "Bottom left": "Sol alt",
     "Bottom right": "Sağ alt",
     "Top left": "Sol üst",
@@ -1457,7 +1449,6 @@ TR = {
     "Appearance": "Görünüm",
     "Recording indicator": "Kayıt göstergesi",
     "Other connections": "Diğer bağlantılar",
-    "Other connections ({count} set)": "Diğer bağlantılar ({count} ayarlı)",
     "{binary} was not found on your PATH.": "{binary} PATH üzerinde bulunamadı.",
     "Wear headphones if you can.": "Mümkünse kulaklık tak.",
     "Through speakers your microphone hears the other side as well, and "
@@ -1505,7 +1496,6 @@ TR = {
     "Record again": "Yeniden kaydet",
     "Check connection": "Bağlantıyı kontrol et",
     "Opens the Models page of the settings.": "Ayarların Modeller sayfasını açar.",
-    "Transcription failed": "Yazıya dökme başarısız",
     "The recording was kept, so it can be tried again.":
         "Kayıt saklandı, yeniden denenebilir.",
     "Recording unavailable. Record it again, or check the connection if this "
@@ -1596,7 +1586,7 @@ TR = {
     "Recording now": "Şu an kaydediliyor",
     "Ask by voice; the conversation shows here.":
         "Sesle sor; konuşma burada görünür.",
-    "Transcription failed. {reason}": "Yazıya dökme başarısız oldu. {reason}",
+    "Transcription failed. {reason}": "Yazıya çevrilemedi. {reason}",
     "{model} (default)": "{model} (varsayılan)",
     "Assistant request failed": "Asistan isteği başarısız oldu",
     "Dictation failed": "Dikte başarısız oldu",
@@ -1611,7 +1601,6 @@ TR = {
     "Paste your key (optional)": "Anahtarını yapıştır (isteğe bağlı)",
     "Active profile": "Etkin profil",
     "Saved rules (not used on this desktop)": "Kayıtlı kurallar (bu masaüstünde kullanılmıyor)",
-    "Edit {name}": "{name} profilini düzenle",
     "When nothing else matches": "Başka hiçbiri eşleşmezse",
     "Chosen by hand": "Elle seçilir",
     "All model settings": "Bütün model ayarları",
@@ -1664,8 +1653,6 @@ TR = {
     "{model} (English)": "{model} (İngilizce)",
     "Recommended": "Önerilen",
     "The model this computer runs best.": "Bu bilgisayarın en iyi çalıştırdığı model.",
-    "Cleanup can be set up on this computer later, under Models in Settings.":
-        "Temizleme daha sonra Ayarlar'daki Modeller sayfasından bu bilgisayarda kurulabilir.",
     "Downloaded": "İndirildi",
     "Download {size}": "İndirme: {size}",
     "needs about {size} of memory": "yaklaşık {size} bellek ister",
@@ -1694,8 +1681,6 @@ TR = {
     "Pick automatically": "Otomatik seç",
     "{service} rejected this key. Check the key.":
         "{service} bu anahtarı reddetti. Anahtarı kontrol et.",
-    "Fast, needs an API key.":
-        "Hızlıdır, bir API anahtarı ister.",
     "Free, your voice stays here.":
         "Ücretsizdir, sesin burada kalır.",
     "starts and stops dictation in any program": "her programda dikteyi başlatır ve durdurur",
@@ -1722,4 +1707,31 @@ TR = {
     "Select an entry to read it.": "Okumak için bir kayıt seç.",
     "Copy the whole entry": "Kaydın tamamını kopyala",
     "{count} entries": "{count} kayıt",
+    "Fast; needs a key you get from the service.":
+        "Hızlıdır, hizmetten alacağın bir anahtar ister.",
+    "is not installed yet; works after you log in again":
+        "henüz kurulmadı, yeniden oturum açınca çalışır",
+    "Cleanup can be set up on this computer later, in Settings.":
+        "Temizleme daha sonra Ayarlar'dan bu bilgisayarda kurulabilir.",
+    "Custom server and local models use the targets set for cleanup.":
+        "Özel sunucu ve yerel modeller, temizleme için seçilen hedefleri kullanır.",
+    "Connection": "Bağlantı",
+    "Dictionary and cleanup": "Sözlük ve temizleme",
+    "New profile": "Yeni profil",
+    "Permission: {permission}": "İzin: {permission}",
+    "1 meeting": "1 toplantı",
+    "{count} meetings": "{count} toplantı",
+    "New meeting": "Yeni toplantı",
+    "writing the minutes": "tutanak çıkarılıyor",
+    "You can close this window; the minutes will show up here.":
+        "Bu pencereyi kapatabilirsin, tutanak burada görünecek.",
+    "The recording is kept.": "Kayıt duruyor.",
+    "The recording is gone.": "Kayıt artık yok.",
+    "The minutes have not been written yet.": "Tutanak henüz çıkarılmadı.",
+    "The minutes could not be written.": "Tutanak çıkarılamadı.",
+    "The meeting failed": "Toplantı başarısız oldu",
+    "The meeting failed. {reason}": "Toplantı başarısız oldu. {reason}",
+    "Try again from the Meeting tab.": "Toplantı sekmesinden tekrar dene.",
+    "The assistant failed": "Asistan başarısız oldu",
+    "Try again from History.": "Geçmişten tekrar dene.",
 }

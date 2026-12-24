@@ -1,5 +1,6 @@
 """Settings window."""
 
+import collections
 import copy
 import functools
 import os
@@ -62,7 +63,7 @@ CORNER_LABELS = {"bottom-left": "Bottom left", "bottom-right": "Bottom right",
 PAGES = [
     ("general", "General", "General", "general"),
     ("api", "Models", "Models", "key"),
-    ("editing", "Editing", "Editing", "edit"),
+    ("editing", "Dictionary and cleanup", "Dictionary and cleanup", "edit"),
     ("profiles", "Profiles", "Profiles", "profile"),
     ("assistant", "Assistant", "Assistant", "sparkle"),
     ("meeting", "Meeting", "Meeting", "meeting"),
@@ -79,7 +80,8 @@ PAGE_GUTTER = 20
 # one before it whatever is on it; the ones with more to show go to two
 # columns before they reach it.
 PAGE_WIDTH = 1240
-# The sidebar with its labels, and the window width under which they go.
+# The sidebar with its labels (wider if one of them needs it), and the window
+# width under which they go.
 SIDEBAR_WIDTH = 168
 COMPACT_BELOW = 700
 
@@ -386,8 +388,16 @@ class LocalModelBox(QGroupBox):
 
     changed = pyqtSignal()
     program_changed = pyqtSignal()
+    # The publisher chosen under `details` has nothing that runs here.
+    stuck = pyqtSignal()
 
-    def __init__(self, program, title, models, model_path, repos=None, parent=None):
+    def __init__(self, program, title, models, model_path, repos=None, parent=None,
+                 details=None):
+        """`details` is a form elsewhere (a section's Advanced) for the rows
+        that explain rather than ask: the program and its version, this
+        machine, the publisher. The program comes back over the model while
+        it is missing or something is wrong with it. Without `details`,
+        everything is in the box."""
         super().__init__(title, parent)
         self.program = program
         self.custom_binary = ""  # UI draft; only Save writes the configuration.
@@ -428,12 +438,24 @@ class LocalModelBox(QGroupBox):
         self.program_label = WrappedLabel()
         self.install_button = QPushButton(t("Download"))
         self.install_button.clicked.connect(self._install_program)
-        form.addRow(t("Speech engine") if program is ggml.WHISPER else t("Program"),
-                    self._side_by_side(self.program_label, self.install_button))
+        self.details = details
+        more = self._more = form if details is None else details
+        self._program_row = self._side_by_side(self.program_label, self.install_button)
+        # The two places the program's row is shown in, the box's own first.
+        self._program_slots = []
+        for place in (form,) if details is None else (form, more):
+            slot = QWidget()
+            inside = QVBoxLayout(slot)
+            inside.setContentsMargins(0, 0, 0, 0)
+            place.addRow(t("Speech engine") if program is ggml.WHISPER else t("Program"), slot)
+            self._program_slots.append((place, slot))
+        self._program_slots[0][1].layout().addWidget(self._program_row)
+        self._program_error = ""
+        self._details_shown = True
 
         self.automatic_button = QPushButton(t("Use automatic selection"))
         self.automatic_button.clicked.connect(self._use_automatic_program)
-        form.addRow("", self.automatic_button)
+        more.addRow("", self.automatic_button)
 
         # What the model rows are judged against, said out loud. Without it,
         # "too big for this machine" and the recommendation above the list are
@@ -443,8 +465,9 @@ class LocalModelBox(QGroupBox):
             t("A model may take half of this memory, less a gigabyte for the "
               "context around the weights. Anything past that is marked too "
               "big; it may still load, on a machine with nothing else open."))
-        form.addRow(t("This machine"), self.machine_label)
+        more.addRow(t("This machine"), self.machine_label)
         self._show_machine()
+        self._detail_rows = [self.machine_label]
 
         if self._repos is not None:
             self.repo = QComboBox()
@@ -455,7 +478,7 @@ class LocalModelBox(QGroupBox):
             # Forty repository ids is not a choice anybody can make. The few
             # that were picked for this job are what the box holds until
             # somebody asks for the rest.
-            self.every_repo = QCheckBox(t("All"))
+            self.every_repo = QCheckBox(t("Show all"))
             self.every_repo.setToolTip(
                 t("Everything ggml-org publishes, including the models that "
                   "are too big to run here and the ones that are not for "
@@ -465,8 +488,9 @@ class LocalModelBox(QGroupBox):
             # shape of the weights, and says nothing about whether it is the
             # one to click: the (i) beside it does, for those with a note.
             self.repo_note = widgets.InfoIcon("", topic=t("Publisher"))
-            form.addRow(t("Publisher"),
-                        self._side_by_side(self.repo, self.repo_note, self.every_repo))
+            publisher = self._side_by_side(self.repo, self.repo_note, self.every_repo)
+            more.addRow(t("Publisher"), publisher)
+            self._detail_rows.append(publisher)
 
         self.model = QComboBox()
         widgets.ElidedCombo(self.model)
@@ -488,13 +512,13 @@ class LocalModelBox(QGroupBox):
         self.download_button.clicked.connect(self._download)
         self.delete_button = QPushButton(t("Delete"))
         self.delete_button.clicked.connect(self._delete)
-        form.addRow(t("Model"), self._side_by_side(self.model,
-                                                   self.download_button,
-                                                   self.delete_button))
+        for button in (self.download_button, self.delete_button):
+            button.setProperty("trailing", True)
+        self.status = widgets.StatusLine()
+        # One of the two buttons at a time, whichever the model needs.
+        form.addRow(t("Model"), widgets.under(self._side_by_side(
+            self.model, self.download_button, self.delete_button), self.status))
         self.model.currentIndexChanged.connect(self._model_changed)
-
-        self.status = widgets.StatusLine(muted=False)
-        form.addRow(self.status)
 
         self._listed.connect(self._on_listed)
         self._progress.connect(self._on_progress)
@@ -574,6 +598,30 @@ class LocalModelBox(QGroupBox):
                 self._fill_repos(self.repository())
             self._fetch_models(self.repository())
 
+    def show_details(self, shown):
+        """The rows this box has in its section's Advanced, shown or not."""
+        self._details_shown = shown
+        if self.details is not None:
+            self._place_program()
+
+    def _place_program(self):
+        """The program's row over the model while it needs attention, under
+        Advanced once it is a fact like the others."""
+        if self.details is None:
+            return
+        wanting = (bool(self._program_error) or not self._program_path()
+                   or not self.install_button.isEnabled())
+        for index, (form, slot) in enumerate(self._program_slots):
+            here = (index == 0) == wanting
+            if here:
+                slot.layout().addWidget(self._program_row)
+                self._program_row.show()
+            form.setRowVisible(slot, here and (index == 0 or self._details_shown))
+        self.details.setRowVisible(self.automatic_button,
+                                   self._details_shown and bool(self.custom_binary))
+        for row in self._detail_rows:
+            self.details.setRowVisible(row, self._details_shown)
+
     def _use_automatic_program(self):
         self.custom_binary = ""
         self._show_program()
@@ -587,8 +635,11 @@ class LocalModelBox(QGroupBox):
     def _show_program(self):
         # The row, not just the button: a hidden button in a visible row
         # still leaves a row's worth of gap under the program.
-        self.form.setRowVisible(self.automatic_button, bool(self.custom_binary))
+        self._more.setRowVisible(self.automatic_button,
+                                 self._details_shown and bool(self.custom_binary))
+        self._program_error = ""
         path = self._program_path()
+        self._place_program()
         installed = ggml.installed_program(self.program)
         # Installed and selected are independent: a download never changes an
         # explicit override, and automatic resolution still prefers PATH.
@@ -836,25 +887,42 @@ class LocalModelBox(QGroupBox):
             marks = [t("not downloaded")]
         else:
             marks = [ggml.human_size(item.size)]
-        # `q5_1`, `Q4_K_M`, `MXFP4`, `BF16`: four spellings of the same thing
-        # in one list, and the number is the whole of what any of them says. A
-        # whisper file with no mark at all is the full 16-bit model, which is
-        # the one convention here that a name does not carry.
-        bits = ggml.bit_depth(name) or (16 if self.program is ggml.WHISPER
-                                        else 0)
-        if bits:
-            marks.append(t("{bits}-bit", bits=bits))
-        if ggml.ENGLISH_ONLY in name:
-            marks.append(t("English only"))
-        # The verdicts last, after everything the row is: what to do about the
-        # row rather than what it holds.
+        # Before the weights, so a box too narrow for the row loses those
+        # rather than the verdict.
         if item is not None and not here and not ggml.fits(item.size):
             marks.append(t("too big for this machine"))
         if name == best:
             marks.append(t("recommended"))
-        self.model.addItem(f"{name}  ({', '.join(marks)})", name)
-        self.model.setItemData(self.model.count() - 1, item,
-                               Qt.ItemDataRole.UserRole + 1)
+        # The same model in more than one size: `q5_1`, `Q4_K_M`, `MXFP4` and
+        # `BF16` are four spellings of one thing, and the number is the whole
+        # of what any of them says. Only where two files share even that does
+        # the row name the file's own mark.
+        title, bits = self._naming(name)
+        if self._names[title] > 1 and bits:
+            if self._names[title, bits] > 1:
+                mark = re.search(r"[-.](\w+)\.\w+$", name)
+                marks.append(mark.group(1) if mark else t("{bits}-bit", bits=bits))
+            else:
+                marks.append(t("{bits}-bit", bits=bits))
+        self.model.addItem(widgets.meta_line(title, *marks), name)
+        row = self.model.count() - 1
+        self.model.setItemData(row, item, Qt.ItemDataRole.UserRole + 1)
+        self.model.setItemData(row, name, Qt.ItemDataRole.ToolTipRole)
+
+    def _naming(self, name):
+        """What `name` is called and how many bits its weights have. A
+        whisper file with no mark at all is the full 16-bit model, the one
+        convention here that a name does not carry."""
+        return (ggml.model_title(name),
+                ggml.bit_depth(name) or (16 if self.program is ggml.WHISPER else 0))
+
+    def _count_names(self, names):
+        """How many different files share a title, and a title and a size."""
+        self._names = collections.Counter()
+        for name in set(names):
+            title, bits = self._naming(name)
+            self._names[title] += 1
+            self._names[title, bits] += 1
 
     def _first_model(self):
         """The first row that is a model rather than a heading."""
@@ -875,6 +943,8 @@ class LocalModelBox(QGroupBox):
         self.model.blockSignals(True)
         self.model.clear()
         listed = set()
+        self._count_names([self._model_path(item.name).name for item in items]
+                          + list(self._on_disk()) + ([wanted] if wanted else []))
         for heading, group in self._sections(items, best):
             if heading:
                 self._add_heading(heading)
@@ -914,6 +984,7 @@ class LocalModelBox(QGroupBox):
     def _install_program(self):
         self.install_button.setEnabled(False)
         self.program_label.setText(t("Downloading…"))
+        self._place_program()
 
         def work():
             try:
@@ -933,6 +1004,8 @@ class LocalModelBox(QGroupBox):
             self.program_label.setText(
                 self.program_label.text() + "\n" +
                 t("Download failed: {error}", error=error))
+            self._program_error = error
+            self._place_program()
         # The model line says whether the program is here, so installing one
         # changes what it should read.
         self._refresh_buttons()
@@ -1048,9 +1121,12 @@ class LocalModelBox(QGroupBox):
         # a button that can only do nothing is worse than one that is out.
         item = self._current_item()
         self.delete_button.setEnabled(here and not self._downloading)
+        self.delete_button.setVisible(self.delete_button.isEnabled())
         self.download_button.setText(t("Stop") if self._downloading else t("Download"))
         self.download_button.setEnabled(self._downloading or (item is not None
                                                               and not here))
+        self.download_button.setVisible(self.download_button.isEnabled())
+        title = ggml.model_title(name) if name else ""
         if self._downloading:
             return
         if not name and self._repos is not None and self._answered \
@@ -1065,6 +1141,7 @@ class LocalModelBox(QGroupBox):
                   "are split across files, larger than {cap}, or pieces of a "
                   "model rather than one. Choose another publisher.",
                   repo=self.repository(), cap=ggml.human_size(ggml.GGUF_MAX_BYTES)))
+            self.stuck.emit()
         elif not name:
             self.status.setText(t("Nothing downloaded yet."))
         elif here and not self._program_path():
@@ -1074,14 +1151,15 @@ class LocalModelBox(QGroupBox):
                              t("{name} is here, but the program above is "
                                "not. Download it first.", name=name))
         elif here:
-            self.status.setText(t("Ready: {name}.", name=name))
+            # The row says it is downloaded; that it works needs no line.
+            self.status.set()
         elif item is None:
             self.status.warn(t("Not available from this publisher. Pick another model."),
                              t("{name} is not on this machine and this "
                                "publisher does not offer it. Choose another "
                                "model, or another publisher.", name=name))
         else:
-            self.status.setText(t("{name} has not been downloaded yet.", name=name))
+            self.status.setText(t("{name} has not been downloaded yet.", name=title))
 
 
 # Kept under its old name for the callers that import it from here.
@@ -1222,6 +1300,8 @@ class SettingsWindow(QDialog):
     # The history or the minutes went from having rows to show to having none,
     # or back.
     lists_changed = pyqtSignal()
+    # The minutes reader shows something else, or offers other actions on it.
+    minutes_shown = pyqtSignal()
 
     def _sources_once(self):
         """One device listing per window build, shared by every combo.
@@ -1265,7 +1345,6 @@ class SettingsWindow(QDialog):
         # global shortcuts. One dictionary is what lets install, remove and the
         # status line be written once instead of once per key.
         self._shortcut_rows = {}
-        self._shortcut_forms = {}
         self._shortcut_tips = {}
         self._shortcut_buttons = {}
         # Each provider keeps its own transcription model, so switching the
@@ -1432,6 +1511,22 @@ class SettingsWindow(QDialog):
                 # The same short width as the selects: two widths per page,
                 # full or short, rather than one per kind of control.
                 box.setFixedWidth(max(widgets.SELECT_WIDTH, box.minimumWidth()))
+            holder = box.parentWidget()
+            if holder is not None and holder.property("under"):
+                # With a line under it the box is in a column of its own.
+                holder.layout().setAlignment(box, Qt.AlignmentFlag.AlignLeft)
+        # The buttons at the right end of a field are one width, so the
+        # fields before them all end at the same x too.
+        trailing = [button for button in self.tabs.findChildren(QAbstractButton)
+                    if button.property("trailing")]
+        width = 0
+        for button in trailing:
+            button.ensurePolished()
+            width = max(width, button.sizeHint().width())
+        # A place two buttons take turns in keeps that width with neither.
+        for part in trailing + [slot for slot in self.tabs.findChildren(QWidget)
+                                if slot.property("turns")]:
+            part.setFixedWidth(width)
         # The stylesheet's padding does not reach the editor inside a spin
         # box, so its text would sit against the frame while every combo and
         # line edit beside it starts 7 px in.
@@ -1446,14 +1541,11 @@ class SettingsWindow(QDialog):
             if box not in compact:
                 box.setSizeAdjustPolicy(
                     QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-                meeting_model_control = (box is self.meeting_provider
-                                         or box in self._meeting_models.values())
-                box.setMinimumContentsLength(10 if meeting_model_control else 14)
+                box.setMinimumContentsLength(14)
                 if not box.minimumWidth():
                     # The least it asks for was worked out from its entries
                     # when it was laid out, and Qt keeps that number.
-                    box.setMinimumWidth(120 if box is self.meeting_provider
-                                        else 190 if meeting_model_control else 160)
+                    box.setMinimumWidth(160)
         # Listed once, in a fixed order. findChildren follows the order of the
         # children, and showing a tab raises its page to the end of that, so a
         # list read again after the user moved between tabs would compare its
@@ -1509,8 +1601,7 @@ class SettingsWindow(QDialog):
         whose entries are as long as somebody else decided, and the two that
         say in a sentence what the assistant may do."""
         stretch = {self.mic, self.meeting_mic, self.meeting_system, self.local_device,
-                   self.meeting_provider, self.assistant_permission,
-                   self.assistant_codex_sandbox}
+                   self.assistant_permission, self.assistant_codex_sandbox}
         boxes = []
         for box in self.tabs.findChildren((QComboBox, QSpinBox)):
             if box in stretch or isinstance(box.parentWidget(), QSpinBox):
@@ -1548,9 +1639,19 @@ class SettingsWindow(QDialog):
         """Every value the form holds, each with the page it is on."""
         entries = []
         pages = getattr(self, "_box_pages", None) or [""] * len(self._form_boxes)
+        # A key moves to the page of the job that uses it (_place_keys).
+        keys = list(self._key_fields.values())
+        # The box and the field in it, which is listed as well.
+        shortcuts = {part: which for which, row in self._shortcut_rows.items()
+                     for part in (row[0], row[0].lineEdit())}
         # The editors report their own contents, below.
         for box, page in zip(self._form_boxes, pages):
-            if isinstance(box, QPlainTextEdit):
+            if box in keys:
+                entries.append((self._page_of(box) or page, box.text()))
+            elif box in shortcuts and self._waits_for_install(shortcuts[box]):
+                # Install stores it; Apply would have nothing to do with it.
+                entries.append((page, self.conf[hotkey.SHORTCUTS[shortcuts[box]].setting]))
+            elif isinstance(box, QPlainTextEdit):
                 if not box.isReadOnly():
                     entries.append((page, box.toPlainText()))
             elif isinstance(box, QLineEdit):
@@ -1567,19 +1668,22 @@ class SettingsWindow(QDialog):
         if provider in models:
             models[provider] = self.transcribe_model.currentText().strip()
         # What a preset switch stashed, and the model each preset box shows
-        # now. The agent's models are on the Assistant page, the rest here.
+        # now, each on the page of its job; the keys are on Models.
         custom = dict(self._custom_values)
         for role, name in self._preset_shown.items():
             if role != "transcribe" or provider == "custom":
                 custom[cfg.model_setting(role, name)] = self._preset_model(role).currentText().strip()
         agent = {key: custom.pop(key) for key in list(custom)
                  if key.startswith("assistant_") and key.endswith("_model")}
+        cleaner = {key: custom.pop(key) for key in list(custom)
+                   if key.startswith("cleanup_") and key.endswith("_model")}
         entries.extend((
+            ("editing", cleaner),
             ("api", models),
             ("api", custom),
             ("assistant", agent),
             ("api", self.local_whisper.custom_binary),
-            ("api", self.local_llm.custom_binary),
+            ("editing", self.local_llm.custom_binary),
             ("editing", self.dictionary_editor.values()),
             ("profiles", self.profiles_editor.values()),
         ))
@@ -1675,6 +1779,7 @@ class SettingsWindow(QDialog):
     def _apply_theme(self, name):
         theme.apply(self, name)
         self._paint_nav()
+        self._size_sidebar()
         for badge in self.findChildren((widgets.GlyphLabel, widgets.Badge, widgets.GlyphButton)):
             badge.restyle()
 
@@ -1700,9 +1805,17 @@ class SettingsWindow(QDialog):
         self._compact = compact
         for row, (_name, _title, short, _glyph) in enumerate(PAGES):
             self.nav.item(row).setText("" if compact else t(short))
-        self.side.setFixedWidth(64 if compact else SIDEBAR_WIDTH)
+        self._size_sidebar()
         self.page_title.setVisible(compact)
         QTimer.singleShot(0, self._align_title)
+
+    def _size_sidebar(self):
+        """The sidebar as wide as its longest name, measured in the font the
+        theme gives it: Turkish names are longer than English ones."""
+        margins = self.side.layout().contentsMargins()
+        self.nav.ensurePolished()
+        words = self.nav.sizeHintForColumn(0) + margins.left() + margins.right() + 4
+        self.side.setFixedWidth(64 if self._compact else max(SIDEBAR_WIDTH, words))
 
     def resizeEvent(self, event):
         self._set_compact(event.size().width() < COMPACT_BELOW)
@@ -1715,6 +1828,7 @@ class SettingsWindow(QDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._size_sidebar()
         self._show_local_state()
         self._local_state_timer.start()
 
@@ -1844,11 +1958,12 @@ class SettingsWindow(QDialog):
         return widgets.align_form(forms) if forms else 0
 
     @staticmethod
-    def _advanced(box, form, *rows):
+    def _advanced(box, form, *rows, into=None):
         """Tuning most people never touch, behind an Advanced disclosure at
-        the end of `box`. `rows` are (label, widget) pairs; returns the
+        the end of `box`. `rows` are (label, widget) pairs, added to `into` (a
+        widgets.subform made earlier) when there is one; returns the
         disclosure and the form inside it."""
-        holder, inner = widgets.subform(box)
+        holder, inner = into or widgets.subform(box)
         for label, widget in rows:
             inner.addRow(label, widget)
         disclosure = widgets.Disclosure(t("Advanced"), holder)
@@ -1998,11 +2113,21 @@ class SettingsWindow(QDialog):
         form.addRow("", self._row(self.update_status, self.update_page,
                                   self.update_now))
         appearance = self._appearance_section()
+        # The Android app takes these settings from a QR code (phone.py).
+        self.phone_box, form = self._section(t("Phone"))
+        self.phone_box.setProperty("cell_stretch", 0)
+        self.phone_button = QPushButton(t("Show QR code"))
+        self.phone_button.setToolTip(
+            t("Scan it with Scan QR in the Android app to give the phone these "
+              "providers, keys, models and dictionary."))
+        self.phone_button.clicked.connect(self._show_phone_code)
+        form.addRow(t("Android app"), self._row(self.phone_button))
         # Wide: two rows of two, paired by height so that neither card in a
         # row is left with much empty space (Recording is the tall one).
         # Narrow: one column, recording and its look first.
-        return self._two_columns([(recording, application), (appearance, pasting)],
-                                 order=[recording, appearance, pasting, application])
+        rest = [application, self.phone_box]
+        return self._two_columns([(recording, rest), (appearance, pasting)],
+                                 order=[recording, appearance, pasting, rest])
 
     def _sync_paste_key(self, *_):
         on = self.auto_paste.isChecked()
@@ -2078,14 +2203,7 @@ class SettingsWindow(QDialog):
         key = QLineEdit()
         key.setEchoMode(QLineEdit.EchoMode.Password)
         # The same tick, Test and answer line as the named services' keys.
-        tick = widgets.GlyphLabel("check", "accent", 16)
-        tick.setToolTip(t("Key set"))
-        tick.setAccessibleName(t("Key set"))
-        policy = tick.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        tick.setSizePolicy(policy)
-        tick.hide()
-        key.textChanged.connect(lambda text: tick.setVisible(bool(text.strip())))
+        self._mark_key(key)
         test = QPushButton(t("Test"))
         test.clicked.connect(lambda: self._test_preset(role))
         answer = QLabel("")
@@ -2096,7 +2214,7 @@ class SettingsWindow(QDialog):
         key_column = QVBoxLayout(key_holder)
         key_column.setContentsMargins(0, 0, 0, 0)
         key_column.setSpacing(4)
-        key_column.addWidget(self._row(key, tick, test))
+        key_column.addWidget(self._row(key, test))
         key_column.addWidget(answer)
         self._testers[f"preset:{role}"] = (test, answer)
         url = QLineEdit()
@@ -2249,24 +2367,24 @@ class SettingsWindow(QDialog):
 
         # One key per named service, each in a holder that moves: the key of
         # the transcription provider sits under that provider, the cleanup
-        # provider's under cleanup, and the rest wait, collapsed, under Other
+        # provider's under cleanup, and the rest wait under Other
         # connections. A key no longer belongs to a single job, so it is never
         # in two places and never missing from all of them. Gateway keys live
         # in the Custom server rows of the job that uses them.
         self._key_holders = {}
         self._key_homes = {}
         self._key_names = []
+        self.other_connections, others_form = self._section(t("Other connections"))
         others = QWidget()
         self.other_keys = QVBoxLayout(others)
         self.other_keys.setContentsMargins(0, 0, 0, 0)
-        self.other_keys.setSpacing(8)
+        self.other_keys.setSpacing(widgets.ROW_GAP)
+        others_form.addRow(others)
         # "Paste key" in every field; the environment variable a key may come
         # from instead is the field's tooltip, not a placeholder to decode.
         self.openai_key = self._key_row("openai", "OPENAI_API_KEY", self._test_openai)
         self.openrouter_key = self._key_row(
             "openrouter", "OPENROUTER_API_KEY", self._test_openrouter)
-        self.other_connections = widgets.Disclosure(t("Other connections"), others)
-
         stt, stt_form = self._section(t("Speech to text"))
         self.transcribe_provider = QComboBox()
         for label, value in TRANSCRIBE_PROVIDERS:
@@ -2286,8 +2404,10 @@ class SettingsWindow(QDialog):
         self.transcribe_model.setEditable(True)
         self.refresh_transcribe_models = widgets.GlyphButton("retry", t("Fetch model list"))
         self.refresh_transcribe_models.clicked.connect(self._load_transcribe_models)
-        self.transcribe_model_row = self._row(self.transcribe_model,
-                                              self.refresh_transcribe_models)
+        self.transcribe_status = widgets.StatusLine()
+        self.transcribe_model_row = widgets.under(
+            self._row(self.transcribe_model, self.refresh_transcribe_models),
+            self.transcribe_status)
         stt_form.addRow(t("Model"), self.transcribe_model_row)
         self.mai_clean = QCheckBox(t("Use MAI Clean for dictation"))
         self.mai_clean.setToolTip(t(
@@ -2318,14 +2438,10 @@ class SettingsWindow(QDialog):
               "unreachable, before waiting to retry."))
         self.backup_model_row = self._row(self.backup_model)
         stt_form.addRow(t("Backup model"), self.backup_model_row)
-        # A spanning row: in the narrow field column a wrapped label gets a
-        # height that fits one line, and the rest of the text is cut off.
-        self.transcribe_status = widgets.StatusLine()
-        stt_form.addRow(self.transcribe_status)
-
+        advanced = widgets.subform(stt)
         self.local_whisper = LocalModelBox(
             ggml.WHISPER, t("On this machine"),
-            ggml.whisper_models, ggml.whisper_model_path)
+            ggml.whisper_models, ggml.whisper_model_path, details=advanced[1])
         stt_form.addRow(self.local_whisper)
         stt.subforms.append(self.local_whisper.form)
 
@@ -2383,11 +2499,11 @@ class SettingsWindow(QDialog):
         options_form.setVerticalSpacing(9)
         options_form.setHorizontalSpacing(14)
         stt.subforms.append(options_form)
-        options_form.addRow(t("Processing device"), self.local_device)
         options_form.addRow("", self.local_preload)
-        # The same disclosure as every other Advanced, holding the threads.
-        self.local_advanced, _threads_form = self._advanced(
-            stt, options_form, (t("CPU threads"), self.local_threads))
+        # What the program and this machine are, and what is tuned to them.
+        self.local_advanced, _details = self._advanced(
+            stt, options_form, (t("Processing device"), self.local_device),
+            (t("CPU threads"), self.local_threads), into=advanced)
         self.local_advanced_toggle = self.local_advanced.button
         stt_form.addRow(self.local_options)
         # What the model is actually doing, as against what the boxes above
@@ -2400,7 +2516,11 @@ class SettingsWindow(QDialog):
 
         self.transcribe_provider.currentIndexChanged.connect(self._provider_changed)
 
+        # Shown over its instructions, on the page after this one; built here
+        # with the keys and the engines it shares with transcription.
         orr, orr_form = self._section(t("Transcript cleanup"))
+        self.cleanup_box = orr
+        orr.setProperty("cell_stretch", 0)
         self.cleanup_form = orr_form
         self.cleanup_enabled = QCheckBox(t("Clean the transcript with a model"))
         orr_form.addRow("", self.cleanup_enabled)
@@ -2410,7 +2530,10 @@ class SettingsWindow(QDialog):
             self.cleanup_provider.addItem(t(label), value)
         self.cleanup_provider.currentIndexChanged.connect(self._cleanup_provider_changed)
         self.cleanup_enabled.toggled.connect(lambda *_: self._place_keys())
-        orr_form.addRow(t("Provider"), self.cleanup_provider)
+        # Only says something for a provider that is a program on this
+        # machine: where it was found, or that it was not.
+        self.models_label = widgets.StatusLine()
+        orr_form.addRow(t("Provider"), widgets.under(self.cleanup_provider, self.models_label))
         self.cleanup_key_slot = self._key_slot()
         orr_form.addRow(t("Key"), self.cleanup_key_slot)
 
@@ -2460,15 +2583,11 @@ class SettingsWindow(QDialog):
               "that cannot think ignore this.")
         )
 
-        # Only says something for a provider that is a program on this
-        # machine: where it was found, or that it was not.
-        self.models_label = widgets.StatusLine()
-        orr_form.addRow(self.models_label)
-
+        advanced = widgets.subform(orr)
         self.local_llm = LocalModelBox(
             ggml.LLAMA, t("On this machine"),
             ggml.llm_quants, ggml.llm_model_path,
-            repos=ggml.llm_repos)
+            repos=ggml.llm_repos, details=advanced[1])
         orr_form.addRow(self.local_llm)
         orr.subforms.append(self.local_llm.form)
 
@@ -2501,8 +2620,8 @@ class SettingsWindow(QDialog):
         # the two default to opposite things, and only the chosen one shows.
         self.cleanup_advanced, self.cleanup_advanced_form = self._advanced(
             orr, orr_form, (t("Thinking"), self.cleanup_reasoning),
-            (t("Thinking"), self.local_llm_reasoning))
-
+            (t("Thinking"), self.local_llm_reasoning), into=advanced)
+        self.local_llm.stuck.connect(lambda: self.cleanup_advanced.set_expanded(True))
 
         # One box for both servers rather than a row inside each: what is being
         # decided is whether this machine keeps gigabytes tied up between
@@ -2523,36 +2642,16 @@ class SettingsWindow(QDialog):
         self.local_idle_unload.toggled.connect(self.local_idle_minutes.setEnabled)
         local_form.addRow("", self.local_idle_unload)
         local_form.addRow(t("After"), self.local_idle_minutes)
-        # The Android app takes these settings from a QR code (phone.py).
-        self.phone_box, phone_form = self._section(t("Phone"))
-        self.phone_box.setProperty("cell_stretch", 0)
-        self.phone_button = QPushButton(t("Show QR code"))
-        self.phone_button.setToolTip(
-            t("Scan it with Scan QR in the Android app to give the phone these "
-              "providers, keys, models and dictionary."))
-        self.phone_button.clicked.connect(self._show_phone_code)
-        phone_form.addRow(t("Android app"), self._row(self.phone_button))
-        others_box = QWidget()
-        others_column = QVBoxLayout(others_box)
-        others_column.setContentsMargins(0, widgets.SECTION_GAP, 0, 0)
-        others_column.addWidget(self.other_connections)
-        # Wide: speech to text on the left, cleanup on the right. Narrow: one
-        # column, speech to text first.
-        # The models on this machine serve both sides, and the other keys are
-        # a list of their own, so each takes a full row under the pair.
-        # The phone's one button sits under cleanup, so the right column
-        # ends level with speech to text rather than a card of its own
-        # spanning the page.
-        right = [orr, self.phone_box]
-        page.columns = widgets.Columns(
-            [(stt, right), (self.local_box,), (others_box,)],
-            order=[stt, self.local_box, right, others_box])
+        # Wide: speech to text on the left, on the right what every job on
+        # this computer shares and the keys nothing uses yet. Narrow: one
+        # column in that order.
+        self.local_box.setProperty("cell_stretch", 0)
+        page.columns = widgets.Columns([(stt, [self.local_box, self.other_connections])])
         outer.addWidget(page.columns)
         # The keys under Other connections line up with the sections above.
-        width = self._align_labels(stt, orr, self.local_box, self.phone_box)
+        width = self._align_labels(stt, self.local_box)
         for name in self._key_names:
             name.setMinimumWidth(width)
-        self.other_keys.setContentsMargins(15, 6, 15, 0)
 
         outer.addStretch(1)
         return page
@@ -2569,8 +2668,9 @@ class SettingsWindow(QDialog):
     def _show_phone_code(self):
         """The saved settings as a QR code; an edit not saved yet is said to
         be missing from it rather than saved behind the user's back."""
-        # Providers, keys and cleanup on Models, the language on General, the
-        # dictionary on Editing: an edit anywhere else changes nothing in it.
+        # Providers and keys on Models, the language on General, cleanup and
+        # the dictionary on their own page: an edit anywhere else changes
+        # nothing in it.
         unsaved = bool(getattr(self, "_dirty_pages", set()) & {"api", "general", "editing"})
         phone_ui.PhoneDialog(self.conf, unsaved=unsaved, parent=self).exec()
 
@@ -2613,7 +2713,7 @@ class SettingsWindow(QDialog):
         self.prompt_modes = QButtonGroup(self)
         self.prompt_stack = QStackedWidget()
         self.prompt_info = widgets.InfoIcon(modes[0][1], topic=t("Cleanup instructions"))
-        editors = []
+        editors, holders = [], []
         for index, (title, tip, default) in enumerate(modes):
             button = QPushButton(title)
             button.setObjectName("segment")
@@ -2621,11 +2721,13 @@ class SettingsWindow(QDialog):
             button.setCheckable(True)
             button.setAutoDefault(False)
             button.setToolTip(tip)
+            widgets.room_for_bold(button)
             self.prompt_modes.addButton(button, index)
             segments.addWidget(button)
             box, holder = self._instructions(default)
             self.prompt_stack.addWidget(holder)
             editors.append(box)
+            holders.append(holder)
         segments.addSpacing(8)
         segments.addWidget(self.prompt_info)
         segments.addStretch(1)
@@ -2665,17 +2767,29 @@ class SettingsWindow(QDialog):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setSpacing(4)
-        page.columns = widgets.Columns([(dictionary, rules)], threshold=900)
-        # Stacked, a few rows keep the instructions below in view; beside
-        # them the list has a column of its own to fill.
-        page.columns.on_arrange = lambda wide: self.dictionary_editor.set_max_rows(
-            12 if wide else profiles_ui.DictionaryEditor.MAX_ROWS)
+        self._align_labels(self.cleanup_box)
+        page.columns = widgets.Columns([(dictionary, [self.cleanup_box, rules])], threshold=900)
+
+        def arrange(wide):
+            """Side by side the page fills the window: the list grows to it,
+            and the instructions stand open in what cleanup leaves of their
+            column. Stacked, the list shows a few rows and the instructions
+            wait folded, so that all three parts are in view."""
+            self.dictionary_editor.set_max_rows(
+                0 if wide else profiles_ui.DictionaryEditor.MAX_ROWS)
+            for editor_holder in holders:
+                editor_holder.disclosure.set_expanded(wide)
+            rules.inside.setStretch(0, 1 if wide else 0)
+            rules.inside.setStretch(1, 0 if wide else 1)
+            layout.setStretch(0, 1 if wide else 0)
+            layout.setStretch(1, 0 if wide else 1)
         layout.addWidget(page.columns)
         layout.addStretch(1)
+        page.columns.on_arrange = arrange
         return page
 
     def _assistant_tab(self):
-        how, how_form = self._section(t("How it runs"))
+        how, how_form = self._section(t("Connection"))
         self.assistant_how_form = how_form
         self._shortcut_link(how_form, "ask", t("Shortcut"))
 
@@ -2685,9 +2799,9 @@ class SettingsWindow(QDialog):
         self.assistant_provider.currentIndexChanged.connect(
             self._assistant_provider_changed
         )
-        how_form.addRow(t("Provider"), self.assistant_provider)
         self.assistant_found = widgets.StatusLine()
-        how_form.addRow("", self.assistant_found)
+        how_form.addRow(t("Provider"),
+                        widgets.under(self.assistant_provider, self.assistant_found))
 
         self.assistant_dir = QLineEdit()
         self.assistant_dir.setPlaceholderText(os.path.expanduser("~"))
@@ -2840,7 +2954,7 @@ class SettingsWindow(QDialog):
             "tools, and Codex and Antigravity are not sent it. The history "
             "keeps your instruction and the reply, not the selection."))
         selected_form.addRow("", self.selection_assist)
-        # The link to the Shortcuts page is in How it runs already; here one
+        # The link to the Shortcuts page is under Connection already; here one
         # shows only while this key is not set at all.
         self._shortcut_link(selected_form, "assist", t("Shortcut"), link=False)
 
@@ -2850,10 +2964,10 @@ class SettingsWindow(QDialog):
             "Told to the assistant alongside every command, on top of "
             "whatever your own configuration already says."))
         instructions_form.addRow(editor)
-        # Wide: how it runs beside the conversation, the provider's own box
+        # Wide: the connection beside the conversation, the provider's own box
         # (one is shown at a time) beside the selection, and the instructions,
         # an editor once opened, across the whole width. Narrow: one column,
-        # how it runs first.
+        # the connection first.
         providers = [self.claude_box, self.codex_box, self.openrouter_box,
                      self.agy_box, self.assistant_custom_box]
         return self._two_columns([(how, thread), (providers, selected), (instructions,)])
@@ -2923,7 +3037,7 @@ class SettingsWindow(QDialog):
                 self.meeting_provider.addItem(t("This machine") if value == "local"
                                               else t(label), value)
         self.meeting_provider.setToolTip(t(
-            "Custom server and local models use the targets set under Models."
+            "Custom server and local models use the targets set for cleanup."
         ))
         self.meeting_provider.setAccessibleName(t("Provider"))
         LocalModelBox._fit_popup(self.meeting_provider)
@@ -2953,9 +3067,9 @@ class SettingsWindow(QDialog):
         for combo in self._meeting_models.values():
             combo.setAccessibleName(t("Model"))
             model_layout.addWidget(combo)
-        model_row = widgets.Columns([(self.meeting_provider, self.meeting_model_fields)],
-                                    threshold=320, spacing=6)
-        models_form.addRow(t("Provider"), model_row)
+        models_form.addRow(t("Provider"), self.meeting_provider)
+        models_form.addRow(t("Model"), self.meeting_model_fields)
+        self.meeting_form = models_form
 
         self.meeting_reasoning = QComboBox()
         for label, value in REASONING_LEVELS:
@@ -2976,7 +3090,7 @@ class SettingsWindow(QDialog):
             "cleanup runs through Antigravity, which cannot be kept from using tools."
         ))
         models_form.addRow("", self.meeting_cleanup)
-        self.meeting_advanced, reasoning_form = self._advanced(
+        self.meeting_advanced, _reasoning_form = self._advanced(
             models, models_form, (t("Thinking"), self.meeting_reasoning))
         self.meeting_provider.currentIndexChanged.connect(self._meeting_provider_changed)
         self.meeting_prompt, editor = self._instructions(cfg.default_meeting_prompt)
@@ -2996,9 +3110,6 @@ class SettingsWindow(QDialog):
         ))
         recording_form.addRow("", self.meeting_keep_audio)
         self._shortcut_link(recording_form, "meeting", t("Shortcut"))
-        # The provider and its model share a row, which wraps when narrow.
-        for form in (models_form, reasoning_form):
-            form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         # Wide: paired by height, sound beside the recording limits and the
         # people beside the minutes. Narrow: the order the page always had.
         return self._two_columns([(sources, recording), (people, models)],
@@ -3008,7 +3119,8 @@ class SettingsWindow(QDialog):
         provider = self.meeting_provider.currentData()
         for name, combo in self._meeting_models.items():
             combo.setVisible(provider == name)
-        self.meeting_model_fields.setVisible(provider in self._meeting_models)
+        self.meeting_form.setRowVisible(self.meeting_model_fields,
+                                        provider in self._meeting_models)
         self.meeting_advanced.setVisible(provider != "local")
         if hasattr(self, "cleanup_provider"):
             self._cleanup_provider_changed()
@@ -3059,7 +3171,7 @@ class SettingsWindow(QDialog):
         # the file on disk stay the Markdown that was written.
         self.minutes_view = widgets.guard_links(QTextBrowser())
         self.minutes_view.setPlaceholderText(t("Pick a meeting to read it."))
-        self.minutes_view.setMinimumHeight(90)
+        self.minutes_view.setMinimumHeight(60)
         self.minutes_view.setAccessibleName(t("Minutes"))
         self._minutes_text = ""
 
@@ -3070,6 +3182,7 @@ class SettingsWindow(QDialog):
         )
         copy.setEnabled(False)
         self.minutes_retry = QPushButton(t("Write it up"))
+        self.minutes_retry.setObjectName("primary")
         self.minutes_retry.clicked.connect(self._retry_minutes)
         self.minutes_retry.setEnabled(False)
         self.minutes_retry.hide()
@@ -3101,13 +3214,29 @@ class SettingsWindow(QDialog):
         self.minutes_reader.flush = True
         self.minutes_reader.addWidget(self.minutes_view)
         self.minutes_live_panel = None
-        reader = self._card((self.minutes_reader, 1), self.minutes_bar)
-        # Stacked, the list opens two rows tall (the live recording among
-        # them) and the minutes, which are what this page is read for, take
-        # the rest. The handle still lets it grow.
+        # A meeting with nothing written yet: that its recording is there,
+        # and the one thing to do about it.
+        self.minutes_pending = widgets.EmptyState(
+            "meeting", "", t("Write it up"), self._retry_minutes, framed=False)
+        self.minutes_pending.button.setObjectName("primary")
+        self.minutes_reader.addWidget(self.minutes_pending)
+        # The one being written up now.
+        self.minutes_working = widgets.EmptyState(
+            "history", t("You can close this window; the minutes will show up here."),
+            framed=False)
+        self.minutes_reader.addWidget(self.minutes_working)
+        # Why the last try failed, over whatever there is to read.
+        self.minutes_notice = widgets.StatusLine()
+        self.minutes_step = ""
+        self._minutes_run = ""
+        self._minutes_offer = False
+        reader = self._card(self.minutes_notice, (self.minutes_reader, 1), self.minutes_bar)
+        # Stacked, the list opens three rows tall, or as many as it has, and
+        # the minutes, which are what this page is read for, take the rest.
+        # The handle still lets it grow.
         self.minutes_split = widgets.Split(self.minutes_list, reader, side=300,
                                            threshold=820, splitter=True, name="minutes",
-                                           share=0.0, min_rows=2)
+                                           share=0.0, min_rows=3)
         self.minutes_empty = widgets.EmptyState("meeting", t("No meetings yet."))
         self.minutes_stack = QStackedWidget()
         self.minutes_stack.addWidget(self.minutes_split)
@@ -3213,6 +3342,7 @@ class SettingsWindow(QDialog):
 
         self.file_output = QPlainTextEdit()
         self.file_output.setPlaceholderText(t("The transcript will appear here."))
+        self.file_output.document().setDocumentMargin(0)
         self.file_output.setAccessibleName(t("Transcript"))
         self.file_output.setMinimumHeight(100)
         widgets.cap_reading(self.file_output)
@@ -3232,13 +3362,22 @@ class SettingsWindow(QDialog):
         self.file_save_srt.clicked.connect(self._save_subtitles)
         self._set_srt(False)
         widgets.roomy(copy, save, self.file_save_srt)
-        out_row = QHBoxLayout()
+        # What the card says before there is a transcript, in its middle.
+        self.file_empty = widgets.EmptyState("doc", t("The transcript will appear here."),
+                                             framed=False)
+        self.file_result = QStackedWidget()
+        self.file_result.flush = True
+        self.file_result.addWidget(self.file_empty)
+        self.file_result.addWidget(self.file_output)
+        self.file_result_bar = QWidget()
+        out_row = QHBoxLayout(self.file_result_bar)
+        out_row.setContentsMargins(0, 0, 0, 0)
         out_row.setSpacing(widgets.BUTTON_GAP)
         out_row.addStretch(1)
         out_row.addWidget(copy)
         out_row.addWidget(save)
         out_row.addWidget(self.file_save_srt)
-        transcript = self._card((self.file_output, 1), out_row)
+        transcript = self._card((self.file_result, 1), self.file_result_bar)
         card = self._card((options, 1))
         controls = QWidget()
         stack = QVBoxLayout(controls)
@@ -3261,6 +3400,10 @@ class SettingsWindow(QDialog):
         written = bool(self.file_output.toPlainText().strip())
         self.file_copy.setEnabled(written)
         self.file_save.setEnabled(written)
+        # A box emptied by hand stays while the cursor is in it.
+        shown = written or self.file_output.hasFocus()
+        self.file_result.setCurrentWidget(self.file_output if shown else self.file_empty)
+        self.file_result_bar.setVisible(shown)
 
     def _set_srt(self, available):
         """Offer the subtitles only when the transcript has times to give them."""
@@ -3305,7 +3448,7 @@ class SettingsWindow(QDialog):
         # The key does nothing while the feature is off, so it is greyed out,
         # all but Remove: a key installed earlier can still be taken back.
         row = box.parentWidget()
-        self._assist_shortcut = [box, asking_form.labelForField(row)] + [
+        self._assist_shortcut = [box, asking_form.labelForField(row.parentWidget())] + [
             button for button in row.findChildren(QPushButton)
             if button.text() != t("Remove")]
         # Off, the key does nothing: a link to the switch that turns it on,
@@ -3421,7 +3564,7 @@ class SettingsWindow(QDialog):
         self._copied_timer.setSingleShot(True)
         self._copied_timer.setInterval(1500)
         self._copied_timer.timeout.connect(self._end_copied)
-        self.history = widgets.row_list(QListWidget(), lines=4,
+        self.history = widgets.row_list(QListWidget(), lines=2,
                                         actions=self._history_row_actions, slots=2,
                                         flash=self._history_flash, flash_word=t("Copied"))
         self.history.setAccessibleName(t("History"))
@@ -3602,16 +3745,7 @@ class SettingsWindow(QDialog):
                            variable=variable))
         label = service or cfg.TRANSCRIBERS[provider].service
         field.setAccessibleName(t("{service} key", service=label))
-        # A tick beside a field that holds a key, so the set ones can be told
-        # from the empty ones without revealing either.
-        tick = widgets.GlyphLabel("check", "accent", 16)
-        tick.setToolTip(t("Key set"))
-        tick.setAccessibleName(t("Key set"))
-        policy = tick.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        tick.setSizePolicy(policy)
-        tick.hide()
-        field.textChanged.connect(lambda text, tick=tick: tick.setVisible(bool(text.strip())))
+        self._mark_key(field)
         button = QPushButton(t("Test"))
         button.clicked.connect(tester)
         answer = QLabel("")
@@ -3624,7 +3758,7 @@ class SettingsWindow(QDialog):
         column.setSpacing(4)
         if above is not None:
             column.addWidget(above)
-        column.addWidget(self._row(field, tick, button))
+        column.addWidget(self._row(field, button))
         column.addWidget(answer)
         home = QWidget()
         row = QHBoxLayout(home)
@@ -3646,6 +3780,17 @@ class SettingsWindow(QDialog):
         self._key_holders[provider] = holder
         self._key_homes[provider] = (home, slot)
         return field
+
+    @staticmethod
+    def _mark_key(field):
+        """A tick in a field that holds a key, so the set ones can be told
+        from the empty ones without revealing either."""
+        tick = widgets.GlyphLabel("check", "accent", 16)
+        tick.setToolTip(t("Key set"))
+        tick.setAccessibleName(t("Key set"))
+        tick.hide()
+        widgets.mark_inside(field, tick)
+        field.textChanged.connect(lambda text: tick.setVisible(bool(text.strip())))
 
     @staticmethod
     def _key_slot():
@@ -3679,19 +3824,17 @@ class SettingsWindow(QDialog):
             home.setVisible(target is home_slot)
         self.stt_form.setRowVisible(self.stt_key_slot, stt in self._key_holders)
         self.cleanup_form.setRowVisible(self.cleanup_key_slot, cleaner in self._key_holders)
-        set_up = sum(1 for provider, field in self._key_fields.items()
-                     if self._key_homes[provider][1].indexOf(self._key_holders[provider]) >= 0
-                     and field.text().strip())
-        self.other_connections.button.setText(
-            t("Other connections ({count} set)", count=set_up) if set_up
-            else t("Other connections"))
+        self.other_connections.setVisible(any(
+            slot.indexOf(self._key_holders[provider]) >= 0
+            for provider, (_home, slot) in self._key_homes.items()))
 
     def _shortcut_row(self, form, which, label, placeholder="",
                       tooltip="", missing_tip=""):
-        """One global shortcut: the combination, a check once the desktop
-        has it registered, and the one thing left to do about it: Install a
-        combination it does not have yet, or Remove the one it has.
-        `missing_tip` is the rest of Install's tooltip."""
+        """One global shortcut: the combination, a check once it works or a
+        clock while it waits for the next login, and the one thing left to do
+        about it: Install a combination the desktop does not have yet, or
+        Remove the one it has. `missing_tip` is the rest of Install's
+        tooltip."""
         missing = t("Not assigned.")
         box = self._shortcut_box(placeholder or t("Not assigned"))
         if tooltip:
@@ -3709,23 +3852,21 @@ class SettingsWindow(QDialog):
             turns.setContentsMargins(0, 0, 0, 0)
             for button in buttons:
                 turns.addWidget(button)
-            turns.addStretch(1)
-            slot.setFixedWidth(max(widgets.body_sized(button).sizeHint().width()
-                                   for button in buttons))
+                button.setProperty("trailing", True)
+            slot.setProperty("turns", True)
             policy = tick.sizePolicy()
             policy.setRetainSizeWhenHidden(True)
             tick.setSizePolicy(policy)
             self._shortcut_buttons[which] = (tick, *buttons)
-            form.addRow(label, self._row(box, tick, slot))
+            row = self._row(box, tick, slot)
         else:
-            form.addRow(label, self._row(box))
+            row = self._row(box)
         status = QLabel("")
         status.setObjectName("muted")
         status.setWordWrap(True)
-        form.addRow("", status)
-        form.setRowVisible(status, False)
+        status.hide()
+        form.addRow(label, widgets.under(row, status))
         self._shortcut_rows[which] = (box, status, missing)
-        self._shortcut_forms[which] = form
         self._shortcut_tips[which] = missing_tip
         box.currentTextChanged.connect(lambda *_: self._refresh_shortcut_status(which))
         return box
@@ -3791,9 +3932,14 @@ class SettingsWindow(QDialog):
 
     @staticmethod
     def _row(*widgets):
-        """Widgets side by side in one form row; the first one takes the space."""
+        """Widgets side by side in one form row; the first one takes the
+        space. The button after a field is marked, for all of them to be
+        given one width."""
         layout = QHBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
+        if len(widgets) == 2 and isinstance(widgets[0], (QLineEdit, QComboBox)) \
+                and isinstance(widgets[1], QAbstractButton):
+            widgets[1].setProperty("trailing", True)
         for index, widget in enumerate(widgets):
             layout.addWidget(widget, 1 if index == 0 else 0)
         if widgets and all(isinstance(widget, QPushButton) for widget in widgets):
@@ -4364,7 +4510,6 @@ class SettingsWindow(QDialog):
         self._sync_mai_clean()
         self.stt_form.setRowVisible(self.file_model_row, provider == "openrouter")
         self.stt_form.setRowVisible(self.backup_model_row, provider == "openrouter")
-        self.stt_form.setRowVisible(self.transcribe_status, False)
         self.stt_form.setRowVisible(self.local_whisper, local)
         self.stt_form.setRowVisible(self.local_options, local)
         self._sync_local_rows()
@@ -4399,9 +4544,6 @@ class SettingsWindow(QDialog):
                           "another provider."))
         self.transcribe_status.set(line, t("No timestamps from this provider.") if warning else "",
                                    warning)
-        self.stt_form.setRowVisible(self.transcribe_status,
-                                    bool(self.transcribe_status.text())
-                                    and self._shown_provider != "local")
 
     def _fill_file_models(self, models):
         current = self.file_model.currentText()
@@ -4871,6 +5013,15 @@ class SettingsWindow(QDialog):
                 self._saved_form[index] = values[index]
         self._show_dirty()
 
+    def _waits_for_install(self, which):
+        """Whether the combination in the box is one only Install stores: the
+        desktop keeps the shortcuts, and this is not the one it has."""
+        if not hotkey.installs_shortcuts() or self.evdev_enabled.isChecked():
+            return False
+        typed = self._shortcut_rows[which][0].currentText().strip()
+        current = hotkey.shortcut_status(hotkey.SHORTCUTS[which].desktop_id)
+        return bool(typed) and not (current and same_keys(current, typed))
+
     def shortcut_state(self, which):
         """Whether the key `which` works now: "live", "login" (registered a
         moment ago, and read by the desktop at the next login) or "missing"."""
@@ -4898,8 +5049,11 @@ class SettingsWindow(QDialog):
         registered = bool(current) and same_keys(current, wanted)
         if which in self._shortcut_buttons:
             tick, install, remove = self._shortcut_buttons[which]
+            waits = registered and self.shortcut_state(which) == "login"
+            tick.set_glyph("history" if waits else "check", "warn" if waits else "accent")
             tick.setVisible(registered)
-            tick.setToolTip(t("Registered in {desktop}: {shortcut}",
+            tick.setToolTip(t("Works after you log in again.") if waits else
+                            t("Registered in {desktop}: {shortcut}",
                               desktop=hotkey.desktop_name(), shortcut=current or ""))
             tick.setAccessibleName(tick.toolTip())
             install.setVisible(bool(wanted) and not registered)
@@ -4932,11 +5086,7 @@ class SettingsWindow(QDialog):
             # starts, which the page says once, under "How shortcuts work
             # here".
             status.setText("")
-        form = self._shortcut_forms.get(which)
-        if form is not None:
-            form.setRowVisible(status, bool(status.text()))
-        else:
-            status.setVisible(bool(status.text()))
+        status.setVisible(bool(status.text()))
 
     def _cleanup_provider_changed(self):
         provider = self.cleanup_provider.currentData() or "openrouter"
@@ -4964,6 +5114,7 @@ class SettingsWindow(QDialog):
             label.setText(t("Thinking (this machine)") if provider != "local"
                           else t("Thinking"))
         self.cleanup_form.setRowVisible(self.local_llm, local)
+        self.local_llm.show_details(local)
         self.cleanup_form.setRowVisible(self.local_llm_options, local)
         self._sync_local_rows()
         self._refresh_local_box()
@@ -4982,7 +5133,6 @@ class SettingsWindow(QDialog):
                     "{binary} is not on your PATH, so cleanup would fail and the raw "
                     "transcript would be pasted. Install it, or pick another one "
                     "above.", binary=binary))
-        self.cleanup_form.setRowVisible(self.models_label, bool(self.models_label.text()))
 
     def _assistant_provider_changed(self):
         provider = self.assistant_provider.currentData() or "claude"
@@ -5016,8 +5166,6 @@ class SettingsWindow(QDialog):
                 t("{binary} was not found on your PATH.", binary=binary), t(
                     "{binary} is not on your PATH, so this cannot run yet. Install "
                     "it, or pick another one above.", binary=binary))
-        self.assistant_how_form.setRowVisible(self.assistant_found,
-                                              bool(self.assistant_found.text()))
         age = assistant.session_age()
         if age is None:
             self.assistant_session_status.setText(t("No conversation going."))
@@ -5057,17 +5205,22 @@ class SettingsWindow(QDialog):
         self.minutes_list.clear()
         self.minutes_list.blockSignals(False)
         self._live_item = None
+        running = self.meetings.running_base if self.meetings is not None else ""
         if live:
             self.set_live_meeting(*live)
             if not chosen:
                 # The live row stays the one picked, as it was.
                 self.minutes_list.setCurrentItem(self._live_item)
         for row in reversed(cfg.read_meetings()):
+            if running and row.get("base") == running and live and live[2]:
+                continue  # the pinned row stands for it until it is written
             title = row.get("title") or t("Meeting")
             head = f"{row.get('ts', '')}  ·  {meeting.length_label(row.get('duration', 0))}"
             brief = (f"{widgets.short_time(row.get('ts', ''))}  ·  "
                      f"{meeting.length_label(row.get('duration', 0))}")
             state = MEETING_STATUS.get(row.get("status", ""), "")
+            if running and row.get("base") == running:
+                state = "writing the minutes"
             if state:
                 head += "  ·  " + t(state)
                 brief += "  ·  " + t(state)
@@ -5084,11 +5237,6 @@ class SettingsWindow(QDialog):
         self.minutes_split._place()
         if self._selected_meeting() is None:
             self._show_minutes()
-        if not self.minutes_list.count():
-            self._set_minutes_text("")
-            self.minutes_retry.setEnabled(False)
-            self.minutes_retry.hide()
-        self._sync_minutes_actions()
         self._sync_minutes_empty()
 
     def use_profile_now(self, name):
@@ -5116,36 +5264,72 @@ class SettingsWindow(QDialog):
                     saved[index] = stored
         self._show_dirty()
 
-    def set_live_meeting(self, title="", meta=""):
-        """Pin a row for the meeting being recorded at the top of the list, or
-        take it away with no title. It comes in picked, so the reader shows
-        the recording live rather than an older meeting; picking another row
-        reads that one meanwhile."""
+    def set_live_meeting(self, title="", meta="", working=False):
+        """Pin a row for the meeting being recorded, and then written up
+        (`working`), at the top of the list, or take it away with no title.
+        It comes in picked, so the reader shows the recording live rather than
+        an older meeting; picking another row reads that one meanwhile."""
         item = getattr(self, "_live_item", None)
+        was = getattr(self, "_live_meeting", None)
         if not title:
             self._live_meeting = None
             if item is not None:
+                picked = self.minutes_list.currentItem() is item
                 try:
                     self.minutes_list.takeItem(self.minutes_list.row(item))
                 except RuntimeError:
                     pass
                 self._live_item = None
+                if was and was[2]:
+                    # Its own row takes over, picked if this one was.
+                    self._load_minutes()
+                    if picked and self.minutes_list.count():
+                        self.minutes_list.setCurrentRow(0)
                 self.minutes_split._place()
                 self._sync_minutes_empty()
             return
-        self._live_meeting = (title, meta)
+        self._live_meeting = (title, meta, working)
         if item is None:
             item = QListWidgetItem(title)
             item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-            item.setData(widgets.KIND_ROLE, "mic")
             self.minutes_list.insertItem(0, item)
             self._live_item = item
             self._sync_minutes_empty()
             self.minutes_list.setCurrentItem(item)
             self.minutes_split._place()
         item.setText(title)
+        item.setData(widgets.KIND_ROLE, "history" if working else "mic")
         item.setData(widgets.BODY_ROLE, title)
         item.setData(widgets.META_ROLE, meta)
+        if was is None or was[2] != working:
+            self._show_minutes()
+
+    def live_shown(self):
+        """Whether the reader shows the recording live."""
+        return (self.minutes_live_panel is not None
+                and self.minutes_reader.currentWidget() is self.minutes_live_panel)
+
+    def minutes_count(self):
+        """How many meetings the list holds, the pinned row not counted."""
+        pinned = getattr(self, "_live_item", None) is not None
+        return self.minutes_list.count() - int(pinned)
+
+    def sync_minutes_work(self):
+        """Whether a meeting is being written up, wherever that was asked
+        for; its row and the reader follow when one starts or ends."""
+        running = self.meetings.running_base if self.meetings is not None else ""
+        if running != self._minutes_run:
+            self._minutes_run = running
+            self._load_minutes()
+        return bool(running)
+
+    def minutes_waiting(self):
+        """Whether the meeting in the reader offers to be written up."""
+        return self._minutes_offer
+
+    def minutes_failure(self):
+        """Whether the reader says why the meeting in it failed."""
+        return not self.minutes_notice.isHidden()
 
     def _sync_minutes_empty(self):
         """The list and its reader, or one line while there is no meeting."""
@@ -5153,10 +5337,13 @@ class SettingsWindow(QDialog):
             self.minutes_split if self.minutes_list.count() else self.minutes_empty)
 
     def _sync_minutes_actions(self):
-        """Copy and Delete only with a meeting in the reader to act on."""
+        """Copy only with something to copy, Delete with a meeting picked."""
         chosen = self._selected_meeting() is not None
-        self.minutes_copy.setEnabled(chosen and bool(self._minutes_text))
+        written = chosen and bool(self._minutes_text)
+        self.minutes_copy.setEnabled(written)
+        self.minutes_copy.setVisible(written)
         self.minutes_delete.setEnabled(chosen)
+        self.minutes_shown.emit()
 
     def _selected_meeting(self):
         item = self.minutes_list.currentItem()
@@ -5170,33 +5357,62 @@ class SettingsWindow(QDialog):
         self._show_minutes()
 
     def _show_minutes(self, *_):
-        row = self._selected_meeting()
-        live = (self.minutes_live_panel is not None
-                and getattr(self, "_live_item", None) is not None
-                and self.minutes_list.currentItem() is self._live_item)
-        self.minutes_reader.setCurrentWidget(self.minutes_live_panel if live
-                                             else self.minutes_view)
-        # Nothing to copy, open or delete yet: the meters get the room.
-        self.minutes_bar.setVisible(not live)
-        if not row:
+        """The meeting picked in the reader: its minutes, the live panel, or
+        what stands in for minutes that are not there yet."""
+        row = self._selected_meeting() or {}
+        live = getattr(self, "_live_meeting", None)
+        pinned = (getattr(self, "_live_item", None) is not None
+                  and self.minutes_list.currentItem() is self._live_item)
+        running = self.meetings.running_base if self.meetings is not None else ""
+        working = bool((pinned and live and live[2])
+                       or (row and running and row["base"] == running))
+        written, audio_kept = False, False
+        if row:
+            doc_path, wav_path = cfg.meeting_paths(row["base"])
+            audio_kept = wav_path.exists()
+            try:
+                self._set_minutes_text(meeting.without_marker(
+                    doc_path.read_text(encoding="utf-8")), markdown=True)
+                written = True
+            except OSError:
+                pass
+        if not written:
             self._set_minutes_text("")
-            self.minutes_retry.setEnabled(False)
+        status = row.get("status", "done")
+        failed = status == "failed" and not working
+        # A row that has its transcript resumes from there; any other goes
+        # back to the audio, and without that there is nothing to try again.
+        self._minutes_offer = bool(row) and not working and status != "done" and (
+            audio_kept or (written and status == "transcribed"))
+        idle = self.meetings is not None and not self.meetings.busy
+        words = t("Try again") if failed else t("Write it up")
+        for button in (self.minutes_retry, self.minutes_pending.button):
+            button.setText(words)
+            button.setEnabled(self._minutes_offer and idle)
+            button.setVisible(self._minutes_offer)
+        kept = t("The recording is kept.") if audio_kept else t("The recording is gone.")
+        self.minutes_pending.label.setText(
+            kept if failed or not audio_kept else t("The minutes have not been written yet."))
+        error = (row.get("error") or "").strip() if failed else ""
+        reason = widgets.without_code(error.splitlines()[0]) if error else ""
+        self.minutes_notice.set("", "" if not failed else " ".join(part for part in (
+            t("The minutes could not be written."), reason, kept if written else "") if part),
+            error, "danger")
+        # The strip has the sign already; the list keeps the height.
+        self.minutes_pending.badge.setVisible(not failed)
+        if not written:
+            # The button in the middle of the reader is the one for it.
             self.minutes_retry.hide()
-            self._sync_minutes_actions()
-            return
-        doc_path, _wav = cfg.meeting_paths(row["base"])
-        try:
-            self._set_minutes_text(meeting.without_marker(
-                doc_path.read_text(encoding="utf-8")), markdown=True)
-        except OSError:
-            self._set_minutes_text(
-                row.get("error") or t("Nothing has been written yet.")
-            )
-        busy = self.meetings is not None and self.meetings.busy
-        self.minutes_retry.setVisible(row.get("status") != "done")
-        self.minutes_retry.setEnabled(
-            self.meetings is not None and not busy and row.get("status") != "done"
-        )
+        if pinned and not working and self.minutes_live_panel is not None:
+            self.minutes_reader.setCurrentWidget(self.minutes_live_panel)
+        elif working:
+            self.minutes_reader.setCurrentWidget(self.minutes_working)
+        elif row and not written:
+            self.minutes_reader.setCurrentWidget(self.minutes_pending)
+        else:
+            self.minutes_reader.setCurrentWidget(self.minutes_view)
+        # Nothing to copy, open or delete yet: the reader gets the room.
+        self.minutes_bar.setVisible(not pinned and not working)
         self._sync_minutes_actions()
 
     def _set_minutes_text(self, text, markdown=False):
@@ -5307,9 +5523,10 @@ class SettingsWindow(QDialog):
             return
         # A row that already has its transcript resumes from there; only a run
         # that never got that far goes back to the audio.
+        self.minutes_step = ""
+        self.minutes_status.setText("")
         self.meetings.run(row)
-        self.minutes_retry.setEnabled(False)
-        self.minutes_status.setText(t("Working…"))
+        self.sync_minutes_work()
 
     def _delete_minutes(self):
         row = self._selected_meeting()
@@ -5330,14 +5547,15 @@ class SettingsWindow(QDialog):
         self._load_minutes()
 
     def _on_minutes_progress(self, _base, message):
-        self.minutes_status.setText(message)
+        self.minutes_step = message
 
     def _on_minutes_finished(self, _base, title):
         self.minutes_status.setText(t("Done: {title}", title=title))
         self._load_minutes()
 
-    def _on_minutes_failed(self, _base, error):
-        self.minutes_status.setText(t("Failed: {error}", error=error))
+    def _on_minutes_failed(self, _base, _error):
+        # The meeting's own row and the strip over it say so.
+        self.minutes_status.setText("")
         self._load_minutes()
 
     # ---- history ---------------------------------------------------------

@@ -7,6 +7,7 @@ Nord, Dracula, Classic dark and Classic light.
 """
 
 import datetime
+import re
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
@@ -72,6 +73,20 @@ def roomy(*buttons):
         button.setProperty("roomy", True)
         button.style().unpolish(button)
         button.style().polish(button)
+
+
+def set_role(widget, name):
+    """Give `widget` another object name, and with it another look."""
+    if widget.objectName() != name:
+        widget.setObjectName(name)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+
+
+def without_code(text):
+    """An error the way a person reads it: without the status code a service
+    answered with, which the tooltip keeps."""
+    return re.sub(r"\s*\(HTTP \d{3}\)", "", text or "").strip()
 
 
 def meta_line(*parts):
@@ -211,6 +226,15 @@ def _draw(painter, name, color):
         p.drawPath(path)
         for y in (11, 14.5, 18):
             p.drawLine(QPointF(9, y), QPointF(15.5, y))
+    elif name == "folder":
+        path = QPainterPath(QPointF(3.5, 19))
+        path.lineTo(3.5, 5.5)
+        path.lineTo(9.5, 5.5)
+        path.lineTo(11.5, 8)
+        path.lineTo(20.5, 8)
+        path.lineTo(20.5, 19)
+        path.closeSubpath()
+        p.drawPath(path)
     elif name == "pick":
         p.drawEllipse(QPointF(12, 12), 6.5, 6.5)
         for a, b in (((12, 2.5), (12, 6)), ((12, 18), (12, 21.5)),
@@ -337,6 +361,11 @@ class GlyphLabel(QLabel):
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.restyle()
 
+    def set_glyph(self, name, role):
+        if (name, role) != (self.name, self.role):
+            self.name, self.role = name, role
+            self.restyle()
+
     def restyle(self):
         self.setPixmap(glyph_pixmap(self.name, colors_for(self)[self.role], self.size_))
 
@@ -431,13 +460,15 @@ class Badge(QLabel):
 class EmptyState(QFrame):
     """What a list says while it has nothing in it: a glyph, one line and, if
     something can be done about it, a button, in the middle of the card the
-    list would fill."""
+    list would fill. `framed` False leaves the card's own look out, for one
+    that stands in a card already or on the bare page."""
 
-    def __init__(self, name, text="", action="", callback=None, parent=None):
+    def __init__(self, name, text="", action="", callback=None, parent=None, framed=True):
         super().__init__(parent)
-        self.setObjectName("card")
+        self.setObjectName("card" if framed else "")
         column = QVBoxLayout(self)
-        column.setContentsMargins(CARD_PAD, CARD_PAD, CARD_PAD, CARD_PAD)
+        pad = CARD_PAD if framed else 0
+        column.setContentsMargins(pad, pad, pad, pad)
         column.setSpacing(GROUP_GAP)
         column.addStretch(1)
         self.badge = Badge(name, "accent", 44)
@@ -467,13 +498,22 @@ class ElidedCombo(QObject):
     """Ends the text of a closed combo box in an ellipsis when it is longer
     than the box. Under a stylesheet Qt cuts it at the edge instead, in the
     middle of a letter. The list that drops down shows every entry whole.
-    A box that can be typed in shows the start of its text instead of its
-    end while nobody types in it."""
+    A text made of parts (meta_line) loses whole parts from its end first, so
+    what is left reads as it should. A box that can be typed in shows the
+    start of its text instead of its end while nobody types in it."""
 
     def __init__(self, box):
         super().__init__(box)
         self.box = box
         box.installEventFilter(self)
+
+    @staticmethod
+    def fitted(text, metrics, room):
+        """As much of `text` as `room` holds."""
+        parts = text.split(META_SEP)
+        while len(parts) > 1 and metrics.horizontalAdvance(META_SEP.join(parts)) > room:
+            parts.pop()
+        return metrics.elidedText(META_SEP.join(parts), Qt.TextElideMode.ElideRight, room)
 
     def eventFilter(self, watched, event):
         if watched is not self.box:
@@ -489,8 +529,7 @@ class ElidedCombo(QObject):
         style = watched.style()
         room = style.subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
                                     QStyle.SubControl.SC_ComboBoxEditField, watched).width()
-        shown = option.fontMetrics.elidedText(option.currentText,
-                                              Qt.TextElideMode.ElideRight, room - 6)
+        shown = self.fitted(option.currentText, option.fontMetrics, room - 6)
         if shown == option.currentText:
             return False
         option.currentText = shown
@@ -711,6 +750,7 @@ def section(title):
     inside.addWidget(rows)
     inside.addStretch(1)
     box.form = form
+    box.inside = inside
     box.frame = frame
     box.heading = heading
     box.subforms = []
@@ -958,10 +998,11 @@ class Chip(QLabel):
 
 
 class ChipRow(QWidget):
-    """A centred row of glyph + chip pairs. `set_chips` takes
+    """A centred row of glyph + text pairs. `set_chips` takes
     [(glyph, text, tooltip)] or [(glyph, text, tooltip, callback)], and the
-    row's own tooltip holds the details. A chip with a callback is a small
-    text button, not a pill: a status and an action must not look alike."""
+    row's own tooltip holds the details. A fact is plain muted text and one
+    with a callback a small text button: a status and an action must not look
+    alike, and neither borrows the outline of something that opens."""
 
     def __init__(self, parent=None, align=Qt.AlignmentFlag.AlignHCenter, max_width=150):
         super().__init__(parent)
@@ -1015,9 +1056,8 @@ class ChipRow(QWidget):
                 self.chips.append(button)
                 continue
             holder = QFrame()
-            holder.setObjectName("chipbox")
             row = QHBoxLayout(holder)
-            row.setContentsMargins(8, 2, 10, 2)
+            row.setContentsMargins(0, 2, 8, 2)
             row.setSpacing(5)
             if name:
                 row.addWidget(GlyphLabel(name, "muted", 14))
@@ -1127,10 +1167,8 @@ def rows_height(view, rows):
         if not view.isRowHidden(row):
             used += view.sizeHintForRow(row)
             counted += 1
-    if counted < rows:
-        # Fewer rows than that: room for the rest at the height of the last.
-        step = view.sizeHintForRow(0) if view.count() else 64
-        used += step * (rows - counted)
+    if not counted:
+        used += 64 * rows  # empty: about what so many rows will take
     return used
 
 
@@ -1317,6 +1355,10 @@ class RowDelegate(QStyledItemDelegate):
     Reads META_ROLE, BODY_ROLE and KIND_ROLE (a glyph name; "failed" draws in
     the danger colour). Up to `lines` lines of body, elided after that, then
     the meta line under it: what a row says comes first, when and where second.
+
+    The text takes the row's whole width. A row showing its actions (the one
+    under the pointer, the selected ones) ends its text before them, in the
+    lines it already has: its height never changes under the pointer.
     """
 
     PAD_V = 11
@@ -1330,12 +1372,12 @@ class RowDelegate(QStyledItemDelegate):
         the row under the pointer and on the selected row, each called with
         the row's index when pressed. It may also be a function of a row's
         model index returning that list, for rows whose actions differ; then
-        `slots` is the most actions any row has, the room every row keeps.
+        `slots` is the most actions any row has.
         `flash` is a function of a row's index returning a short word to
-        show in place of the actions (a confirmation), or ""; every row
-        keeps room for `flash_word`, the longest it says, so the word never
-        lies over the row's text.
-        `marks` keeps room at the right end for CHECK_ROLE.
+        show in place of the actions (a confirmation), or ""; a row showing
+        it keeps room for `flash_word`, the longest it says, so the word
+        never lies over the row's text.
+        `marks` keeps room at the right end of a row with a CHECK_ROLE.
         `badges` False leaves the leading badge out (a plain list of words);
         `inline` puts the meta text after the body on the same line, for
         compact one-line rows."""
@@ -1364,22 +1406,23 @@ class RowDelegate(QStyledItemDelegate):
         meta.setPointSizeF(max(7.0, body.pointSizeF() - 1.0))
         return body, meta
 
-    def _trailing(self):
-        """What the right end of every row keeps free: the actions, or the
-        check mark, so the text never runs under either."""
-        if self.slots:
-            room = self.slots * (self.ACTION + 4) + 4
+    def _trailing(self, index, acting):
+        """What the right end of a row keeps free: its actions while it shows
+        them, and its check mark, so the text never runs under either."""
+        room = 24 if self.marks and index.data(CHECK_ROLE) else 0
+        if self.slots and acting:
+            actions = len(self.actions_for(index)) * (self.ACTION + 4) + 4
             if self.flash_word:
-                room = max(room, self._pill_size(self.view.font(), self.flash_word)[0] + 4)
-            return room
-        return 24 if self.marks else 0
+                actions = max(actions, self._pill_size(self.view.font(), self.flash_word)[0] + 4)
+            room += actions
+        return room
 
     def _lead(self):
         """What the badge takes at the left end of a row, its gap included."""
         return self.BADGE + 12 if self.badges else 0
 
-    def _text_width(self, width):
-        return max(80, width - self.PAD_H * 2 - self._lead() - self._trailing())
+    def _text_width(self, width, index, acting=False):
+        return max(80, width - self.PAD_H * 2 - self._lead() - self._trailing(index, acting))
 
     def action_rects(self, rect, actions=None):
         """Where each action of a row drawn in `rect` sits."""
@@ -1425,9 +1468,12 @@ class RowDelegate(QStyledItemDelegate):
                 return True
         return super().eventFilter(viewport, event)
 
-    def _body_lines(self, text, metrics, width):
+    def _body_lines(self, text, metrics, width, most=0):
+        """`text` broken into at most `most` lines (the delegate's own number
+        unless given), the last one elided if it runs over."""
         if not text:
             return []
+        most = most or self.lines
         words, lines, current = text.split(), [], ""
         for word in words:
             trial = (current + " " + word).strip()
@@ -1436,11 +1482,11 @@ class RowDelegate(QStyledItemDelegate):
             else:
                 lines.append(current)
                 current = word
-                if len(lines) == self.lines:
+                if len(lines) == most:
                     break
-        if len(lines) < self.lines and current:
+        if len(lines) < most and current:
             lines.append(current)
-        lines = lines[:self.lines]
+        lines = lines[:most]
         used = sum(len(line.split()) for line in lines)
         if used < len(words):
             lines[-1] = metrics.elidedText(lines[-1] + " " + " ".join(words[used:]),
@@ -1449,7 +1495,7 @@ class RowDelegate(QStyledItemDelegate):
 
     def sizeHint(self, option, index):
         body, meta = self._fonts(option)
-        width = self._text_width(self.view.viewport().width())
+        width = self._text_width(self.view.viewport().width(), index)
         if self.inline:
             pad = self.PAD_V - 1
             return QSize(width, pad * 2 + QFontMetrics(body).lineSpacing())
@@ -1500,15 +1546,17 @@ class RowDelegate(QStyledItemDelegate):
                 painter.drawPixmap(place, letter_pixmap(letter, tone, size, font=option.font))
             else:
                 painter.drawPixmap(place, glyph_pixmap(kind, tone, size))
+        flash = self.flash(index) if self.flash else ""
+        acting = bool(self.slots and (hovered or selected or flash))
         if index.data(CHECK_ROLE):
             mark = 16
-            painter.drawPixmap(QRect(rect.right() - self.PAD_H - mark,
+            aside = self._trailing(index, acting) - 24 if self.marks else 0
+            painter.drawPixmap(QRect(rect.right() - self.PAD_H - mark - max(0, aside),
                                      rect.center().y() - mark // 2, mark, mark),
                                glyph_pixmap("check", colors["accent"], mark))
-        flash = self.flash(index) if self.flash else ""
         if flash:
             self._paint_flash(painter, rect, flash, option, colors, selected)
-        elif self.slots and (hovered or selected):
+        elif acting:
             actions = self.actions_for(index)
             for spot, (name, _tip, _callback) in zip(self.action_rects(rect, actions), actions):
                 icon = 16
@@ -1520,13 +1568,16 @@ class RowDelegate(QStyledItemDelegate):
                                    glyph_pixmap(name, tone, icon))
         body, meta = self._fonts(option)
         left = int(badge.right()) + 12 if self.badges else rect.x() + self.PAD_H + 4
-        width = self._text_width(rect.width())
+        width = self._text_width(rect.width(), index, acting)
         meta_metrics, body_metrics = QFontMetrics(meta), QFontMetrics(body)
         if self.inline:
             self._paint_inline(painter, index, rect, left, width, body, meta, colors, kind)
             painter.restore()
             return
-        lines = self._body_lines(index.data(BODY_ROLE) or "", body_metrics, width)
+        lines = self._body_lines(index.data(BODY_ROLE) or "", body_metrics,
+                                 self._text_width(rect.width(), index))
+        if acting and lines:
+            lines = self._body_lines(index.data(BODY_ROLE), body_metrics, width, len(lines))
         under = meta_metrics.height() + 3 if index.data(META_ROLE) else 0
         block = under + body_metrics.lineSpacing() * max(1, len(lines))
         top = rect.y() + max(self.PAD_V, (rect.height() - block) // 2)
@@ -2140,7 +2191,47 @@ class DropZone(QFrame):
         return super().eventFilter(watched, event)
 
 
+# ---- dialogs ----------------------------------------------------------------
+
+def dialog_buttons(*buttons, link=None):
+    """A dialog's footer, the same in every window: what leaves it first, the
+    primary action at the right end, and a `link` at the left. Built by hand
+    rather than with a QDialogButtonBox, whose order follows the desktop."""
+    row = QHBoxLayout()
+    row.setSpacing(BUTTON_GAP)
+    if link is not None:
+        row.addWidget(link)
+    row.addStretch(1)
+    for button in buttons:
+        row.addWidget(button)
+    return row
+
+
 # ---- forms ------------------------------------------------------------------
+
+def under(field, *notes):
+    """`field` with what belongs to it (a status line, a note) right under it
+    in the field column, so a line about one row is never read as another's.
+    Hidden notes take no room."""
+    holder = QWidget()
+    holder.setProperty("under", True)
+    column = QVBoxLayout(holder)
+    column.setContentsMargins(0, 0, 0, 0)
+    column.setSpacing(5)
+    for item in (field, *notes):
+        column.addWidget(item)
+    return holder
+
+
+def mark_inside(field, mark):
+    """`mark` (a small tick) at the right end inside a line edit, whose text
+    stops before it."""
+    row = QHBoxLayout(field)
+    row.setContentsMargins(0, 0, 6, 0)
+    row.addStretch(1)
+    row.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter)
+    field.setTextMargins(0, 0, mark.width() + 4, 0)
+
 
 def body_sized(widget):
     """Give `widget` the size of the interface's text now, for a width that is
@@ -2150,6 +2241,17 @@ def body_sized(widget):
     font.setPointSizeF(max(theme.BODY_POINTS, font.pointSizeF()))
     widget.setFont(font)
     return widget
+
+
+def room_for_bold(button):
+    """Room for the button's words in the heavier weight they take while it is
+    checked: Qt sizes it for the regular one, and the end would be cut."""
+    body_sized(button)
+    regular = button.fontMetrics().horizontalAdvance(button.text())
+    font = button.font()
+    font.setWeight(QFont.Weight.DemiBold)
+    bold = QFontMetrics(font).horizontalAdvance(button.text())
+    button.setMinimumWidth(button.sizeHint().width() + max(0, bold - regular) + 4)
 
 
 def _span_unlabelled(form):

@@ -41,6 +41,11 @@ LINK_LINE = {"dark": "underline"}
 # edge and the others a faint one.
 CARD_EDGE = {"nord": 0.06, "dark": 0.08, "light": 0.16, "dracula": 0.06}
 
+# What a notice strip is washed into and how strongly: the card fill on the
+# dark themes. On white that grey turns the wash muddy, so the light theme
+# tints the white itself, faintly, and leaves the rest to the edge and icon.
+NOTICE = {"light": ("base", 0.08)}
+
 
 def _mix(a, b, amount):
     a, b = a.lstrip("#"), b.lstrip("#")
@@ -55,7 +60,8 @@ def palette(name=DEFAULT):
     for the danger colour."""
     colors = dict(PALETTES.get(name, PALETTES[DEFAULT]))
     colors["tint"] = _mix(colors["surface"], colors["accent"], 0.22)
-    colors["danger_tint"] = _mix(colors["surface"], colors["danger"], 0.18)
+    under, amount = NOTICE.get(name, ("surface", 0.18))
+    colors["danger_tint"] = _mix(colors[under], colors["danger"], amount)
     # The selected home tab: the accent washed into the background, so the
     # solid accent stays for the one primary action on a screen.
     colors["tab"] = _mix(colors["base"], colors["accent"], 0.17)
@@ -64,7 +70,7 @@ def palette(name=DEFAULT):
     colors["selected_tab"] = _mix(colors["surface"], colors["accent"], 0.14)
     # A warning is amber in every theme; the danger colour stays for failures.
     colors["warn"] = WARN.get(name, WARN[DEFAULT])
-    colors["warn_tint"] = _mix(colors["surface"], colors["warn"], 0.18)
+    colors["warn_tint"] = _mix(colors[under], colors["warn"], amount)
     # The edge of a filled card, so it separates from the window in every theme.
     colors["card_edge"] = _mix(colors["surface"], colors["text"],
                                CARD_EDGE.get(name, CARD_EDGE[DEFAULT]))
@@ -85,6 +91,7 @@ QLabel { background: transparent; }
 QLabel#brand { font-size: {+6}; font-weight: 700; }
 QLabel#heading { font-size: {+6}; font-weight: 500; }
 QLabel#pagetitle { font-size: {+4}; font-weight: 600; }
+QLabel#clock { font-size: {+18}; font-weight: 300; }
 QLabel#muted, QLabel#footer { color: @muted; }
 QLabel#footer { padding: 4px 0; }
 QLabel#models { color: @muted; font-size: {-1}; }
@@ -175,6 +182,8 @@ QLineEdit, QPlainTextEdit, QTextBrowser, QListWidget, QComboBox, QSpinBox {
     background: @surface; border: 1px solid @outline; border-radius: 6px;
     padding: 5px 7px; selection-background-color: @accent; selection-color: @accent_text;
 }
+QLineEdit, QPlainTextEdit, QTextBrowser { placeholder-text-color: @muted; }
+QLineEdit:disabled, QPlainTextEdit:disabled { placeholder-text-color: @disabled_text; }
 QLineEdit:disabled, QPlainTextEdit:disabled, QListWidget:disabled,
 QComboBox:disabled, QSpinBox:disabled {
     color: @disabled_text; background: @disabled_bg;
@@ -301,7 +310,6 @@ QFrame#dropzone {
     background: @surface; border: 2px dashed @outline; border-radius: 12px;
 }
 QFrame#dropzone[over="true"] { border-color: @accent; background: @tint; }
-QFrame#chipbox { background: @surface; border: 1px solid @border; border-radius: 11px; }
 QLabel#chiptext { color: @muted; font-size: {-1}; }
 QToolButton#chiplink {
     background: transparent; border: 1px solid transparent; border-radius: 6px;

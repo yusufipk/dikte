@@ -1455,7 +1455,156 @@ class Minutes(HomeFixture):
             self.assertLess(bottom, panel.height())
 
 
+    def failed(self, error="Out of credit (HTTP 402)", audio=True):
+        base = "20261110-140000"
+        cfg.MEETINGS_DIR.mkdir(parents=True, exist_ok=True)
+        cfg.save_meeting({"base": base, "ts": "2026-11-10 14:00:00", "duration": 1080,
+                          "title": "", "status": "failed", "error": error})
+        if audio:
+            cfg.meeting_paths(base)[1].write_bytes(b"RIFF0000WAVE")
+        self.window.show_mode("meeting")
+        self.settle()
+
+    def buttons(self):
+        page = self.window.mode_pages["meeting"]
+        return [button for button in page.findChildren(QPushButton) if button.isVisible()]
+
+    def test_a_failed_meeting_says_why_and_offers_one_thing(self):
+        self.settings.meetings = SimpleNamespace(running_base="", busy=False)
+        self.failed()
+        notice = self.settings.minutes_notice.notice
+        self.assertTrue(notice.isVisible())
+        self.assertIn("Out of credit", notice.text())
+        self.assertNotIn("HTTP", notice.text())
+        self.assertIn("HTTP 402", notice.toolTip())
+        self.assertEqual([button.text() for button in self.buttons()
+                          if button.objectName() == "primary"], ["Try again"])
+        self.assertFalse(self.settings.minutes_copy.isVisible())
+        self.assertFalse(self.window.meeting_error.isVisible())
+
+    def test_a_failed_meeting_with_no_recording_has_nothing_to_retry(self):
+        self.settings.meetings = SimpleNamespace(running_base="", busy=False)
+        self.failed(audio=False)
+        self.assertEqual(self.settings.minutes_pending.label.text(), "The recording is gone.")
+        self.assertNotIn("Try again", [button.text() for button in self.buttons()])
+        self.assertEqual(self.window.meeting_button.objectName(), "primary")
+
+    def test_minutes_being_written_show_progress_and_a_row(self):
+        self.save_meeting()
+        self.controller.meeting_state = "working"
+        self.window.show_mode("meeting")
+        self.window.refresh()
+        self.settle()
+        self.assertTrue(self.window.meeting_progress.isVisible())
+        self.assertFalse(self.window.meeting_hint.isVisible())
+        self.assertRegex(self.window.meeting_status.text(), r"\d s$")
+        row = self.settings.minutes_list.item(0)
+        self.assertEqual(row.data(widgets.BODY_ROLE), "New meeting")
+        self.assertIs(self.settings.minutes_reader.currentWidget(),
+                      self.settings.minutes_working)
+        self.controller.meeting_state = "idle"
+        self.window.refresh()
+        self.settle()
+        self.assertFalse(self.window.meeting_progress.isVisible())
+        self.assertEqual(self.settings.minutes_list.count(), 1)
+        self.assertIs(self.settings.minutes_reader.currentWidget(),
+                      self.settings.minutes_view)
+
+    def test_three_meetings_are_in_sight_in_a_small_window(self):
+        for day in range(1, 6):
+            self.save_meeting(base=f"2026110{day}-140000")
+        self.window.resize(640, 580)
+        self.window.show_mode("meeting")
+        self.settle(8)
+        listing = self.settings.minutes_list
+        third = listing.visualItemRect(listing.item(2))
+        self.assertLessEqual(third.bottom(), listing.viewport().height())
+
+
+class HistoryRows(HomeFixture):
+    """A row's text has the width of the list; its actions take room only
+    while they are drawn."""
+
+    def test_a_row_keeps_its_height_under_the_mouse(self):
+        cfg.append_history({"ts": "2026-11-08 10:00:00", "text": "A few words. " * 40})
+        self.window.resize(640, 580)
+        self.window.show_mode("history")
+        self.settle()
+        listing = self.settings.history
+        delegate = listing.itemDelegate()
+        index = listing.model().index(0, 0)
+        width = listing.viewport().width()
+        self.assertGreater(delegate._text_width(width, index),
+                           delegate._text_width(width, index, acting=True))
+        before = listing.visualItemRect(listing.item(0)).height()
+        listing.setCurrentRow(0)
+        self.settle()
+        self.assertEqual(listing.visualItemRect(listing.item(0)).height(), before)
+
+
+class PageEdges(HomeFixture):
+    """The Dictation tab starts and ends where the tab bar over it does."""
+
+    def edges(self, *parts):
+        first, last = parts[0], parts[-1]
+        return (first.mapTo(self.window, first.rect().topLeft()).x(),
+                last.mapTo(self.window, last.rect().topRight()).x())
+
+    def test_the_card_and_the_notice_share_the_tab_bars_edges(self):
+        cfg.append_history({"ts": "2026-11-08 10:00:00", "text": "A few words."})
+        self.window.refresh_results()
+        window = self.window
+        for width in (640, 720, 1440):
+            for state, message in (("idle", ""), ("recording", ""), ("busy", ""),
+                                   ("idle", "Failed: Timed out")):
+                with self.subTest(width=width, state=state, message=message):
+                    window.resize(width, 760)
+                    self.controller.state = state
+                    self.controller.recording = state == "recording"
+                    self.controller.home_messages["dictation"] = message
+                    window.refresh()
+                    self.settle(8)
+                    tabs = self.edges(window.segments, window.settings_button)
+                    beside = window.recent_panel.isVisible()
+                    self.assertEqual(beside, width == 1440)
+                    right = window.recent_card if beside else window.latest_card
+                    self.assertEqual(self.edges(window.latest_card, right), tabs)
+                    if message:
+                        notice = window.capture_error.notice
+                        self.assertTrue(notice.isVisible())
+                        self.assertEqual(self.edges(notice), self.edges(window.latest_card))
+
+    def test_beside_recent_the_profile_chip_is_in_the_corner(self):
+        self.conf["profiles"] = [{"name": "Mail"}]
+        cfg.append_history({"ts": "2026-11-08 10:00:00", "text": "A few words."})
+        self.window.refresh_results()
+        for width, corner in ((1440, True), (640, False), (1440, True)):
+            self.window.resize(width, 900)
+            self.window.refresh()
+            self.settle(8)
+            chip = self.window.profile_chip
+            self.assertTrue(chip.isVisible())
+            self.assertEqual(chip.parentWidget() is self.window._chip_corner, corner)
+
+
 class SmallerThings(HomeFixture):
+    def test_the_footer_of_every_dialog_ends_with_the_primary(self):
+        from dikte import profiles_ui, setup_ui
+        for dialog in (setup_ui.SetupDialog(self.settings, "cloud"),
+                       setup_ui.SetupDialog(self.settings, "local"),
+                       profiles_ui.EntryDialog(self.settings, "recipe", "Recipe")):
+            self.addCleanup(dialog.deleteLater)
+            dialog.show()
+            self.settle()
+            footer = [button for button in dialog.findChildren(QPushButton)
+                      if button.isVisible()
+                      and button.text() in ("Cancel", "Close")]
+            primary = [button for button in dialog.findChildren(QPushButton)
+                       if button.isVisible() and button.objectName() == "primary"]
+            self.assertEqual((len(footer), len(primary)), (1, 1))
+            self.assertLess(footer[0].mapTo(dialog, footer[0].rect().topLeft()).x(),
+                            primary[0].mapTo(dialog, primary[0].rect().topLeft()).x())
+
     def test_the_folder_chip_says_the_folder_and_its_tooltip_the_path(self):
         from dikte import assistant
         self.conf["assistant_provider"] = "claude"
@@ -1516,6 +1665,12 @@ class Contrast(DikteTest):
                 self.assertGreaterEqual(self.ratio(colors["muted"], colors["surface"]), 4.5)
                 for fill in ("tint", "warn_tint", "danger_tint"):
                     self.assertGreaterEqual(self.ratio(colors["text"], colors[fill]), 4.5)
+
+    def test_a_placeholder_is_as_readable_as_any_muted_text(self):
+        for name in theme.PALETTES:
+            with self.subTest(theme=name):
+                self.assertIn("{ placeholder-text-color: " + theme.palette(name)["muted"],
+                              theme.stylesheet(name, 10))
 
     def test_links_in_a_notice_take_the_text_colour(self):
         for name in theme.PALETTES:

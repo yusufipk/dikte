@@ -139,7 +139,8 @@ class Profiles(DikteTest):
         editor = self.editor(self.config())
         editor.select(0)
         self.assertFalse(editor.apps.isEnabled())
-        self.assertFalse(editor.remove_button.isEnabled())
+        self.assertFalse(editor.remove_action.isEnabled())
+        self.assertFalse(editor.rename_action.isEnabled())
 
     def test_rename_keeps_the_override_pointing_at_it(self):
         conf = self.config(profiles=[{"name": "Mail"}], profile_override="Mail")
@@ -390,8 +391,14 @@ class ActiveProfile(DikteTest):
                   for row in range(editor.list.count())]
         self.assertEqual(checks, [False, False, True])
         editor.select(2)
-        self.assertEqual(editor.use_button.text(), "In use")
-        self.assertFalse(editor.use_button.isEnabled())
+        # A state is words with a tick; only something to do is a button.
+        self.assertEqual(editor.use_words.text(), "In use")
+        self.assertFalse(editor.use_state.isHidden())
+        self.assertTrue(editor.use_button.isHidden())
+        editor.select(1)
+        self.assertTrue(editor.use_state.isHidden())
+        self.assertFalse(editor.use_button.isHidden())
+        self.assertEqual(editor.use_button.text(), "Use this profile")
 
     def test_use_this_profile_moves_the_check_and_is_stored(self):
         conf = self.config(profiles=[{"name": "Mail"}])
@@ -434,11 +441,11 @@ class ActiveProfile(DikteTest):
             editor = self.editor(self.config(profiles=[{"name": "Mail", "apps": ["thunderbird"]}],
                                              profile_by_app=True))
             editor.select(0)
-            self.assertEqual(editor.use_button.text(), "Picked automatically")
-            self.assertFalse(editor.use_button.isEnabled())
+            self.assertEqual(editor.use_words.text(), "Picked automatically")
+            self.assertTrue(editor.use_button.isHidden())
             self.assertFalse(editor.list.item(0).data(widgets.CHECK_ROLE))
             editor.by_app.click()
-            self.assertEqual(editor.use_button.text(), "In use")
+            self.assertEqual(editor.use_words.text(), "In use")
             self.assertTrue(editor.list.item(0).data(widgets.CHECK_ROLE))
 
     def test_example_fields_come_with_learned_styles(self):
@@ -486,7 +493,7 @@ class ProfilesLayout(DikteTest):
             editor.select(0)
             self.assertTrue(editor.matching.isHidden())
             editor.select(1)
-            self.assertEqual(editor.editor_title.text(), "Edit Mail")
+            self.assertEqual(editor.editor_title.text(), "Mail")
             column = editor.editor.layout()
             self.assertLess(column.indexOf(editor.writing), column.indexOf(editor.matching))
             self.assertTrue(editor.rules_disclosure.button.isHidden())
@@ -516,8 +523,9 @@ class ProfilesLayout(DikteTest):
         for _ in range(5):
             _app.processEvents()
         self.assertFalse(editor.split.wide)
+        # Stacked, what is set once comes after what the page is for.
         self.assertEqual(editor.layout().indexOf(editor.everyone),
-                         editor.layout().indexOf(editor.detection) + 1)
+                         editor.layout().count() - 1)
 
     def test_stacked_only_the_page_scrolls(self):
         names = [{"name": f"Profile {index}"} for index in range(4)]
