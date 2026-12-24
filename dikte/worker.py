@@ -282,7 +282,7 @@ class Pipeline(QObject):
             if not percent or time.monotonic() - shown < 1:
                 return
             shown = time.monotonic()
-            self.stage.emit(t("{stage} {percent}%", stage=stage, percent=percent))
+            self.stage.emit(f"{stage} {i18n.percent(percent)}")
 
         def ask():
             return cleanup.run(raw, self.conf, prompt, dictation=True,

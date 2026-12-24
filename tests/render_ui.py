@@ -312,7 +312,6 @@ def home_screens(app):
     home._open_selected()
     yield "history-opened", home.findChildren(QDialog)[-1], (680, 560)
     settings.history_search.setText("sunum")
-    QTest.qWait(300)   # the search box fades its clear button in
     yield "history-search", home, HOME
     settings.history_search.setText("fatura")
     yield "history-search-empty", home, HOME
@@ -331,6 +330,11 @@ def empty_screens(app):
         app.home.show_mode(mode)
         yield f"{mode}-empty", app.home, HOME
         yield f"{mode}-empty-wide", app.home, DESKTOP
+    app.home._set_up()
+    yield "dictation-invite", app.home, HOME
+    with mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value=""):
+        app.settings.shortcuts_changed.emit()
+        yield "dictation-invite-install", app.home, HOME
     app.settings.show_page("editing")
     yield "settings-editing-empty", app.settings, (940, None)
     app.settings.show_page("profiles")
@@ -341,10 +345,6 @@ def setup_screens(app):
     app.home.show_mode("dictation")
     yield "setup", app.home, HOME
     yield "setup-wide", app.home, DESKTOP
-    with mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value=""):
-        app.settings.shortcuts_changed.emit()
-        yield "setup-shortcut", app.home, HOME
-    app.settings.shortcuts_changed.emit()
     dialog = SetupDialog(app.settings, "cloud", app.home)
     yield "setup-cloud", dialog, None
     # What happens to an open dialog happens to it while it is on screen, so

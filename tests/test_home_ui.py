@@ -161,6 +161,9 @@ class Home(HomeFixture):
 
     def test_meeting_and_assistant_actions_share_one_row(self):
         self.save_meeting()
+        cfg.append_history({"ts": "2026-11-08 10:00:00", "mode": "ask", "question": "First",
+                            "text": "One"})
+        self.window.refresh_results()
         self.window.resize(620, 760)
         for mode, labels in (
             # Open the folder and Delete are in the More menu beside Copy.
@@ -242,10 +245,10 @@ class Home(HomeFixture):
     def test_missing_local_model_opens_setup_without_recording(self):
         self.conf["transcribe_provider"] = "local"
         self.window.refresh()
-        # The welcome is over the setup tiles; the state title is empty.
+        # The question is over the setup tiles; the state title is empty.
         self.assertEqual(self.window.capture_status.text(), "")
-        self.assertEqual(self.window.capture_status.accessibleName(), "Welcome to Dikte")
-        self.assertEqual(self.window.welcome.text(), "Welcome to Dikte")
+        self.assertEqual(self.window.capture_status.accessibleName(), "Set up transcription")
+        self.assertEqual(self.window.welcome.text(), "What should turn your speech into text?")
         # The ways to set up, and no microphone that cannot work yet, nor
         # anything left over from a setup that is not there.
         self.assertFalse(self.window.setup_tile.isHidden())
@@ -270,7 +273,7 @@ class Home(HomeFixture):
         self.window._capture()
         self.controller.start.assert_called_once()
         self.assertFalse(self.controller.paste_override["dictation"])
-        self.assertIn("01:05", self.window.capture_status.text())
+        self.assertIn("1:05", self.window.capture_status.text())
         self.assertTrue(self.window.pause_button.isVisible())
         self.window._capture()
         self.controller.stop.assert_called_once()
@@ -669,7 +672,7 @@ class Round4(HomeFixture):
         self.controller.recording = True
         self.window.refresh()
         self.assertEqual(self.window.capture_status.accessibleName(), "Recording")
-        self.assertIn("01:05", self.window.capture_status.text())
+        self.assertIn("1:05", self.window.capture_status.text())
 
 
 
@@ -712,7 +715,7 @@ class Round6(HomeFixture):
         self.controller.overlay = SimpleNamespace(levels=[0.5] * 22, levels2=[])
         self.record(from_button=True)
         self.window._feed_meters()
-        self.assertEqual(self.window.capture_meter.role, "danger")
+        self.assertEqual(self.window.capture_meter.role, "rec")
         self.controller.paused = True
         self.window.refresh()
         before = list(self.window.capture_meter.levels)
@@ -721,12 +724,23 @@ class Round6(HomeFixture):
         self.assertEqual(self.window.capture_meter.levels, before)
         self.assertEqual(self.window.capture_meter.role, "warn")
 
-    def test_a_failure_takes_the_shortcut_lines_place(self):
+    def test_a_failure_stands_over_the_button_and_moves_nothing(self):
+        def settled():
+            self.window.refresh()
+            for _ in range(5):
+                QApplication.processEvents()
+            return [part.mapTo(self.window, part.rect().topLeft()).y() for part in
+                    (self.window.capture_button, self.window.capture_hint)]
+        before = settled()
         self.controller.home_messages["dictation"] = "Failed: Timed out"
-        self.window.refresh()
+        self.assertEqual(settled(), before)
         self.assertEqual(self.window.capture_button.width(), 112)
-        self.assertTrue(self.window.capture_hint.isHidden())
-        self.assertFalse(self.window.capture_error.notice.isHidden())
+        # How to start another one is still said.
+        self.assertFalse(self.window.capture_hint.isHidden())
+        notice = self.window.capture_error.notice
+        self.assertFalse(notice.isHidden())
+        bottom = notice.mapTo(self.window, notice.rect().bottomLeft()).y()
+        self.assertGreaterEqual(before[0] - bottom, 16)
         self.controller.home_messages["dictation"] = ""
         self.window.refresh()
         self.assertEqual(self.window.capture_button.width(), 112)
@@ -774,7 +788,7 @@ class Round8(HomeFixture):
 
     def test_the_footer_chip_names_the_speech_model_not_the_provider(self):
         self.conf["transcribe_model"] = "openai/whisper-1"
-        self.assertEqual(self.chip(), "Speech: whisper-1")
+        self.assertEqual(self.chip(), "Speech: Whisper 1")
         tip = self.window.footer.toolTip()
         self.assertIn("Provider: OpenAI", tip)
         self.assertIn("openai/whisper-1", tip)
@@ -783,18 +797,18 @@ class Round8(HomeFixture):
         self.conf["transcribe_provider"] = "custom"
         self.conf["custom_base_url"] = "http://127.0.0.1:9/v1"
         self.conf["custom_transcribe_model"] = "Systran/faster-whisper-large-v3"
-        self.assertEqual(self.chip(), "Speech: faster-whisper-large-v3")
+        self.assertEqual(self.chip(), "Speech: Faster Whisper Large v3")
         self.conf["custom_transcribe_model"] = ""
         self.assertEqual(self.chip(), "Speech: Server default")
         self.assertEqual(home_ui.model_name("ggml-large-v3-turbo-q5_0.bin", "local"),
-                         "large-v3-turbo-q5_0")
+                         "Whisper Large v3 Turbo")
         self.assertEqual(home_ui.model_name("", "local"), "")
 
     def test_the_footer_chip_names_a_gateway_preset_and_where_it_runs(self):
         self.conf["transcribe_provider"] = "custom"
         self.conf["transcribe_custom_preset"] = "groq"
         self.conf["groq_transcribe_model"] = "whisper-large-v3-turbo"
-        self.assertEqual(self.chip(), "Speech: whisper-large-v3-turbo")
+        self.assertEqual(self.chip(), "Speech: Whisper Large v3 Turbo")
         self.assertIn("Provider: Groq", self.window.footer.toolTip())
         # A gateway has no server default; an empty box is a model to choose.
         self.conf["groq_transcribe_model"] = ""
@@ -1031,14 +1045,14 @@ class OwnerRound(HomeFixture):
         self.window.refresh()
         QApplication.processEvents()
         self.assertTrue(self.window.capture_status.isVisible())
-        self.assertIn("01:05", self.window.capture_status.text())
+        self.assertIn("1:05", self.window.capture_status.text())
         self.assertEqual(button.mapTo(self.window, button.rect().topLeft()), before)
         self.controller.ask_state = "recording"
         self.window.show_mode("ask")
         self.window.refresh()
         QApplication.processEvents()
         self.assertTrue(self.window.ask_status.isVisible())
-        self.assertIn("01:05", self.window.ask_status.text())
+        self.assertIn("1:05", self.window.ask_status.text())
 
     def test_the_assistant_rows_breathe(self):
         from dikte import widgets
@@ -1367,17 +1381,21 @@ class FirstRun(HomeFixture):
         self.assertAlmostEqual(main.geometry().center().x(),
                                main.parentWidget().rect().center().x(), delta=1)
 
-    def test_the_shortcut_line_says_what_the_key_waits_for(self):
+    def test_the_invitation_says_what_the_key_waits_for(self):
         for state, words, offered in (
-                ("live", "starts and stops dictation in any program", False),
+                ("live", "in any program and start talking.", False),
                 ("login", "works after you log in again", False),
                 ("missing", "is not installed yet", True)):
             with self.subTest(state=state), \
                     mock.patch.object(self.settings, "shortcut_state", return_value=state), \
                     mock.patch.object(self.window, "_keys", return_value=["Ctrl", "Space"]):
-                self.settings.shortcuts_changed.emit()
-                self.assertIn(words, self.window.setup_hint.accessibleName())
+                self.window._set_up()
+                self.assertIn(words, self.window.capture_hint.accessibleName())
                 self.assertEqual(self.window.setup_shortcut.isHidden(), not offered)
+        # Once there is something else to say, the button goes with the line.
+        self.controller.home_messages["dictation"] = "Transcript ready"
+        self.window.refresh()
+        self.assertTrue(self.window.setup_shortcut.isHidden())
 
 
 class EmptyLists(HomeFixture):
@@ -1484,18 +1502,31 @@ class Minutes(HomeFixture):
     def test_a_failed_meeting_says_why_and_offers_what_can_solve_it(self):
         self.settings.meetings = SimpleNamespace(running_base="", busy=False)
         self.failed()
-        notice = self.settings.minutes_notice.notice
+        notice = self.settings.minutes_trouble.notice
         self.assertTrue(notice.isVisible())
         self.assertIn("Out of credit", notice.text())
         self.assertNotIn("HTTP", notice.text())
         self.assertIn("HTTP 402", notice.toolTip())
-        # Trying again fails the same way until the account is seen to, so
-        # that is what stands out.
+        self.assertIn("kept", self.settings.minutes_trouble.kept.text())
+        # Credit is added outside Dikte, and then the same try goes through.
         self.assertEqual([button.text() for button in self.buttons()
-                          if button.objectName() == "primary"], ["Open model settings"])
-        self.assertIn("Try again", [button.text() for button in self.buttons()])
+                          if button.objectName() == "primary"], ["Try again"])
+        self.assertIn("Open model settings", [button.text() for button in self.buttons()])
+        # One block: the cause, the recording and the buttons share an edge.
+        block = self.settings.minutes_trouble
+        self.assertEqual(len({part.mapTo(self.window, part.rect().topLeft()).x()
+                              for part in (block.notice, block.kept, block.retry)}), 1)
+        self.assertFalse(self.settings.minutes_bar.isVisible())
         self.assertFalse(self.settings.minutes_copy.isVisible())
         self.assertFalse(self.window.meeting_error.isVisible())
+
+    def test_a_refused_key_puts_the_settings_first(self):
+        self.settings.meetings = SimpleNamespace(running_base="", busy=False)
+        self.failed("Bad key (HTTP 401)")
+        self.assertEqual([button.text() for button in self.buttons()
+                          if button.objectName() == "primary"], ["Open model settings"])
+        block = self.settings.minutes_trouble
+        self.assertLess(block.settings.x(), block.retry.x())
 
     def test_another_failure_is_tried_again(self):
         self.settings.meetings = SimpleNamespace(running_base="", busy=False)
@@ -1507,7 +1538,7 @@ class Minutes(HomeFixture):
     def test_a_credit_failure_leads_to_the_minutes_model_and_a_key_failure_to_the_key(self):
         self.settings.meetings = SimpleNamespace(running_base="", busy=False)
         self.failed()
-        self.settings.minutes_pending.other.click()
+        self.settings.minutes_trouble.settings.click()
         self.assertEqual(self.settings.current_page(), "meeting")
         self.failed("Bad key (HTTP 401)")
         self.settings._load_minutes()
@@ -1516,7 +1547,7 @@ class Minutes(HomeFixture):
     def test_a_failed_meeting_with_no_recording_has_nothing_to_retry(self):
         self.settings.meetings = SimpleNamespace(running_base="", busy=False)
         self.failed(audio=False)
-        self.assertEqual(self.settings.minutes_pending.label.text(), "The recording is gone.")
+        self.assertEqual(self.settings.minutes_trouble.kept.text(), "The recording is gone.")
         self.assertNotIn("Try again", [button.text() for button in self.buttons()])
         self.assertEqual(self.window.meeting_button.objectName(), "primary")
 
@@ -1742,6 +1773,31 @@ class Outcomes(HomeFixture):
 
 
 class AssistantLayout(HomeFixture):
+    def test_with_nothing_asked_the_button_stands_under_the_invitation(self):
+        for width in (640, 1440):
+            with self.subTest(width=width):
+                self.window.resize(width, 800)
+                self.window.show_mode("ask")
+                self.settle()
+                window = self.window
+                self.assertTrue(window.ask_empty.isVisible())
+                self.assertFalse(window.ask_thread.isVisible())
+                self.assertFalse(window.ask_new.isVisible())
+                self.assertFalse(window.ask_side_new.isVisible())
+                bottom = window.ask_empty.mapTo(
+                    window, window.ask_empty.rect().bottomLeft()).y()
+                top = window.ask_button.mapTo(window, window.ask_button.rect().topLeft()).y()
+                self.assertLess(0 <= top - bottom and top - bottom, 60)
+                self.assertLess(top, window.height() * 0.65)
+
+    def test_wide_the_conversation_and_its_facts_share_their_edges(self):
+        self.window.resize(1440, 800)
+        self.window.show_mode("ask")
+        self.settle()
+        edges = [(part.mapTo(self.window, part.rect().topLeft()).y(), part.height())
+                 for part in (self.window.ask_pane, self.window.ask_side)]
+        self.assertEqual(edges[0], edges[1])
+
     def test_the_next_question_is_asked_under_the_newest_answer(self):
         cfg.append_history({"ts": "2026-11-08 10:00:00", "mode": "ask", "question": "First",
                             "text": "One"})
@@ -1797,6 +1853,9 @@ class Contrast(DikteTest):
                 self.assertGreaterEqual(self.ratio(colors["muted"], colors["surface"]), 4.5)
                 for fill in ("tint", "warn_tint", "danger_tint"):
                     self.assertGreaterEqual(self.ratio(colors["text"], colors[fill]), 4.5)
+                for sound in ("rec", "ask", "them"):
+                    for under in ("base", "surface"):
+                        self.assertGreaterEqual(self.ratio(colors[sound], colors[under]), 3)
 
     def test_a_placeholder_is_as_readable_as_any_muted_text(self):
         for name in theme.PALETTES:

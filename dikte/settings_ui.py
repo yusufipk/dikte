@@ -890,7 +890,7 @@ class LocalModelBox(QGroupBox):
             # underneath, or the settings came from another machine.
             marks = [t("not downloaded")]
         else:
-            marks = [ggml.human_size(item.size)]
+            marks = [ggml.rough_size(item.size)]
         # Before the weights, so a box too narrow for the row loses those
         # rather than the verdict.
         if item is not None and not here and not ggml.fits(item.size):
@@ -1062,9 +1062,9 @@ class LocalModelBox(QGroupBox):
         self._progress.emit(job, done, total)
 
     def _on_progress(self, job, done, total):
-        share = f" ({done * 100 // total}%)" if total else ""
+        share = f" ({i18n.percent(done * 100 // total)})" if total else ""
         text = t("Downloading: {done} of {total}{share}",
-                 done=ggml.human_size(done), total=ggml.human_size(total or done),
+                 done=ggml.rough_size(done), total=ggml.rough_size(total or done),
                  share=share)
         if job == "model":
             self.status.setText(text)
@@ -1283,6 +1283,55 @@ def _retryable(row):
     return bool(row.get("failed")) and worker.is_kept_recording(row.get("audio"))
 
 
+class FailedMeeting(QWidget):
+    """A meeting whose minutes could not be written, in the reader: the cause,
+    what is left of it and what to do, as one block with one left edge."""
+
+    WIDTH = 560
+
+    def __init__(self, more, parent=None):
+        super().__init__(parent)
+        self.notice = widgets.Notice(tone="danger")
+        self.kept = QLabel()
+        self.kept.setWordWrap(True)
+        self.retry = QPushButton(t("Try again"))
+        self.settings = QPushButton()
+        self.more = more
+        block = QWidget()
+        block.setMaximumWidth(self.WIDTH)
+        inside = QVBoxLayout(block)
+        inside.setContentsMargins(0, 0, 0, 0)
+        inside.setSpacing(12)
+        inside.addWidget(self.notice)
+        inside.addWidget(self.kept)
+        self.buttons = QHBoxLayout()
+        self.buttons.setSpacing(widgets.BUTTON_GAP)
+        for button in (self.retry, self.settings, more):
+            self.buttons.addWidget(button)
+        self.buttons.addStretch(1)
+        widgets.roomy(self.retry, self.settings)
+        inside.addLayout(self.buttons)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(block, 1000)
+        row.addStretch(1)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addStretch(2)
+        column.addLayout(row)
+        column.addStretch(3)
+
+    def set(self, said, detail, kept, settings_first):
+        """The cause with its details in the tooltip, what is left, and
+        whether the way to the settings comes before another try."""
+        self.notice.set(said, detail)
+        self.kept.setText(kept)
+        first, second = ((self.settings, self.retry) if settings_first
+                         else (self.retry, self.settings))
+        self.buttons.insertWidget(0, first)
+        self.buttons.insertWidget(1, second)
+
+
 class SettingsWindow(QDialog):
     applied = pyqtSignal()
     # A save changed the interface language. Every label below is translated
@@ -1351,6 +1400,8 @@ class SettingsWindow(QDialog):
         self._shortcut_rows = {}
         self._shortcut_tips = {}
         self._shortcut_buttons = {}
+        self._shortcut_slots = []
+        self._label_forms = []
         # Each provider keeps its own transcription model, so switching the
         # provider back and forth never overwrites the other one's.
         self._models = dict.fromkeys((name for name in cfg.TRANSCRIBERS if name != "custom"), "")
@@ -1399,6 +1450,10 @@ class SettingsWindow(QDialog):
             page.setParent(self)
             page.hide()
         tabs.tabBar().hide()
+        # The keys under Other connections line up with the sections above.
+        width = widgets.label_column(self._label_forms + self.profiles_editor.forms())
+        for name in self._key_names:
+            name.setMinimumWidth(width)
 
         # The sidebar: every page in view at once, rather than behind a
         # dropdown that looks like one more setting.
@@ -1466,7 +1521,9 @@ class SettingsWindow(QDialog):
         hrule.setObjectName("rule")
         right = QVBoxLayout()
         right.setContentsMargins(0, 14, 0, 0)
-        right.setSpacing(8)
+        # The scrolled page brings its own air (_scrolled); space out here
+        # would stay put as a blank band the page is cut at.
+        right.setSpacing(0)
         right.addLayout(title_row)
         right.addWidget(tabs, 1)
         right.addWidget(hrule)
@@ -1500,25 +1557,27 @@ class SettingsWindow(QDialog):
         self._load()
         for button in self.findChildren(QPushButton):
             button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        compact = self._short_selects()
-        # One width for every short select and one for every number box, so
-        # the fields of a page end where the fields above them end; only the
-        # model names, the devices and free text stretch with the window.
-        for box in compact:
+        # Every field ends at the right edge of its box, but for the number
+        # boxes: those are short, clearly so, and all of one width, which is
+        # what the longest word standing in for a number needs.
+        numbers = [box for box in self.tabs.findChildren(QSpinBox)]
+        width = max([widgets.NUMBER_WIDTH] + [
+            box.fontMetrics().horizontalAdvance(box.specialValueText()) + 56
+            for box in numbers if box.specialValueText()])
+        for box in numbers:
             box.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-            if isinstance(box, QComboBox):
-                box.setFixedWidth(widgets.SELECT_WIDTH)
-                # A longer entry is elided in the closed box and shown whole
-                # in the list that drops down.
-                LocalModelBox._fit_popup(box)
-            else:
-                # The same short width as the selects: two widths per page,
-                # full or short, rather than one per kind of control.
-                box.setFixedWidth(max(widgets.SELECT_WIDTH, box.minimumWidth()))
+            box.setFixedWidth(width)
             holder = box.parentWidget()
             if holder is not None and holder.property("under"):
                 # With a line under it the box is in a column of its own.
                 holder.layout().setAlignment(box, Qt.AlignmentFlag.AlignLeft)
+        # A longer entry is elided in the closed box and shown whole in the
+        # list that drops down. The model boxes see to their own.
+        own = {box for local in (self.local_whisper, self.local_llm)
+               for box in local.findChildren(QComboBox)}
+        for box in self.tabs.findChildren(QComboBox):
+            if box not in own:
+                LocalModelBox._fit_popup(box)
         # The buttons at the right end of a field are one width, so the
         # fields before them all end at the same x too.
         trailing = [button for button in self.tabs.findChildren(QAbstractButton)
@@ -1531,6 +1590,17 @@ class SettingsWindow(QDialog):
         for part in trailing + [slot for slot in self.tabs.findChildren(QWidget)
                                 if slot.property("turns")]:
             part.setFixedWidth(width)
+        # The same for the shortcuts, whose places hold Install or a word.
+        width = 0
+        for _slot, state, install in self._shortcut_slots:
+            for part in (state, install):
+                part.ensurePolished()
+            width = max(width, install.sizeHint().width(), *(
+                state.fontMetrics().horizontalAdvance(words) + 2
+                for words in (t("Installed"), t("After next login"))))
+        for slot, _state, install in self._shortcut_slots:
+            slot.setFixedWidth(width)
+            install.setFixedWidth(width)
         # The stylesheet's padding does not reach the editor inside a spin
         # box, so its text would sit against the frame while every combo and
         # line edit beside it starts 7 px in.
@@ -1542,14 +1612,13 @@ class SettingsWindow(QDialog):
         # A long entry (a model file and its "not downloaded" note) would
         # otherwise set the box's minimum width and push the page sideways.
         for box in self.tabs.findChildren(QComboBox):
-            if box not in compact:
-                box.setSizeAdjustPolicy(
-                    QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-                box.setMinimumContentsLength(14)
-                if not box.minimumWidth():
-                    # The least it asks for was worked out from its entries
-                    # when it was laid out, and Qt keeps that number.
-                    box.setMinimumWidth(160)
+            box.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(14)
+            if not box.minimumWidth():
+                # The least it asks for was worked out from its entries
+                # when it was laid out, and Qt keeps that number.
+                box.setMinimumWidth(160)
         # Listed once, in a fixed order. findChildren follows the order of the
         # children, and showing a tab raises its page to the end of that, so a
         # list read again after the user moved between tabs would compare its
@@ -1806,6 +1875,7 @@ class SettingsWindow(QDialog):
             self.nav.item(row).setText("" if compact else t(short))
         self._size_sidebar()
         self.page_title.setVisible(compact)
+        self.title_row.setContentsMargins(0, 0, 0, 8 if compact else 0)
         QTimer.singleShot(0, self._align_title)
 
     def _size_sidebar(self):
@@ -1939,22 +2009,21 @@ class SettingsWindow(QDialog):
         and hide) and its form."""
         return widgets.section(title)
 
-    @staticmethod
-    def _align_labels(*boxes):
-        """One label column for every section of a page: as wide as the
-        longest label on it, up to widgets.LABEL_MAX, where a longer label
-        wraps rather than pushing every field to the right. Sibling cards
-        then start their controls at the same x. A row with no label (a lone
-        checkbox, a status line, a row of buttons) spans the whole width
-        rather than sitting behind an empty label. Forms nested in a section
-        (box.subforms) share the column. Returns its width."""
+    def _align_labels(self, *boxes):
+        """One label column for every section of a page, and once all pages
+        are there for every page (widgets.label_column), so the controls start
+        at the same x wherever they are. A row with no label (a lone checkbox,
+        a status line, a row of buttons) spans the whole width rather than
+        sitting behind an empty label. Forms nested in a section
+        (box.subforms) share the column."""
         forms = []
         for box in boxes:
             form = getattr(box, "form", None)
             if not isinstance(form, QFormLayout):
                 continue
             forms += [form] + list(getattr(box, "subforms", []))
-        return widgets.align_form(forms) if forms else 0
+        widgets.align_form(forms)
+        self._label_forms += forms
 
     @staticmethod
     def _advanced(box, form, *rows, into=None):
@@ -2618,8 +2687,8 @@ class SettingsWindow(QDialog):
         # How hard either kind of cleanup model thinks: one row each, since
         # the two default to opposite things, and only the chosen one shows.
         self.cleanup_advanced, self.cleanup_advanced_form = self._advanced(
-            orr, orr_form, (t("Thinking"), self.cleanup_reasoning),
-            (t("Thinking"), self.local_llm_reasoning), into=advanced)
+            orr, orr_form, (t("Thinking level"), self.cleanup_reasoning),
+            (t("Thinking level"), self.local_llm_reasoning), into=advanced)
         self.local_llm.stuck.connect(lambda: self.cleanup_advanced.set_expanded(True))
 
         # One box for both servers rather than a row inside each: what is being
@@ -2665,18 +2734,14 @@ class SettingsWindow(QDialog):
             line.addWidget(change)
             used_form.addRow(title, row)
             self._models_used[job] = shown
-        # Wide: speech to text on the left, on the right the other jobs, what
-        # every job on this computer shares and the keys nothing uses yet.
-        # Narrow: one column in that order.
         self.local_box.setProperty("cell_stretch", 0)
         self.models_used.setProperty("cell_stretch", 0)
-        page.columns = widgets.Columns(
-            [(stt, [self.models_used, self.local_box, self.other_connections])])
+        self._stt_box = stt
+        self._local_shown = None
+        self._model_columns = page.columns = widgets.Columns([(stt, self.models_used)])
+        self._pair_models(False)
         outer.addWidget(page.columns)
-        # The keys under Other connections line up with the sections above.
-        width = self._align_labels(stt, self.local_box, self.models_used)
-        for name in self._key_names:
-            name.setMinimumWidth(width)
+        self._align_labels(stt, self.local_box, self.models_used)
 
         outer.addStretch(1)
         return page
@@ -2721,7 +2786,7 @@ class SettingsWindow(QDialog):
                 self._models_used[job].set(t("Off"))
                 continue
             service = provider.currentText()
-            self._models_used[job].set(full.rsplit("/", 1)[-1] or t("Model not selected"),
+            self._models_used[job].set(widgets.model_label(full) or t("Model not selected"),
                                        widgets.meta_line(service, full))
 
     def _idle_suffix(self, minutes):
@@ -2744,11 +2809,27 @@ class SettingsWindow(QDialog):
 
     def _refresh_local_box(self):
         """The idle unload is only on screen when something here runs locally."""
-        self.local_box.setVisible(
-            (self.transcribe_provider.currentData() or "local") == "local"
-            or (self.cleanup_provider.currentData() or "openrouter") == "local"
-            or self._minutes_provider() == "local"
-        )
+        shown = ((self.transcribe_provider.currentData() or "local") == "local"
+                 or (self.cleanup_provider.currentData() or "openrouter") == "local"
+                 or self._minutes_provider() == "local")
+        self._pair_models(shown)
+        self.local_box.setVisible(shown)
+
+    def _pair_models(self, local):
+        """Two columns on a wide window: speech to text beside what the models
+        on this computer share, and under them the other jobs beside the keys
+        nothing uses yet; or without the former, speech to text beside both.
+        Narrow, one column in the order of use."""
+        if local == self._local_shown:
+            return
+        self._local_shown = local
+        stt, used, box, other = (self._stt_box, self.models_used, self.local_box,
+                                 self.other_connections)
+        if local:
+            self._model_columns.set_rows([(stt, box), (used, other)],
+                                         order=[stt, used, box, other])
+        else:
+            self._model_columns.set_rows([(stt, [used, box, other])])
 
     def _minutes_provider(self):
         """The minutes provider chosen on screen, or "" before that box exists."""
@@ -2838,22 +2919,25 @@ class SettingsWindow(QDialog):
         self._align_labels(self.cleanup_box)
         page.columns = widgets.Columns([(dictionary, [self.cleanup_box, rules])], threshold=900)
 
-        def arrange(wide):
-            """Side by side the page fills the window: the list grows to it,
-            and the instructions stand open in what cleanup leaves of their
-            column. Stacked, the list shows a few rows and the instructions
-            wait folded, so that all three parts are in view."""
+        def arrange(*_):
+            """The list as tall as its words, up to a few rows when stacked
+            and more of them side by side. The instructions stay as the user
+            left them; opened beside the list, they and the list take the
+            height the window has."""
+            wide = bool(page.columns.wide)
+            fill = wide and holders[self.prompt_stack.currentIndex()].disclosure.expanded()
+            words = profiles_ui.DictionaryEditor
             self.dictionary_editor.set_max_rows(
-                0 if wide else profiles_ui.DictionaryEditor.MAX_ROWS)
-            for editor_holder in holders:
-                editor_holder.disclosure.set_expanded(wide)
-            rules.inside.setStretch(0, 1 if wide else 0)
-            rules.inside.setStretch(1, 0 if wide else 1)
-            layout.setStretch(0, 1 if wide else 0)
-            layout.setStretch(1, 0 if wide else 1)
+                0 if fill else words.WIDE_ROWS if wide else words.MAX_ROWS)
+            for inside in (rules.inside, layout):
+                inside.setStretch(0, 1 if fill else 0)
+                inside.setStretch(1, 0 if fill else 1)
         layout.addWidget(page.columns)
         layout.addStretch(1)
         page.columns.on_arrange = arrange
+        self.prompt_stack.currentChanged.connect(arrange)
+        for editor_holder in holders:
+            editor_holder.disclosure.toggled.connect(arrange)
         return page
 
     def _assistant_tab(self):
@@ -2911,7 +2995,7 @@ class SettingsWindow(QDialog):
             "A command still running after this is given up on. The tray menu "
             "can stop one earlier."
         ))
-        self._advanced(how, how_form, (t("Thinking"), self.assistant_reasoning),
+        self._advanced(how, how_form, (t("Thinking level"), self.assistant_reasoning),
                        (t("Give up after"), self.assistant_timeout))
 
         # One box per provider, only the chosen one on screen: they have nothing
@@ -3169,7 +3253,7 @@ class SettingsWindow(QDialog):
         ))
         models_form.addRow("", self.meeting_cleanup)
         self.meeting_advanced, _reasoning_form = self._advanced(
-            models, models_form, (t("Thinking"), self.meeting_reasoning))
+            models, models_form, (t("Thinking level"), self.meeting_reasoning))
         self.meeting_provider.currentIndexChanged.connect(self._meeting_provider_changed)
         self.meeting_prompt, editor = self._instructions(cfg.default_meeting_prompt)
         self.meeting_prompt.setToolTip(t("System instruction given to the minutes model."))
@@ -3229,6 +3313,12 @@ class SettingsWindow(QDialog):
         more.setMenu(menu)
         more.actions_ = actions
         return more
+
+    def _same_more(self, more):
+        """Another button for `more`'s menu, for a place `more` is not in."""
+        twin = self._more_button([])
+        twin.setMenu(more.menu())
+        return twin
 
     def _minutes_tab(self):
         page = QWidget()
@@ -3301,17 +3391,21 @@ class SettingsWindow(QDialog):
         self.minutes_pending = widgets.EmptyState(
             "meeting", "", t("Write it up"), self._retry_minutes, framed=False)
         self.minutes_pending.button.setObjectName("primary")
-        for button in (self.minutes_settings, self.minutes_pending.other):
-            button.setText(t("Open model settings"))
-            button.setObjectName("primary")
-            button.clicked.connect(lambda: self.history_action.emit("minutes"))
+        self.minutes_pending.add_action(self._same_more(more))
         self.minutes_reader.addWidget(self.minutes_pending)
+        # One whose last try left nothing: why, what is left and the ways on.
+        self.minutes_trouble = FailedMeeting(self._same_more(more))
+        self.minutes_trouble.retry.clicked.connect(self._retry_minutes)
+        for button in (self.minutes_settings, self.minutes_trouble.settings):
+            button.setText(t("Open model settings"))
+            button.clicked.connect(lambda: self.history_action.emit("minutes"))
+        self.minutes_reader.addWidget(self.minutes_trouble)
         # The one being written up now.
         self.minutes_working = widgets.EmptyState(
             "history", t("You can close this window; the minutes will show up here."),
             framed=False)
         self.minutes_reader.addWidget(self.minutes_working)
-        # Why the last try failed, over whatever there is to read.
+        # Why the last try failed, over the transcript it left.
         self.minutes_notice = widgets.StatusLine()
         self.minutes_step = ""
         self._minutes_run = ""
@@ -3350,6 +3444,7 @@ class SettingsWindow(QDialog):
         self.file_drop.dropped.connect(self._use_file)
         self.file_drop.accept_drops(options)
         self.file_label = self.file_drop.title
+        self.file_column = layout
         layout.addWidget(self.file_drop)
         layout.addSpacing(4)
 
@@ -3486,9 +3581,17 @@ class SettingsWindow(QDialog):
         stack.addWidget(card, 1)
         self.file_split = widgets.Split(controls, transcript, side=330, threshold=820,
                                         fit_first=True)
+        # Beside the transcript the zone takes the height its card has left.
+        self.file_split.arranged = self._arrange_file
+        self._arrange_file(bool(self.file_split.wide))
         outer.addWidget(self.file_split, 1)
         self._sync_file_actions()
         return page
+
+    def _arrange_file(self, wide):
+        self.file_drop.set_tall(wide)
+        self.file_column.setStretchFactor(self.file_drop, 1 if wide else 0)
+        self.file_column.setStretch(self.file_column.count() - 1, 0 if wide else 1)
 
     def _sync_file_actions(self):
         """Each button only with something to act on: a file to transcribe,
@@ -3550,12 +3653,11 @@ class SettingsWindow(QDialog):
             missing_tip=t("No global shortcut installed. The tray menu asks it too."),
         )
         box = self._shortcut_row(asking_form, "assist", t("Selected text"))
-        # The key does nothing while the feature is off, so it is greyed out,
-        # all but Remove: a key installed earlier can still be taken back.
+        # The key does nothing while the feature is off, so it is greyed out;
+        # a key set earlier can still be cleared (_enable_assist_shortcut).
         row = box.parentWidget()
-        self._assist_shortcut = [box, asking_form.labelForField(row.parentWidget())] + [
-            button for button in row.findChildren(QPushButton)
-            if button.text() != t("Remove")]
+        self._assist_shortcut = [asking_form.labelForField(row.parentWidget()),
+                                 *row.findChildren(QPushButton)]
         # Off, the key does nothing: a link to the switch that turns it on,
         # rather than directions to it.
         self.assist_enable_link = QPushButton(t("Enable in Assistant"))
@@ -3575,7 +3677,7 @@ class SettingsWindow(QDialog):
             missing_tip=t("No global shortcut installed. The tray menu starts a meeting too."),
         )
 
-        how, how_form = self._section(t("How shortcuts work here"))
+        how, how_form = self._section(t("How they work"))
         self.evdev_enabled = QCheckBox(t("Work right away, without logging in again"))
         self.evdev_enabled.setToolTip(t(
             "For when the {desktop} shortcut is not active yet. Dikte reads the "
@@ -3649,11 +3751,9 @@ class SettingsWindow(QDialog):
         layout.setSpacing(widgets.BUTTON_GAP)
         self.history_search = QLineEdit()
         self.history_search.setPlaceholderText(t("Search the history"))
-        self.history_search.setClearButtonEnabled(True)
+        widgets.clearable(self.history_search, t("Clear search"))
         self.history_search.setAccessibleName(t("Search the history"))
-        self.history_search.addAction(
-            widgets.glyph("search", theme.palette(self.conf["theme"])["muted"], 16),
-            QLineEdit.ActionPosition.LeadingPosition)
+        widgets.FieldAction(self.history_search, "search", leading=True)
         self.history_search.textChanged.connect(self._filter_history)
         search = QHBoxLayout()
         search.addWidget(self.history_search, 1)
@@ -3936,29 +4036,32 @@ class SettingsWindow(QDialog):
 
     def _shortcut_row(self, form, which, label, placeholder="",
                       tooltip="", missing_tip=""):
-        """One global shortcut: the combination, a check once it works or a
-        clock while it waits for the next login, and a cross that empties the
-        row. Apply hands the desktop what changed. Install is there only for a
-        combination that is stored but that the desktop does not have.
-        `missing_tip` is the rest of Install's tooltip."""
+        """One global shortcut: the combination with a cross inside its box
+        that clears it, and after it a word on where it stands: installed, or
+        waiting for the next login. Apply hands the desktop what changed.
+        Install takes the word's place only for a combination that is stored
+        but that the desktop does not have. `missing_tip` is the rest of
+        Install's tooltip."""
         missing = t("Not assigned.")
-        box = self._shortcut_box(placeholder or t("Press the keys"))
+        box = self._shortcut_box(placeholder or t("Press the keys or pick one"))
         box.setToolTip("\n".join(part for part in (
             tooltip, t("Press the combination, pick one from the list or type it.")) if part))
-        buttons = self._install_buttons(
-            lambda: self._install_shortcut(which),
-            lambda: self._clear_shortcut(which),
-        )
-        if buttons:
-            # The cross keeps its place, so the boxes of a page end at the
-            # same x with it or without.
-            tick = widgets.GlyphLabel("check", "accent", 16)
-            for part in (tick, buttons[1]):
-                policy = part.sizePolicy()
-                policy.setRetainSizeWhenHidden(True)
-                part.setSizePolicy(policy)
-            self._shortcut_buttons[which] = (tick, *buttons)
-            row = self._row(box, buttons[0], tick, buttons[1])
+        if hotkey.installs_shortcuts():
+            install = self._install_button(lambda: self._install_shortcut(which))
+            clear = widgets.FieldAction(box.lineEdit(), "close", t("Clear the shortcut"),
+                                        lambda: self._clear_shortcut(which))
+            # The word and the button take turns in one place of one width
+            # (_shortcut_slots), so the boxes of the page end at one x.
+            state = QLabel()
+            state.setObjectName("muted")
+            slot = QWidget()
+            turns = QHBoxLayout(slot)
+            turns.setContentsMargins(0, 0, 0, 0)
+            turns.addWidget(state)
+            turns.addWidget(install)
+            self._shortcut_slots.append((slot, state, install))
+            self._shortcut_buttons[which] = (state, install, clear)
+            row = self._row(box, slot)
         else:
             row = self._row(box)
         status = QLabel("")
@@ -4002,6 +4105,7 @@ class SettingsWindow(QDialog):
             area.ensureWidgetVisible(self.selection_assist)
 
     def _enable_assist_shortcut(self, on):
+        self._assist_on = on
         for widget in self._assist_shortcut:
             if widget is not None:
                 widget.setEnabled(on)
@@ -4011,24 +4115,18 @@ class SettingsWindow(QDialog):
             self._refresh_shortcut_status("assist")
 
     @staticmethod
-    def _install_buttons(install_handler, remove_handler):
-        """Install and the cross that empties a row, where this system has
-        somewhere to install into.
+    def _install_button(install_handler):
+        """Install, for a system that has somewhere to install into.
 
         macOS has not, and neither has a Linux desktop that keeps no registry:
         Dikte holds the combination itself while it runs, so there is nothing
         to write down and nothing to take back out.
         """
-        if not hotkey.installs_shortcuts():
-            return []
         install = QPushButton(t("Install"))
         install.setToolTip(t("Install as a {desktop} shortcut",
                              desktop=hotkey.desktop_name()))
         install.clicked.connect(install_handler)
-        remove = widgets.GlyphButton("close", t("Clear the shortcut"), "muted")
-        remove.setObjectName("plain")
-        remove.clicked.connect(remove_handler)
-        return [install, remove]
+        return install
 
     @staticmethod
     def _row(*widgets):
@@ -5099,8 +5197,8 @@ class SettingsWindow(QDialog):
 
     def _register_shortcut(self, which, combo):
         """Hand `combo` to the desktop; False, said out loud, when it would
-        not take it. The row says the rest: the check, and whether it has to
-        wait for the next login."""
+        not take it. The row says the rest: that it is installed, or that it
+        waits for the next login."""
         spec = hotkey.SHORTCUTS[which]
         ok, message = hotkey.install_shortcut(
             combo, ipc.command_for(spec.verb), name=spec.name,
@@ -5217,28 +5315,30 @@ class SettingsWindow(QDialog):
         stored = self.conf[hotkey.SHORTCUTS[which].setting]
         waiting = not same_keys(typed, stored)
         if which in self._shortcut_buttons:
-            tick, install, remove = self._shortcut_buttons[which]
+            state, install, remove = self._shortcut_buttons[which]
             waits = registered and self.shortcut_state(which) == "login"
-            tick.set_glyph("history" if waits else "check", "warn" if waits else "accent")
-            tick.setVisible(registered)
-            tick.setToolTip(t("Works after you log in again.") if waits else
-                            t("Registered in {desktop}: {shortcut}",
-                              desktop=hotkey.desktop_name(), shortcut=current or ""))
-            tick.setAccessibleName(tick.toolTip())
+            state.setText(t("After next login") if waits else t("Installed"))
+            widgets.set_role(state, "warning" if waits else "muted")
+            state.setVisible(registered)
+            state.setToolTip(t("Works after you log in again.") if waits else
+                             t("Registered in {desktop}: {shortcut}",
+                               desktop=hotkey.desktop_name(), shortcut=current or ""))
+            state.setAccessibleDescription(state.toolTip())
             install.setVisible(bool(wanted) and not registered and not waiting)
             install.setToolTip("\n".join(part for part in (
                 t("Install as a {desktop} shortcut", desktop=hotkey.desktop_name()),
                 "" if current else self._shortcut_tips.get(which, "")) if part))
             remove.setVisible(bool(typed or current and not waiting))
+        if which == "assist":
+            # Off, a box with a key in it stays open for the key to be cleared.
+            box.setEnabled(getattr(self, "_assist_on", False) or bool(typed or current))
         if which == "assist" and hasattr(self, "selection_assist") \
                 and not self.selection_assist.isChecked():
             # The link under the row says how to turn it on; a line repeating
             # it would be the same thing twice.
             status.setText("")
-        elif registered and hotkey.installs_shortcuts():
-            status.setText(t("Works after you log in again.")
-                           if self.shortcut_state(which) == "login" else "")
-        elif waiting and hotkey.installs_shortcuts():
+        elif (registered or waiting) and hotkey.installs_shortcuts():
+            # The word after the box says it, or Apply does.
             status.setText("")
         elif current and hotkey.installs_shortcuts():
             # Another combination than the one in the box, which is still the
@@ -5254,8 +5354,7 @@ class SettingsWindow(QDialog):
             # Nothing registered: the empty box says "Not assigned", or
             # Install stands beside the combination. Where there is no
             # registry, a combination in the box is the one Dikte takes as it
-            # starts, which the page says once, under "How shortcuts work
-            # here".
+            # starts, which the page says once, under "How they work".
             status.setText("")
         status.setVisible(bool(status.text()))
 
@@ -5282,8 +5381,8 @@ class SettingsWindow(QDialog):
         # the local one says whose it is.
         label = self.cleanup_advanced_form.labelForField(self.local_llm_reasoning)
         if label is not None:
-            label.setText(t("Thinking (this machine)") if provider != "local"
-                          else t("Thinking"))
+            label.setText(t("Thinking level (this machine)") if provider != "local"
+                          else t("Thinking level"))
         self.cleanup_form.setRowVisible(self.local_llm, local)
         self.local_llm.show_details(local)
         self.cleanup_form.setRowVisible(self.local_llm_options, local)
@@ -5500,7 +5599,8 @@ class SettingsWindow(QDialog):
 
     def minutes_failure(self):
         """Whether the reader says why the meeting in it failed."""
-        return not self.minutes_notice.isHidden()
+        return (not self.minutes_notice.isHidden()
+                or self.minutes_reader.currentWidget() is self.minutes_trouble)
 
     def _sync_minutes_empty(self):
         """The list and its reader, or one line while there is no meeting."""
@@ -5557,27 +5657,29 @@ class SettingsWindow(QDialog):
             audio_kept or (written and status == "transcribed"))
         idle = self.meetings is not None and not self.meetings.busy
         words = t("Try again") if failed else t("Write it up")
-        # Out of credit or refused, another try ends the same way until that
-        # is put right: the way there comes first.
-        blocked = failed and bool(widgets.account_problem(row.get("error")))
-        for button in (self.minutes_retry, self.minutes_pending.button):
+        # A refused key ends every try the same way until it is put right, so
+        # the way there comes first. Credit is added outside Dikte, and then
+        # the same try goes through: that one keeps Try again in front.
+        problem = widgets.account_problem(row.get("error")) if failed else ""
+        settings_first = problem == "key"
+        for button in (self.minutes_retry, self.minutes_pending.button,
+                       self.minutes_trouble.retry):
             button.setText(words)
             button.setEnabled(self._minutes_offer and idle)
             button.setVisible(self._minutes_offer)
-            widgets.set_role(button, "" if blocked else "primary")
-        self.minutes_settings.setVisible(blocked and written)
-        self.minutes_pending.other.setVisible(blocked)
-        self.minutes_pending.set_top(failed)
+            widgets.set_role(button, "" if settings_first else "primary")
+        for button in (self.minutes_settings, self.minutes_trouble.settings):
+            button.setVisible(bool(problem))
+            widgets.set_role(button, "primary" if settings_first else "")
         kept = t("The recording is kept.") if audio_kept else t("The recording is gone.")
         self.minutes_pending.label.setText(
-            kept if failed or not audio_kept else t("The minutes have not been written yet."))
+            t("The minutes have not been written yet.") if audio_kept else kept)
         error = (row.get("error") or "").strip() if failed else ""
         reason = widgets.without_code(error.splitlines()[0]) if error else ""
-        self.minutes_notice.set("", "" if not failed else " ".join(part for part in (
-            t("The minutes could not be written."), reason, kept if written else "") if part),
-            error, "danger")
-        # The strip has the sign already; the list keeps the height.
-        self.minutes_pending.badge.setVisible(not failed)
+        said = " ".join(part for part in (t("The minutes could not be written."), reason) if part)
+        self.minutes_notice.set("", f"{said} {kept}" if failed and written else "",
+                                error, "danger")
+        self.minutes_trouble.set(said, error, kept, settings_first)
         if not written:
             # The button in the middle of the reader is the one for it.
             self.minutes_retry.hide()
@@ -5586,11 +5688,13 @@ class SettingsWindow(QDialog):
         elif working:
             self.minutes_reader.setCurrentWidget(self.minutes_working)
         elif row and not written:
-            self.minutes_reader.setCurrentWidget(self.minutes_pending)
+            self.minutes_reader.setCurrentWidget(
+                self.minutes_trouble if failed else self.minutes_pending)
         else:
             self.minutes_reader.setCurrentWidget(self.minutes_view)
-        # Nothing to copy, open or delete yet: the reader gets the room.
-        self.minutes_bar.setVisible(not pinned and not working)
+        # With nothing written, what can be done stands with the words that
+        # say so, in the reader.
+        self.minutes_bar.setVisible(not pinned and not working and (written or not row))
         self._sync_minutes_actions()
 
     def _set_minutes_text(self, text, markdown=False):
@@ -5656,6 +5760,9 @@ class SettingsWindow(QDialog):
             else:
                 fmt.setTopMargin(0)
                 fmt.setBottomMargin(6)
+                if fmt.hasProperty(QTextFormat.Property.BlockTrailingHorizontalRulerWidth):
+                    # Drawn in this rather than in a colour of Qt's own.
+                    fmt.setBackground(QColor(colors["border"]))
                 turn = re.match(_TURN, block.text())
                 spans = ([(0, turn.end(1), True), (turn.start(2), turn.end(2), False)] if turn
                          else [(0, len(block.text()), True)] if block.blockNumber() == 1 else [])

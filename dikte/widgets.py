@@ -13,10 +13,10 @@ from typing import ClassVar
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPainterPath,
+from PyQt6.QtGui import (QAction, QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPainterPath,
                          QPen, QPixmap, QTextOption)
 from PyQt6.QtWidgets import (
-    QBoxLayout, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPlainTextEdit,
+    QBoxLayout, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QPlainTextEdit,
     QPushButton, QScrollArea, QTextEdit,
     QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionComboBox, QStylePainter,
     QToolButton, QVBoxLayout, QWidget, QWidgetItem,
@@ -50,13 +50,13 @@ CARD_PAD = 16
 # focus border and padding). The card's own margin is reduced by it, so the
 # letters still start at CARD_PAD.
 EDITOR_INSET = 8
-# The one short width of a form, for its short selects (language, corner,
-# theme, a key) and its number boxes alike; model names, devices and free
-# text take the full width.
-SELECT_WIDTH = 260
-# A form's label column: as wide as its longest label up to this, wrapping
-# past it, worked out once per page.
-LABEL_MAX = 200
+# Every field of a form ends at the right edge of its box, and a button after
+# it shares that width. Only a number box is shorter, clearly so, and all of
+# them alike.
+NUMBER_WIDTH = 170
+# A form's label column: as wide as the longest label up to this, wrapping
+# past it, worked out once for all pages of Settings.
+LABEL_MAX = 134
 # Between the parts of a meta line ("Today 10:44 · 18 s · Team chat").
 META_SEP = "  ·  "
 # The home tabs' spacing scale, so every row of controls breathes the same:
@@ -105,6 +105,48 @@ def first_sentence(text):
     """The first sentence of `text`: a full stop inside a model's name or a
     number does not end one."""
     return re.split(r"(?<=[.!?])\s+", (text or "").strip(), maxsplit=1)[0]
+
+
+def clock(seconds):
+    """How long something has been running, the way every window and the
+    indicator write it: "0:12", "12:34", "1:02:03"."""
+    minutes, seconds = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return (f"{hours}:{minutes:02d}:{seconds:02d}" if hours
+            else f"{minutes}:{seconds:02d}")
+
+
+def tabular(font):
+    """`font` with figures of one width, so a running clock stands still."""
+    if hasattr(font, "setFeature"):  # Qt 6.7
+        font.setFeature(QFont.Tag("tnum"), 1)
+    return font
+
+
+# How a model's id is written where it is only read: the words that are not
+# simply capitalised, and the aliases that leave their maker out.
+_MODEL_WORDS = {"gpt": "GPT", "mai": "MAI", "oss": "OSS", "openai": "OpenAI", "deepseek": "DeepSeek"}
+_MODEL_ALIASES = {"sonnet": "Claude Sonnet", "opus": "Claude Opus", "haiku": "Claude Haiku",
+                  "fable": "Claude Fable"}
+
+
+def model_label(model):
+    """A hosted model's id as people call the model, without its maker:
+    "google/gemini-3.5-flash-lite" is "Gemini 3.5 Flash Lite",
+    "openai/whisper-1" is "Whisper 1". Words somebody wrote as words ("Codex's
+    own default") stay as they are."""
+    name = (model or "").strip()
+    if " " in name:
+        return name
+    name = name.replace("\\", "/").rsplit("/", 1)[-1]
+    if name.lower() in _MODEL_ALIASES:
+        return _MODEL_ALIASES[name.lower()]
+    words = [word if re.fullmatch(r"v\d+", word) else
+             word.upper() if re.fullmatch(r"\d+b", word) else
+             _MODEL_WORDS.get(word.lower(), word[:1].upper() + word[1:])
+             for word in name.split("-") if word]
+    # A GPT's number is part of its name: "GPT-4o Transcribe".
+    return re.sub(r"\bGPT (?=\d)", "GPT-", " ".join(words))
 
 
 def meta_line(*parts):
@@ -447,6 +489,33 @@ class GlyphAction(QPushButton):
         super().showEvent(event)
 
 
+class FieldAction(QAction):
+    """A glyph at the end of a line edit, or at its start with `leading`, that
+    follows the theme. With a callback it is a button."""
+
+    def __init__(self, field, name, text="", callback=None, leading=False):
+        super().__init__(field)
+        self.field, self.name = field, name
+        self.setText(text)
+        self.setToolTip(text)
+        if callback is not None:
+            self.triggered.connect(lambda *_: callback())
+        self.restyle()
+        field.addAction(self, QLineEdit.ActionPosition.LeadingPosition if leading
+                        else QLineEdit.ActionPosition.TrailingPosition)
+
+    def restyle(self):
+        self.setIcon(glyph(self.name, colors_for(self.field)["muted"], 16))
+
+
+def clearable(field, text):
+    """A cross in a search field, there while the field has something in it."""
+    cross = FieldAction(field, "close", text, field.clear)
+    field.textChanged.connect(lambda words: cross.setVisible(bool(words)))
+    cross.setVisible(bool(field.text()))
+    return cross
+
+
 class InfoIcon(GlyphButton):
     """An (i) beside a control with the explanation in its tooltip. It takes
     the keyboard focus like any button: hovering shows the text, and so do a
@@ -511,7 +580,7 @@ class Badge(QLabel):
 
 # What a theme change has to draw again: they take their colours from the
 # palette as they are made.
-PAINTED = (GlyphLabel, GlyphButton, GlyphAction, Badge)
+PAINTED = (GlyphLabel, GlyphButton, GlyphAction, FieldAction, Badge)
 
 
 class EmptyState(QFrame):
@@ -538,7 +607,7 @@ class EmptyState(QFrame):
         column.addWidget(self.label)
         self.button = QPushButton(action)
         self.other = QPushButton()
-        buttons = QHBoxLayout()
+        buttons = self.buttons = QHBoxLayout()
         buttons.setSpacing(BUTTON_GAP)
         buttons.addStretch(1)
         for button in (self.button, self.other):
@@ -555,10 +624,9 @@ class EmptyState(QFrame):
         self.button.setVisible(bool(action))
         self.other.hide()
 
-    def set_top(self, top):
-        """Right under what is over it (a notice strip) instead of in the
-        middle of the room."""
-        self.layout().setStretch(0, 0 if top else 1)
+    def add_action(self, button):
+        """A small button after the others, inside the centred row."""
+        self.buttons.insertWidget(self.buttons.count() - 1, button)
 
     def say(self, text, action=False):
         self.label.setText(text)
@@ -949,6 +1017,14 @@ class Columns(_Responsive):
         self.grid.setContentsMargins(0, 0, 0, 0)
         # Sections bring their own gap above them, so rows need only a hair.
         self.grid.setVerticalSpacing(4)
+        self._stacks = []
+        self.set_rows(rows, order)
+
+    def set_rows(self, rows, order=None):
+        """Pair the sections up another way, for a page on which some of them
+        come and go."""
+        wide, self.wide = self.wide, None
+        before, self._stacks = self._stacks, []
         self.rows = [tuple(self._cell(item) for item in row) for row in rows]
         cells = {id(item): cell for row, wrapped in zip(rows, self.rows)
                  for item, cell in zip(row, wrapped)}
@@ -963,10 +1039,12 @@ class Columns(_Responsive):
                     continue
                 self.order += lefts + rights + list(row)
                 lefts, rights = [], []
-        self._arrange(False)
+        self._arrange(bool(wide))
+        for stack in before:  # their sections have moved on by now
+            stack.hide()
+            stack.deleteLater()
 
-    @staticmethod
-    def _cell(item):
+    def _cell(self, item):
         if not isinstance(item, (list, tuple)):
             return item
         cell = QWidget()
@@ -976,6 +1054,7 @@ class Columns(_Responsive):
         for widget in item:
             stretch = widget.property("cell_stretch")
             column.addWidget(widget, 1 if stretch is None else int(stretch))
+        self._stacks.append(cell)
         return cell
 
     def _fits(self, width):
@@ -1018,24 +1097,8 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
 
 def short_time(stamp, now=None):
     """"2026-11-08 14:32:05" the way a list says it: "14:32" today,
-    "Yesterday", "3 Nov" this year and "3 Nov 2025" before that. Anything it
-    cannot read is returned as it came."""
-    try:
-        when = datetime.datetime.fromisoformat(str(stamp).strip())
-    except ValueError:
-        return str(stamp)
-    now = now or datetime.datetime.now()
-    if when.date() == now.date():
-        return when.strftime("%H:%M")
-    if when.date() == now.date() - datetime.timedelta(days=1):
-        return t("Yesterday")
-    day = t("{day} {month}", day=when.day, month=t(_MONTHS[when.month - 1]))
-    return day if when.year == now.year else f"{day} {when.year}"
-
-
-def day_time(stamp, now=None):
-    """The day in words and the time to the minute, for a reader that has the
-    room: "Today 10:44", "Yesterday 09:12", "3 Nov 18:05"."""
+    "Yesterday 14:32", "3 Nov 14:32" this year and "3 Nov 2025 14:32" before
+    that. Anything it cannot read is returned as it came."""
     try:
         when = datetime.datetime.fromisoformat(str(stamp).strip())
     except ValueError:
@@ -1043,10 +1106,24 @@ def day_time(stamp, now=None):
     now = now or datetime.datetime.now()
     clock = when.strftime("%H:%M")
     if when.date() == now.date():
-        return t("Today {time}", time=clock)
+        return clock
     if when.date() == now.date() - datetime.timedelta(days=1):
         return t("Yesterday {time}", time=clock)
-    return f"{short_time(stamp, now)} {clock}"
+    day = t("{day} {month}", day=when.day, month=t(_MONTHS[when.month - 1]))
+    return f"{day} {clock}" if when.year == now.year else f"{day} {when.year} {clock}"
+
+
+def day_time(stamp, now=None):
+    """As short_time, for a reader that stands on its own: today is said as
+    well ("Today 10:44")."""
+    try:
+        when = datetime.datetime.fromisoformat(str(stamp).strip())
+    except ValueError:
+        return str(stamp)
+    now = now or datetime.datetime.now()
+    if when.date() == now.date():
+        return t("Today {time}", time=when.strftime("%H:%M"))
+    return short_time(stamp, now)
 
 
 class Chip(QLabel):
@@ -1761,7 +1838,7 @@ class LevelMeter(QWidget):
 
     QUIET = 0.05
 
-    def __init__(self, bars=22, role="danger", parent=None, height=26):
+    def __init__(self, bars=22, role="rec", parent=None, height=26):
         super().__init__(parent)
         self.role = role
         self.levels = [0.0] * bars
@@ -1781,7 +1858,7 @@ class LevelMeter(QWidget):
             self.update()
 
     def set_role(self, role):
-        """The colour role of the bars ("danger" live, "warn" paused)."""
+        """The colour role of the bars ("rec" live, "warn" paused)."""
         if role != self.role:
             self.role = role
             self.update()
@@ -2173,8 +2250,8 @@ class DropZone(QFrame):
 
     Wide, the badge, the name and the button share one row; narrower than
     STACK_BELOW the button goes under the name, so the name keeps the width.
-    The zone is as tall as what it holds: the pane around it can take drops
-    too (accept_drops), without a large dashed rectangle to say so."""
+    The zone is as tall as what it holds, unless it has a column to fill
+    (set_tall): then all three stand in its middle, one under the other."""
 
     dropped = pyqtSignal(str)
     STACK_BELOW = 400
@@ -2189,7 +2266,8 @@ class DropZone(QFrame):
         self.column = QVBoxLayout(self)
         self.column.setContentsMargins(CARD_PAD, 12, CARD_PAD, 12)
         self.column.setSpacing(10)
-        self.top = QHBoxLayout()
+        self.column.addStretch(0)
+        self.top = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.top.setSpacing(12)
         self.badge = Badge("doc", "accent", 36)
         self.top.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -2198,7 +2276,8 @@ class DropZone(QFrame):
         self.top.addWidget(self.title, 1, Qt.AlignmentFlag.AlignVCenter)
         self.top.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.column.addLayout(self.top)
-        self.stacked = False
+        self.column.addStretch(0)
+        self.stacked = self.tall = False
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self.setMaximumHeight(180)
 
@@ -2209,17 +2288,42 @@ class DropZone(QFrame):
         self.top.removeWidget(self.button)
         self.column.removeWidget(self.button)
         if stacked:
-            self.column.addWidget(self.button, 0, Qt.AlignmentFlag.AlignLeft)
+            self.column.insertWidget(self.column.count() - 1, self.button, 0,
+                                     Qt.AlignmentFlag.AlignLeft)
         else:
-            self.top.addWidget(self.button, 0, Qt.AlignmentFlag.AlignVCenter)
+            self.top.addWidget(self.button, 0, Qt.AlignmentFlag.AlignCenter)
+
+    def set_tall(self, tall):
+        """Fill the height of the column the zone is in, or keep to its own."""
+        if tall == self.tall:
+            return
+        self.tall = tall
+        self._arrange(not tall and self.width() < self.STACK_BELOW)
+        self.top.setDirection(QBoxLayout.Direction.TopToBottom if tall
+                              else QBoxLayout.Direction.LeftToRight)
+        self.top.setStretchFactor(self.title, 0 if tall else 1)
+        for part in (self.badge, self.button):
+            self.top.setAlignment(part, Qt.AlignmentFlag.AlignCenter)
+        self.top.setAlignment(self.title, Qt.AlignmentFlag(0) if tall
+                              else Qt.AlignmentFlag.AlignVCenter)
+        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter if tall else
+                                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        for index in (0, self.column.count() - 1):
+            self.column.setStretch(index, 1 if tall else 0)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding if tall
+                           else QSizePolicy.Policy.Maximum)
+        self.setMaximumHeight(16777215 if tall else 180)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if (event.size().width() < self.STACK_BELOW) != self.stacked:
+        if not self.tall and (event.size().width() < self.STACK_BELOW) != self.stacked:
             # After this resize has been handled, and from the width the
             # zone has by then: moving the button changes the zone's height,
             # which asks the parent to lay out again.
-            QTimer.singleShot(0, lambda: self._arrange(self.width() < self.STACK_BELOW))
+            QTimer.singleShot(0, self._restack)
+
+    def _restack(self):
+        self._arrange(not self.tall and self.width() < self.STACK_BELOW)
 
     def _paths(self, event):
         mime = event.mimeData()
@@ -2288,6 +2392,49 @@ def dialog_buttons(*buttons, link=None):
 
 
 # ---- forms ------------------------------------------------------------------
+
+class FieldRow(QWidget):
+    """A field with the buttons that fill it: beside it where that leaves the
+    field `least` of the width, and otherwise on a line of their own under it."""
+
+    def __init__(self, field, *buttons, least=200, parent=None):
+        super().__init__(parent)
+        self.field, self.buttons, self.least = field, buttons, least
+        self.box = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        self.box.setContentsMargins(0, 0, 0, 0)
+        self.box.setSpacing(6)
+        self.box.addWidget(field, 1)
+        line = QHBoxLayout()
+        line.setSpacing(6)
+        for button in buttons:
+            line.addWidget(button)
+        line.addStretch(0)
+        self.line = line
+        self.box.addLayout(line)
+
+    def under(self):
+        return self.box.direction() == QBoxLayout.Direction.TopToBottom
+
+    def minimumSizeHint(self):
+        # The width of the arrangement that needs less, or the row could never
+        # be made narrow enough to take it.
+        hint = super().minimumSizeHint()
+        return QSize(max(self.field.minimumSizeHint().width(), self.line.minimumSize().width()),
+                     hint.height())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self._fit)
+
+    def _fit(self):
+        room = self.width() - self.line.sizeHint().width() - self.box.spacing()
+        under = room < self.least
+        if under != self.under():
+            self.box.setDirection(QBoxLayout.Direction.TopToBottom if under
+                                  else QBoxLayout.Direction.LeftToRight)
+            self.line.setStretch(self.line.count() - 1, 1 if under else 0)
+            relayout(self)
+
 
 def under(field, *notes):
     """`field` with what belongs to it (a status line, a note) right under it
@@ -2429,11 +2576,18 @@ def _span_unlabelled(form):
 
 def align_form(forms):
     """One label column for `forms` (a section's form and those nested in
-    it): unlabelled rows span, and every label gets one width, wrapping past
+    it): unlabelled rows span, and every label gets one width (label_column).
+    Returns that width."""
+    for form in forms:
+        _span_unlabelled(form)
+    return label_column(forms)
+
+
+def label_column(forms):
+    """Every label of `forms` as wide as the longest one, wrapping past
     LABEL_MAX. Returns that width."""
     labels = []
     for form in forms:
-        _span_unlabelled(form)
         for row in range(form.rowCount()):
             item = form.itemAt(row, QFormLayout.ItemRole.LabelRole)
             if item is not None and isinstance(item.widget(), QLabel):

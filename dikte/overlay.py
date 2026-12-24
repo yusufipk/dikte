@@ -485,10 +485,9 @@ class Overlay(QWidget):
 
     def set_theme(self, name):
         self.colors = {key: QColor(value) for key, value in theme.palette(name).items()}
-        states = (dict(rec="#D52E3F", ok="#187B4B", err="#BD2735", warn="#946000",
-                       them="#2460A0", ask="#7048B4") if name == "light" else
-                  dict(rec="#F04E52", ok="#50CD8C", err="#F0645A", warn="#F0B450",
-                       them="#6EBEFF", ask="#968CFF"))
+        # What is recorded has its colours in the theme (rec, ask, them).
+        states = (dict(ok="#187B4B", err="#BD2735", warn="#946000") if name == "light" else
+                  dict(ok="#50CD8C", err="#F0645A", warn="#F0B450"))
         self.colors.update({key: QColor(value) for key, value in states.items()})
         self.update()
 
@@ -655,15 +654,13 @@ class Overlay(QWidget):
                 painter.drawRoundedRect(QRectF(x, y, bar_w, h), 1.3, 1.3)
 
     def _draw_time(self, painter):
-        font = QFont(self.font())
+        from . import widgets
+        font = widgets.tabular(QFont(self.font()))
         font.setPointSizeF(10.0)
-        font.setFamilies(["monospace"])
         painter.setFont(font)
         painter.setPen(self.colors["muted"])
-        mins, secs = divmod(int(self.seconds), 60)
-        hours, mins = divmod(mins, 60)
-        text = f"{hours}:{mins:02d}:{secs:02d}" if hours else f"{mins}:{secs:02d}"
-        width = 62 if hours else 44
+        text = widgets.clock(self.seconds)
+        width = 62 if self.seconds >= 3600 else 44
         painter.drawText(
             QRectF(self.width() - width - 12, 0, width, HEIGHT),
             int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight),

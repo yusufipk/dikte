@@ -272,6 +272,18 @@ def human_size(count):
     return f"{decimal(count)} GB"
 
 
+def rough_size(count):
+    """A size the way a person says it: "550 MB", "0.9 GB", "2.9 GB". What a
+    choice needs is the scale, not the fourth digit."""
+    megabytes = count / (1024 * 1024)
+    if megabytes < 1:
+        return "1 MB"
+    if megabytes < 900:
+        step = 10 if megabytes >= 100 else 1
+        return f"{round(megabytes / step) * step:.0f} MB"
+    return f"{decimal(megabytes / 1024)} GB"
+
+
 # --- fetching -------------------------------------------------------------
 
 

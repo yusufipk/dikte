@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 
 from . import api, ggml, theme, widgets
 from . import config as cfg
-from .i18n import decimal, t
+from .i18n import percent, t
 
 # The services offered here, OpenRouter first: its one key also writes meeting
 # minutes and cleans transcripts up, so it is the one that needs nothing else.
@@ -48,18 +48,7 @@ def service_name(name):
 
 # The model's own name; its file is left to the tooltip and to Advanced.
 friendly_model = ggml.model_title
-
-
-def rough_size(count):
-    """A size the way a person says it: "550 MB", "0.9 GB", "2.9 GB". A
-    first-run choice needs the scale, not the fourth digit."""
-    megabytes = count / (1024 * 1024)
-    if megabytes < 1:
-        return "1 MB"
-    if megabytes < 900:
-        step = 10 if megabytes >= 100 else 1
-        return f"{round(megabytes / step) * step:.0f} MB"
-    return f"{decimal(megabytes / 1024)} GB"
+rough_size = ggml.rough_size
 
 
 def memory_need(size):
@@ -283,6 +272,11 @@ class SetupDialog(QDialog):
         self.box = LocalModelBox(ggml.WHISPER, t("On this machine"),
                                  ggml.whisper_models, ggml.whisper_model_path)
         self.box.custom_binary = self.settings.local_whisper.custom_binary
+        # One button here does both downloads; the box's own are for somebody
+        # who opened Advanced to do only one of them.
+        for button in (self.box.install_button, self.box.download_button):
+            widgets.set_role(button, "link")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.box.load(self.conf["local_model"] or ggml.SUGGESTED_WHISPER)
         self.box.changed.connect(self._local_progress)
         self.box.program_changed.connect(self._local_progress)
@@ -455,7 +449,7 @@ class SetupDialog(QDialog):
             self.progress.setValue(int(done * 1000 / total))
         what = t("Downloading the speech engine…") if job == "program" \
             else t("Downloading the model…")
-        share = f" {done * 100 // total}%" if total else ""
+        share = f" {percent(done * 100 // total)}" if total else ""
         self.local_status.set(what + share)
 
     def _download_ended(self, _name, error):

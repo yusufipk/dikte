@@ -101,6 +101,13 @@ class Numbers(unittest.TestCase):
             with self.subTest(language=language):
                 self.assertEqual(tuple(i18n.decimal(value) for value in (547.44, 12.0, 0.9)), shown)
 
+    def test_a_percentage_is_written_the_languages_way(self):
+        self.addCleanup(i18n.set_language, "en")
+        for language, shown in (("en", "43%"), ("tr", "%43")):
+            i18n.set_language(language)
+            with self.subTest(language=language):
+                self.assertEqual(i18n.percent(43.9), shown)
+
 
 class Table(unittest.TestCase):
     """The Turkish table against the English strings it stands in for."""

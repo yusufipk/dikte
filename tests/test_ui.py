@@ -6,8 +6,10 @@ save, so a setting added to one half and not the other is silently reset the
 next time anybody presses Save. That is the failure this catches.
 """
 
+import datetime
 import json
 import os
+import re
 import sys
 import time
 import unittest
@@ -1188,8 +1190,9 @@ class KdeSettings(Settings):
         self.enterContext(mock.patch.object(settings_ui, "_JUST_INSTALLED", set()))
 
     def shown(self, window, which):
-        """Which of a row's check, Install and clearing cross are there."""
-        return [not part.isHidden() for part in window._shortcut_buttons[which]]
+        """Which of a row's state, Install and clearing cross are there."""
+        state, install, clear = window._shortcut_buttons[which]
+        return [not state.isHidden(), not install.isHidden(), clear.isVisible()]
 
     def test_a_shortcut_row_offers_the_one_thing_left_to_do(self):
         window = self.window(cfg.Config())
@@ -1211,12 +1214,21 @@ class KdeSettings(Settings):
             window._refresh_shortcut_status("pause")
             self.assertEqual(self.shown(window, "pause"), [True, False, True])
             self.assertEqual(status.text(), "")
-            tick = window._shortcut_buttons["pause"][0]
-            self.assertEqual((tick.name, tick.role), ("check", "accent"))
+            state = window._shortcut_buttons["pause"][0]
+            self.assertEqual((state.text(), state.objectName()), ("Installed", "muted"))
         with mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value="Ctrl+Alt+O"):
             window._refresh_shortcut_status("pause")
             self.assertEqual(self.shown(window, "pause"), [False, True, True])
             self.assertIn("Ctrl+Alt+O", status.text())
+
+    def test_a_selection_key_set_earlier_can_be_cleared_with_the_feature_off(self):
+        window = self.window(self.config(selection_assist_shortcut="Ctrl+Alt+S"))
+        box = window._shortcut_rows["assist"][0]
+        self.assertFalse(window.selection_assist.isChecked())
+        self.assertTrue(box.isEnabled())
+        self.assertFalse(window._shortcut_buttons["assist"][1].isEnabled())
+        window._shortcut_buttons["assist"][2].trigger()
+        self.assertEqual(box.currentText(), "")
 
     def test_apply_installs_what_was_typed_and_takes_back_what_was_cleared(self):
         window = self.window(self.config(pause_shortcut="Ctrl+Alt+P"))
@@ -1227,7 +1239,7 @@ class KdeSettings(Settings):
                 mock.patch.object(settings_ui.hotkey, "shortcut_status", side_effect=lambda which: (
                     "Ctrl+Alt+P" if which == ids["pause"].desktop_id else "")):
             window._shortcut_rows["cancel"][0].setCurrentText("Ctrl+Alt+X")
-            window._shortcut_buttons["pause"][2].click()
+            window._shortcut_buttons["pause"][2].trigger()
             self.install.assert_not_called()
             self.remove.assert_not_called()
             window.apply_button.click()
@@ -1288,10 +1300,11 @@ class KdeSettings(Settings):
                 mock.patch.object(QMessageBox, "information") as modal:
             box.setCurrentText("Ctrl+Alt+P")
             window._install_shortcut("pause")
-            self.assertEqual(status.text(), "Works after you log in again.")
+            self.assertEqual(status.text(), "")
             self.assertEqual(window.shortcut_state("pause"), "login")
-            tick = window._shortcut_buttons["pause"][0]
-            self.assertEqual((tick.name, tick.role), ("history", "warn"))
+            state = window._shortcut_buttons["pause"][0]
+            self.assertEqual((state.text(), state.objectName()), ("After next login", "warning"))
+            self.assertEqual(state.toolTip(), "Works after you log in again.")
         modal.assert_not_called()
         self.assertEqual(told, [True])
         # Saved by the install itself: nothing is left for Apply.
@@ -2528,10 +2541,10 @@ class LocalModels(DikteTest):
         # theirs, and the model rather than the file deciding the order.
         self.assertEqual(rows[rows.index("medium"):],
                          ["medium",
-                          widgets.meta_line("Whisper Medium", "539 MB", "5-bit"),
-                          widgets.meta_line("Whisper Medium", "823 MB", "8-bit"),
+                          widgets.meta_line("Whisper Medium", "540 MB", "5-bit"),
+                          widgets.meta_line("Whisper Medium", "820 MB", "8-bit"),
                           "large-v3-turbo",
-                          widgets.meta_line("Whisper Large v3 Turbo", "574 MB",
+                          widgets.meta_line("Whisper Large v3 Turbo", "570 MB",
                                             "recommended", "5-bit"),
                           widgets.meta_line("Whisper Large v3 Turbo", "1.6 GB", "16-bit")])
         # The file is a detail, in the row's tooltip.
@@ -3533,9 +3546,9 @@ class Round6(Settings):
     def test_the_other_models_follow_the_form(self):
         window = self.window(self.config(cleanup_enabled=True, cleanup_provider="openrouter",
                                          cleanup_model="google/gemini-3.5-flash-lite"))
-        self.assertEqual(window._models_used["cleanup"].full, "gemini-3.5-flash-lite")
+        self.assertEqual(window._models_used["cleanup"].full, "Gemini 3.5 Flash Lite")
         window.cleanup_model.setCurrentText("openai/gpt-6-mini")
-        self.assertEqual(window._models_used["cleanup"].full, "gpt-6-mini")
+        self.assertEqual(window._models_used["cleanup"].full, "GPT-6 Mini")
         window.cleanup_enabled.setChecked(False)
         self.assertEqual(window._models_used["cleanup"].full, "Off")
 
@@ -3628,21 +3641,70 @@ class Round6(Settings):
                                      window.nav.viewport().width())
                 window.close()
 
-    def test_one_label_column_per_page(self):
+    def test_one_label_column_for_every_page(self):
         window = self.window(self.config())
-        page = window.tabs.widget(window.page_index["general"]).widget()
-        widths = {label.width() if label.isVisible() else label.minimumWidth()
-                  for form in page.findChildren(settings_ui.QFormLayout)
+        widths = {label.minimumWidth()
+                  for name in window.page_index
+                  for form in window.tabs.widget(window.page_index[name]).widget().findChildren(
+                      settings_ui.QFormLayout)
                   for row in range(form.rowCount())
                   for item in [form.itemAt(row, settings_ui.QFormLayout.ItemRole.LabelRole)]
                   if item is not None and isinstance(item.widget(), settings_ui.QLabel)
                   for label in [item.widget()]}
         self.assertEqual(len(widths), 1)
 
-    def test_numbers_and_short_choices_share_one_width(self):
+    def test_every_field_ends_at_one_edge_but_the_numbers(self):
         window = self.window(self.config())
-        self.assertEqual(window.max_seconds.width(), widgets.SELECT_WIDTH)
-        self.assertEqual(window.max_seconds.width(), window.theme_choice.width())
+        window.resize(820, 800)
+        window.show_page("general")
+        window.show()
+        for _ in range(5):
+            _app.processEvents()
+
+        def right(box):
+            return box.mapTo(window, box.rect().topRight()).x()
+        self.assertEqual(len({right(box) for box in (
+            window.mic, window.language, window.theme_choice, window.corner)}), 1)
+        numbers = {box.width() for box in window.tabs.findChildren(QSpinBox)}
+        self.assertEqual(len(numbers), 1)
+        self.assertLess(numbers.pop(), window.mic.width())
+
+    def test_the_shortcut_boxes_end_at_one_edge(self):
+        window = self.window(self.config(pause_shortcut="Ctrl+Alt+P"))
+        window.resize(720, 640)
+        window.show_page("shortcuts")
+        window.show()
+        for _ in range(5):
+            _app.processEvents()
+        self.assertEqual(len({box.mapTo(window, box.rect().topRight()).x()
+                              for box, _status, _missing in window._shortcut_rows.values()}), 1)
+
+    def test_opening_the_window_wide_leaves_the_instructions_folded(self):
+        window = self.window(self.config())
+        window.resize(1440, 900)
+        window.show_page("editing")
+        window.show()
+        for _ in range(5):
+            _app.processEvents()
+        disclosure = window.prompt_stack.currentWidget().disclosure
+        self.assertFalse(disclosure.expanded())
+        disclosure.set_expanded(True)
+        for width in (820, 1440):
+            window.resize(width, 900)
+            for _ in range(5):
+                _app.processEvents()
+            self.assertTrue(disclosure.expanded())
+
+    def test_the_models_on_this_computer_stand_beside_speech_to_text(self):
+        window = self.window(self.config(transcribe_provider="openrouter",
+                                         cleanup_provider="openrouter"))
+        self.assertEqual(len(window._model_columns.rows), 1)
+        window._select_data(window.transcribe_provider, "local")
+        self.assertEqual(window._model_columns.rows[0], (window._stt_box, window.local_box))
+        self.assertFalse(window.local_box.isHidden())
+        window._select_data(window.transcribe_provider, "openrouter")
+        self.assertEqual(len(window._model_columns.rows), 1)
+        self.assertTrue(window.local_box.isHidden())
 
     def test_the_assistant_page_links_to_shortcuts_once(self):
         window = self.window(self.config())
@@ -3742,6 +3804,91 @@ class Round6(Settings):
         self.assertNotIn("{+", small)
 
 
+class Words(DikteTest):
+    """How a model, a length and a time are said."""
+
+    def test_a_hosted_model_is_called_by_its_name(self):
+        for model, name in (("google/gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite"),
+                            ("openai/whisper-1", "Whisper 1"), ("sonnet", "Claude Sonnet"),
+                            ("gpt-4o-transcribe", "GPT-4o Transcribe"),
+                            ("whisper-large-v3-turbo", "Whisper Large v3 Turbo"),
+                            ("Codex's own default", "Codex's own default"), ("", ""), (None, "")):
+            with self.subTest(model=model):
+                self.assertEqual(widgets.model_label(model), name)
+
+    def test_a_length_is_written_one_way_everywhere(self):
+        self.assertEqual([widgets.clock(seconds) for seconds in (0, 12, 65, 754, 3723)],
+                         ["0:00", "0:12", "1:05", "12:34", "1:02:03"])
+
+    def test_an_older_time_keeps_its_clock(self):
+        now = datetime.datetime(2026, 11, 12, 11, 0)
+        for stamp, words in (("2026-11-12 10:44:00", "10:44"),
+                             ("2026-11-11 14:32:00", "Yesterday 14:32"),
+                             ("2026-11-03 14:32:00", "3 Nov 14:32"),
+                             ("2025-11-03 14:32:00", "3 Nov 2025 14:32"), ("soon", "soon")):
+            with self.subTest(stamp=stamp):
+                self.assertEqual(widgets.short_time(stamp, now), words)
+        self.assertEqual(widgets.day_time("2026-11-12 10:44:00", now), "Today 10:44")
+
+
+class ThemeIcons(DikteTest):
+    def test_the_arrows_and_the_tick_are_drawn_in_each_themes_colours(self):
+        for name in theme.PALETTES:
+            colors, sheet = theme.palette(name), theme.stylesheet(name, 10)
+            for icon, role in (("chevron-down", "muted"), ("chevron-up", "muted"),
+                               ("check", "accent_text")):
+                with self.subTest(theme=name, icon=icon):
+                    path = re.search(rf'url\("([^"]*/{icon}[^"/]*\.svg)"\)', sheet).group(1)
+                    with open(path, encoding="utf-8") as file:
+                        self.assertIn(colors[role].lower(), file.read().lower())
+
+
+class FieldParts(DikteTest):
+    def shown(self, widget, width, height=60):
+        self.addCleanup(widget.deleteLater)
+        widget.resize(width, height)
+        widget.show()
+        self.addCleanup(widget.hide)
+        for _ in range(5):
+            QApplication.processEvents()
+        return widget
+
+    def test_buttons_go_under_a_field_they_would_squeeze(self):
+        field, add, read = QLineEdit(), QPushButton("Add"), QPushButton("From tab")
+        row = self.shown(widgets.FieldRow(field, add, read), 600)
+        self.assertFalse(row.under())
+        self.assertEqual(add.geometry().center().y() // 4, field.geometry().center().y() // 4)
+        row.resize(260, 90)
+        for _ in range(5):
+            QApplication.processEvents()
+        self.assertTrue(row.under())
+        self.assertGreater(add.y(), field.geometry().bottom())
+        self.assertGreater(field.width(), 240)
+
+    def test_the_cross_in_a_search_box_is_there_while_it_can_clear_something(self):
+        field = QLineEdit()
+        self.addCleanup(field.deleteLater)
+        cross = widgets.clearable(field, "Clear search")
+        self.assertFalse(cross.isVisible())
+        field.setText("words")
+        self.assertTrue(cross.isVisible())
+        cross.trigger()
+        self.assertEqual(field.text(), "")
+        self.assertFalse(cross.isVisible())
+
+    def test_a_tall_drop_zone_centres_what_it_holds(self):
+        button = QPushButton("Choose file")
+        zone = self.shown(widgets.DropZone("Drop a file here", button), 300, 500)
+        zone.set_tall(True)
+        for _ in range(5):
+            QApplication.processEvents()
+        self.assertGreater(button.y(), zone.title.geometry().bottom())
+        for part in (zone.badge, button):
+            self.assertAlmostEqual(part.geometry().center().x(), zone.rect().center().x(), delta=1)
+        zone.set_tall(False)
+        self.assertLessEqual(zone.maximumHeight(), 180)
+
+
 class ColumnsGrid(DikteTest):
     """Sections paired in rows: side by side they share a top and a height."""
 
@@ -3779,6 +3926,29 @@ class ColumnsGrid(DikteTest):
         tops = [box.y() for box in (a, c, b, d)]
         self.assertEqual(tops, sorted(tops))
         self.assertEqual(len({box.x() for box in (a, b, c, d)}), 1)
+
+    def test_the_sections_can_be_paired_another_way(self):
+        a, b, c = self.sections(4, 1, 1)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        self.addCleanup(area.deleteLater)
+        columns = widgets.Columns([(a, [b, c])])
+        area.setWidget(columns)
+        area.resize(1200, 900)
+        area.show()
+        self.addCleanup(area.hide)
+
+        def left_top(box):
+            for _ in range(5):
+                QApplication.processEvents()
+            spot = box.mapTo(columns, QPoint(0, 0))
+            return spot.x(), spot.y()
+        self.assertEqual(left_top(b)[0], left_top(c)[0])
+        columns.set_rows([(a, b), (c,)])
+        self.assertTrue(columns.wide)
+        self.assertEqual(left_top(a)[1], left_top(b)[1])
+        self.assertEqual(left_top(c)[0], left_top(a)[0])
+        self.assertTrue(all(box.isVisible() for box in (a, b, c)))
 
 
 class ClosedCombo(DikteTest):

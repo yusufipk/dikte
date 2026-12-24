@@ -31,6 +31,12 @@ PALETTES = {
 
 WARN = {"nord": "#EBCB8B", "dark": "#E8C170", "light": "#9A6700", "dracula": "#F1FA8C"}
 
+# What is being recorded, the same colour in the window and in the indicator: a
+# dictation or your side of a meeting (`rec`), a command for the assistant
+# (`ask`) and what the speakers play (`them`).
+SOUND = dict(rec="#F04E52", ask="#968CFF", them="#6EBEFF")
+SOUND_LIGHT = dict(rec="#D52E3F", ask="#7048B4", them="#2460A0")
+
 # Classic dark has a grey accent, the colour of its text: a link there is told
 # from the words around it by a line under it instead of by its colour.
 LINK_LINE = {"dark": "underline"}
@@ -71,6 +77,7 @@ def palette(name=DEFAULT):
     # A warning is amber in every theme; the danger colour stays for failures.
     colors["warn"] = WARN.get(name, WARN[DEFAULT])
     colors["warn_tint"] = _mix(colors[under], colors["warn"], amount)
+    colors.update(SOUND_LIGHT if name == "light" else SOUND)
     # The edge of a filled card, so it separates from the window in every theme.
     colors["card_edge"] = _mix(colors["surface"], colors["text"],
                                CARD_EDGE.get(name, CARD_EDGE[DEFAULT]))
@@ -101,9 +108,7 @@ QPushButton#tile {
     background: @surface; border: 1px solid @card_edge; border-radius: 12px;
     padding: 0; text-align: left;
 }
-QPushButton#tile[recommended="true"] { border-color: @accent; }
-QPushButton#tile:hover { background: @hover; border-color: @outline; }
-QPushButton#tile[recommended="true"]:hover { border-color: @accent; }
+QPushButton#tile:hover { background: @hover; border-color: @accent; }
 QPushButton#tile:focus { border: 2px solid @accent; }
 QLabel#tiletitle { font-weight: 600; }
 QLabel#warning { color: @warn; }
@@ -193,12 +198,13 @@ QComboBox:disabled, QSpinBox:disabled {
 }
 /* Two more than a line edit's: its text keeps a margin of its own. */
 QComboBox { padding-left: 9px; padding-right: 28px; min-height: 18px; }
-QComboBox:editable { padding-left: 7px; }
+/* Qt takes the arrow's width off the field of an editable one by itself. */
+QComboBox:editable { padding-left: 7px; padding-right: 2px; }
 QComboBox::drop-down {
     subcontrol-origin: border; subcontrol-position: top right;
     width: 26px; border: none; background: transparent;
 }
-QComboBox::down-arrow { image: url("__ICONS__/chevron-down@arrow_suffix.svg"); width: 12px; height: 12px; }
+QComboBox::down-arrow { image: url("__ICONS__/chevron-down@icon_suffix.svg"); width: 12px; height: 12px; }
 QSpinBox { padding: 4px 20px 3px 0; min-height: 18px; }
 QSpinBox > QLineEdit { border: none; background: transparent; padding: 0; }
 QSpinBox::up-button, QSpinBox::down-button {
@@ -207,8 +213,8 @@ QSpinBox::up-button, QSpinBox::down-button {
 QSpinBox::up-button { subcontrol-position: top right; border-top-right-radius: 5px; }
 QSpinBox::down-button { subcontrol-position: bottom right; border-bottom-right-radius: 5px; }
 QSpinBox::up-button:hover, QSpinBox::down-button:hover { background: @border; }
-QSpinBox::up-arrow { image: url("__ICONS__/chevron-up@arrow_suffix.svg"); width: 10px; height: 10px; }
-QSpinBox::down-arrow { image: url("__ICONS__/chevron-down@arrow_suffix.svg"); width: 10px; height: 10px; }
+QSpinBox::up-arrow { image: url("__ICONS__/chevron-up@icon_suffix.svg"); width: 10px; height: 10px; }
+QSpinBox::down-arrow { image: url("__ICONS__/chevron-down@icon_suffix.svg"); width: 10px; height: 10px; }
 QProgressBar { background: @border; border: none; border-radius: 3px; }
 QProgressBar::chunk { background: @accent; border-radius: 3px; }
 QCheckBox { spacing: 7px; }
@@ -219,7 +225,7 @@ QCheckBox::indicator {
 QCheckBox::indicator:hover { border-color: @accent; }
 QCheckBox::indicator:checked {
     background: @accent; border-color: @accent;
-    image: url("__ICONS__/check@arrow_suffix.svg");
+    image: url("__ICONS__/check@icon_suffix.svg");
 }
 QCheckBox:focus::indicator { border-color: @text; }
 QCheckBox:disabled { color: @disabled_text; }
@@ -268,6 +274,8 @@ QListWidget#rows[card="true"] {
 }
 QListWidget#rows[card="true"]:focus { border: 2px solid @accent; }
 QFrame#card { background: @surface; border: 1px solid @card_edge; border-radius: 12px; }
+/* A frame around cards: it has the window's own colour, so they stand out. */
+QFrame#pane { background: transparent; border: 1px solid @card_edge; border-radius: 12px; }
 QSplitter#panes::handle { background: transparent; }
 QSplitter#panes::handle:vertical:hover { background: @hover; border-radius: 3px; }
 QFrame#sectionbox { border: 1px solid @border; border-radius: 10px; }
@@ -304,7 +312,6 @@ QLabel#meta { color: @muted; font-size: {-1}; }
 QLabel#danger { color: @danger; }
 QLabel#errorhead { color: @danger; font-weight: 600; }
 QLabel#editortitle { font-size: {+3}; font-weight: 600; }
-QLabel#profilename { font-size: {+5}; font-weight: 600; }
 QLabel#keycap {
     background: @surface; border: 1px solid @outline; border-bottom-width: 2px;
     border-radius: 5px; padding: 1px 7px; font-size: {-1}; font-weight: 600;
@@ -331,7 +338,7 @@ QToolButton#profilechip {
 QToolButton#profilechip:hover { background: @hover; border-color: @outline; }
 QToolButton#profilechip:focus { border: 1px solid @accent; }
 QToolButton#profilechip::menu-indicator {
-    image: url("__ICONS__/chevron-down@arrow_suffix.svg"); width: 10px; height: 10px;
+    image: url("__ICONS__/chevron-down@icon_suffix.svg"); width: 10px; height: 10px;
     subcontrol-origin: padding; subcontrol-position: center right; right: 9px;
 }
 QToolButton#chiplink:focus { border: 1px solid @accent; }
@@ -364,7 +371,7 @@ QToolButton#plain {
 QToolButton#plain:hover { background: @hover; }
 QToolButton#plain:focus { border: 1px solid @accent; }
 QPushButton::menu-indicator {
-    image: url("__ICONS__/chevron-down@arrow_suffix.svg"); width: 12px; height: 12px;
+    image: url("__ICONS__/chevron-down@icon_suffix.svg"); width: 12px; height: 12px;
     subcontrol-origin: padding; subcontrol-position: center right; right: 10px;
 }
 QToolButton#info {
@@ -406,7 +413,10 @@ def stylesheet(name=DEFAULT, body=None):
     """The stylesheet for theme `name`, its type scale built on `body` (the
     point size of the text it is applied to)."""
     colors = palette(name)
-    result = _sizes(_STYLE, body).replace("@arrow_suffix", "-light" if name == "light" else "")
+    # The arrows and the tick are files, drawn in each theme's muted and
+    # accent_text colours; Nord's have no suffix.
+    suffix = f"-{name}" if name in PALETTES and name != "nord" else ""
+    result = _sizes(_STYLE, body).replace("@icon_suffix", suffix)
     result = result.replace("@link_line", LINK_LINE.get(name, "none"))
     for role, color in sorted(colors.items(), key=lambda item: -len(item[0])):
         result = result.replace("@" + role, color)

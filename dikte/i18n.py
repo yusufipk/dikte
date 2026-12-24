@@ -36,6 +36,12 @@ def decimal(value, digits=1):
     return text.replace(".", ",") if _lang == "tr" else text
 
 
+def percent(share):
+    """A whole percentage the way the interface's language writes it: "43%",
+    in Turkish "%43"."""
+    return f"%{int(share)}" if _lang == "tr" else f"{int(share)}%"
+
+
 def t(text, /, **kwargs):
     # The string is positional-only so that every name is free to be a
     # placeholder: t("Discarded: {text}", text=…) would otherwise be two values
@@ -156,7 +162,6 @@ TR = {
     "Transcribing…": "Yazıya çevriliyor…",
     "Waiting for the one before it…": "Öncekinin bitmesi bekleniyor…",
     "Cleaning up…": "Temizleniyor…",
-    "{stage} {percent}%": "{stage} %{percent}",
     "Cleanup got stuck, trying again…": "Temizleme takıldı, yeniden deneniyor…",
     "No answer for {seconds} s.": "{seconds} saniye boyunca yanıt gelmedi.",
     "The cleanup model did not stop writing.": "Temizleme modeli yazmayı bırakmadı.",
@@ -379,7 +384,7 @@ TR = {
     "would be pasted. Install it, or pick another one above.":
         "{binary} PATH'te değil; temizleme başarısız olur ve ham metin "
         "yapıştırılır. Kur ya da yukarıdan başka birini seç.",
-    "Thinking": "Düşünme",
+    "Thinking level": "Düşünme düzeyi",
     "Model's own default": "Modelin kendi varsayılanı",
     "Antigravity's own default": "Antigravity'nin kendi varsayılanı",
     "Off": "Kapalı",
@@ -824,7 +829,7 @@ TR = {
 
     # --- settings: meeting --------------------------------------------------
     "Minutes": "Tutanaklar",
-    "Thinking (this machine)": "Düşünme (bu bilgisayar)",
+    "Thinking level (this machine)": "Düşünme düzeyi (bu bilgisayar)",
     "Sound": "Ses",
     "Same as dictation": "Diktedekiyle aynı",
     "Current output": "Geçerli çıkış",
@@ -1454,18 +1459,14 @@ TR = {
         "temiz olmaz.",
     "Names help the spelling and the minutes.": "İsimler yazımı ve tutanağı iyileştirir.",
     "Meetings cannot be recorded on this system.": "Bu sistemde toplantı kaydedilemez.",
-    "How shortcuts work here": "Kısayollar burada nasıl çalışır",
+    "How they work": "Çalışma şekli",
     "Installed shortcuts start working after you log in again.":
         "Kurulan kısayollar yeniden oturum açınca çalışmaya başlar.",
     "Dikte holds these combinations while it runs.": "Dikte bu kombinasyonları çalıştığı sürece tutar.",
     "Dikte listens for these combinations while it runs.": "Dikte bu kombinasyonları çalıştığı sürece dinler.",
     "Desktop command": "Masaüstü komutu",
     "Search the history": "Geçmişte ara",
-    "Welcome to Dikte": "Dikte'ye hoş geldin",
-    "Safe only": "Yalnızca güvenli",
-    "All allowed": "Hepsine izin",
-    "Workspace": "Çalışma alanı",
-    "No sandbox": "Korumasız",
+    "What should turn your speech into text?": "Konuşmanı ne yazıya çevirsin?",
     "CLI rules": "CLI kuralları",
     "No commands": "Komut yok",
 
@@ -1522,10 +1523,8 @@ TR = {
         "profillere uygulanır.",
     "Matching": "Eşleşme",
     "Used when no other profile matches.": "Başka hiçbir profil eşleşmezse kullanılır.",
-    "Writing": "Yazım",
     "Extra instructions": "Ek talimatlar",
     "Sentence length": "Cümle uzunluğu",
-    "Yesterday": "Dün",
     "{day} {month}": "{day} {month}",
     "Jan": "Oca", "Feb": "Şub", "Mar": "Mar", "Apr": "Nis", "May": "May",
     "Jun": "Haz", "Jul": "Tem", "Aug": "Ağu", "Sep": "Eyl", "Oct": "Eki",
@@ -1624,7 +1623,8 @@ TR = {
     "Speech: {model}": "Ses: {model}",
     "Server default": "Sunucu varsayılanı",
     "Provider: {service}": "Sağlayıcı: {service}",
-    "Profile options": "Profil seçenekleri",
+    "{name} profile": "{name} profili",
+    "Default profile": "Varsayılan profil",
     "In use": "Kullanımda",
     "Paste the answer into the focused window": "Yanıtı odaktaki pencereye yapıştır",
     "Drop an audio or video file here": "Bir ses ya da video dosyasını buraya bırak",
@@ -1659,7 +1659,6 @@ TR = {
         "{service} bu anahtarı reddetti. Anahtarı kontrol et.",
     "Free, your voice stays here.":
         "Ücretsizdir, sesin burada kalır.",
-    "starts and stops dictation in any program": "her programda dikteyi başlatır ve durdurur",
     "works after you log in again": "yeniden oturum açınca çalışır",
     "is not installed yet": "henüz kurulmadı",
     "Please wait": "Lütfen bekle",
@@ -1737,7 +1736,10 @@ TR = {
         "{desktop} kısayolu henüz etkin değilken kullanılır. Dikte tuşları /dev/input üzerinden kendisi okur. Tek farkı, tuş kombinasyonunun odaktaki uygulamaya da gitmesidir.",
     "KWin only reads shortcut settings at startup. A shortcut applied here shows up under System Settings → Shortcuts, but it will not fire until you log out and back in. Until then, tick the box above.":
         "KWin kısayol ayarlarını yalnızca açılışta okur. Burada uygulanan kısayol Sistem Ayarları → Kısayollar altında görünür, ama oturumu kapatıp açana kadar çalışmaz. O zamana kadar yukarıdaki kutuyu işaretle.",
-    "Press the keys": "Tuşlara bas",
+    "Press the keys or pick one": "Tuşlara bas veya seç",
+    "Installed": "Kurulu",
+    "Profile": "Profil",
+    "After next login": "Oturum açınca",
     "Press the combination, pick one from the list or type it.":
         "Kombinasyona bas, listeden seç ya da yaz.",
     "Clear the shortcut": "Kısayolu temizle",

@@ -521,7 +521,7 @@ class ProfilesLayout(DikteTest):
             editor.select(0)
             self.assertTrue(editor.matching.isHidden())
             editor.select(1)
-            self.assertEqual(editor.editor_title.text(), "Mail")
+            self.assertEqual(editor.editor_title.text(), "Mail profile")
             column = editor.editor.layout()
             self.assertLess(column.indexOf(editor.writing), column.indexOf(editor.matching))
             self.assertTrue(editor.rules_disclosure.button.isHidden())
@@ -534,27 +534,36 @@ class ProfilesLayout(DikteTest):
         for _ in range(5):
             _app.processEvents()
         self.assertTrue(editor.split.wide)
-        # The options sit under the list and the way to add to it, not above
-        # the list and the editor.
-        self.assertEqual([editor.side_column.indexOf(part) - editor.side_column.indexOf(editor.list)
-                          for part in (editor.add_button, editor.everyone)], [1, 2])
 
         def top(widget):
             return widget.mapTo(editor, widget.rect().topLeft()).y()
 
         def bottom(widget):
             return top(widget) + widget.height()
-        self.assertEqual(top(editor.list_header), top(editor.title_bar))
-        self.assertEqual(top(editor.list), top(editor.writing.frame))
-        self.assertEqual(bottom(editor.list), bottom(editor.writing.frame))
+        # What holds for every profile is over both, across the page.
+        self.assertLess(bottom(editor.in_use.frame), top(editor.side.heading))
+        self.assertEqual(editor.in_use.width(), editor.split.width())
+        for row in range(editor.list.count()):
+            with self.subTest(row=row):  # Default has one box, a named one two
+                editor.select(row)
+                for _ in range(8):
+                    _app.processEvents()
+                last = editor.matching if row else editor.writing
+                self.assertEqual(top(editor.side.heading), top(editor.editor_title))
+                self.assertEqual(top(editor.side.frame), top(editor.writing.frame))
+                self.assertEqual(bottom(editor.side.frame), bottom(last.frame))
 
         editor.resize(560, 700)
         for _ in range(5):
             _app.processEvents()
         self.assertFalse(editor.split.wide)
-        # Stacked, what is set once comes after what the page is for.
-        self.assertEqual(editor.layout().indexOf(editor.everyone),
-                         editor.layout().count() - 1)
+        self.assertLess(bottom(editor.side.frame), top(editor.editor_title))
+
+    def test_an_instruction_is_stored_as_one_line(self):
+        editor = self.editor(self.config(profiles=[{"name": "Mail"}]))
+        editor.select(1)
+        editor.instruction.setPlainText("Keep it short.\nSign off\n")
+        self.assertEqual(editor.current()["instruction"], "Keep it short. Sign off")
 
     def test_stacked_only_the_page_scrolls(self):
         names = [{"name": f"Profile {index}"} for index in range(4)]

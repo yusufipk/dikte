@@ -1482,7 +1482,7 @@ class Dikte:
             self.overlay.set_seconds(seconds)
         if self.state == IDLE:
             self.tray.setToolTip(
-                t("Dikte: in a meeting ({time})", time=_clock(seconds))
+                t("Dikte: in a meeting ({time})", time=widgets.clock(seconds))
             )
         if seconds >= self.conf["meeting_max_seconds"]:
             self.stop_meeting()
@@ -2190,13 +2190,6 @@ def _preview(text):
 def _uses_native_tray_context_menu(platform_name=None):
     """Whether Qt should attach its automatic menu to the status item."""
     return (platform_name or sys.platform) != "darwin"
-
-
-def _clock(seconds):
-    minutes, secs = divmod(int(seconds), 60)
-    hours, minutes = divmod(minutes, 60)
-    return (f"{hours}:{minutes:02d}:{secs:02d}" if hours
-            else f"{minutes}:{secs:02d}")
 
 
 def _present(window, activate=True):
