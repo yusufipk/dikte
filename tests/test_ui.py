@@ -2274,6 +2274,8 @@ class LocalModels(DikteTest):
         mine.write_text("#!/bin/sh\n")
         mine.chmod(0o755)
         self.patch_attr(ggml.shutil, "which", lambda name: None)
+        # As on a machine there is a download for; on a Mac there is none.
+        self.patch_attr(ggml, "install_command", lambda program: "")
         box = self.window(self.config(local_binary=str(mine))).local_whisper
         self.assertIn("Using custom build:", box.program_label.text())
         self.assertIn(str(mine.resolve()), box.program_label.text())
@@ -3283,6 +3285,8 @@ class LocalModels(DikteTest):
         self.path("bin/whisper/installed.json").write_text(json.dumps(
             {"tag": "v1.9.3", "binary": str(binary)}))
         self.patch_attr(ggml.shutil, "which", lambda name: None)
+        # As on a machine there is a download for; on a Mac there is none.
+        self.patch_attr(ggml, "install_command", lambda program: "")
         box = self.window(cfg.Config()).local_whisper
         self.assertTrue(box.install_button.isVisibleTo(box))
         self.assertEqual(box.install_button.text(), t("Download again"))
