@@ -1,11 +1,16 @@
 """Parsing a shortcut, and the entry the desktop is asked to register it as."""
 
 import contextlib
+import errno
 import os
 import pathlib
 import queue
 import re
+import select
+import struct
 import subprocess
+import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -130,6 +135,103 @@ class ModsMatch(unittest.TestCase):
 
     def test_the_wrong_modifier(self):
         self.assertFalse(self.match({56}, {"ctrl"}))
+
+
+@linux_only
+class EvdevUnplug(DikteTest):
+    """A receiver that is unplugged and comes back under the same name.
+
+    Named pipes stand in for the event nodes: one whose writer has gone is
+    readable for ever, which is what select() says about an unplugged device.
+    """
+
+    def setUp(self):
+        super().setUp()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = os.path.join(folder.name, "event0")
+        os.mkfifo(self.path)
+        for patch in (mock.patch.object(hotkey.glob, "glob",
+                                        side_effect=lambda _: [self.path]
+                                        if os.path.exists(self.path) else []),
+                      mock.patch.object(hotkey.EvdevHotkey, "RESCAN_SECONDS", 0.05,
+                                        create=True)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.heard = threading.Event()
+        self.listener = hotkey.EvdevHotkey()
+        self.listener.triggered.connect(lambda _: self.heard.set(),
+                                        Qt.ConnectionType.DirectConnection)
+        self.addCleanup(self.listener.stop)
+
+    def press(self, fd, *codes):
+        for code in codes:
+            os.write(fd, struct.pack(hotkey.EvdevHotkey.EVENT_FMT, 0, 0,
+                                     hotkey.EV_KEY, code, 1))
+
+    def plug(self):
+        """The writing end, once the listener has the reading one open."""
+        deadline = time.monotonic() + 3
+        while True:
+            try:
+                return os.open(self.path, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                if time.monotonic() > deadline:
+                    self.fail("the listener never opened the device")
+                time.sleep(0.01)
+
+    def unplug(self, fd):
+        os.unlink(self.path)
+        os.close(fd)
+
+    def test_an_unplugged_device_does_not_spin(self):
+        calls = []
+        real = select.select
+        with mock.patch.object(hotkey.select, "select",
+                               side_effect=lambda *a: calls.append(1) or real(*a)):
+            self.assertTrue(self.listener.start({"toggle": "F9"}))
+            self.unplug(self.plug())
+            time.sleep(0.5)
+            self.listener.stop()
+        self.assertLess(len(calls), 50)
+
+    def test_a_read_error_drops_the_device(self):
+        reads = []
+
+        def gone(*_):
+            reads.append(1)
+            raise OSError(errno.ENODEV, "No such device")
+
+        self.assertTrue(self.listener.start({"toggle": "F9"}))
+        fd = self.plug()
+        with mock.patch.object(hotkey.os, "read", side_effect=gone):
+            os.unlink(self.path)
+            self.press(fd, 67)
+            time.sleep(0.5)
+            self.listener.stop()
+        os.close(fd)
+        self.assertEqual(len(reads), 1)
+
+    def test_a_device_that_comes_back_is_heard(self):
+        self.assertTrue(self.listener.start({"toggle": "F9"}))
+        self.unplug(self.plug())
+        os.mkfifo(self.path)
+        fd = self.plug()
+        self.addCleanup(os.close, fd)
+        self.press(fd, 67)
+        self.assertTrue(self.heard.wait(2))
+
+    def test_a_modifier_held_while_unplugged_is_let_go(self):
+        self.assertTrue(self.listener.start({"toggle": "F9"}))
+        fd = self.plug()
+        self.press(fd, 42)
+        time.sleep(0.1)
+        self.unplug(fd)
+        os.mkfifo(self.path)
+        fd = self.plug()
+        self.addCleanup(os.close, fd)
+        self.press(fd, 67)
+        self.assertTrue(self.heard.wait(2))
 
 
 @linux_only
