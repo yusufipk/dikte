@@ -5,11 +5,13 @@ shortcut still sends a bare verb, and an instance from before replies existed
 answers by saying nothing at all.
 """
 
+import io
 import json
 import os
 import pathlib
 import plistlib
 import shlex
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -240,6 +242,77 @@ class Send(unittest.TestCase):
         sock = FakeSocket(reply=b'{"ok": true}\n')
         self.send(sock, "toggle")
         self.assertTrue(sock.disconnected)
+
+
+class Press(unittest.TestCase):
+    """The short way a desktop shortcut takes, past the windows and the
+    command line."""
+
+    def press(self, socket, *argv):
+        with mock.patch.object(ipc, "QLocalSocket", return_value=socket):
+            return ipc.press(list(argv))
+
+    def test_every_shortcut_takes_it(self):
+        from dikte import hotkey
+        self.assertEqual(ipc.KEY_VERBS,
+                         {spec.verb for spec in hotkey.SHORTCUTS.values()})
+
+    def test_the_verb_goes_out_bare(self):
+        sock = FakeSocket(reply=b'{"ok": true, "state": "recording"}\n')
+        self.assertEqual(self.press(sock, "toggle"), 0)
+        self.assertEqual(sock.written, b"toggle\n")
+
+    def test_anything_else_is_the_command_lines(self):
+        for argv in ([], ["toggle", "--wait"], ["--json", "toggle"], ["status"],
+                     ["start"], ["--gui"], ["--autostart"], ["toggle", "--gui"]):
+            with self.subTest(argv=argv):
+                sock = FakeSocket(reply=b'{"ok": true}\n')
+                self.assertIsNone(self.press(sock, *argv))
+                self.assertEqual(sock.written, b"")
+
+    def test_nothing_running_is_left_to_the_command_line(self):
+        """It is what starts the application, and it asks again itself."""
+        sock = FakeSocket(connected=False)
+        self.assertIsNone(self.press(sock, "toggle"))
+        self.assertEqual(sock.written, b"")
+
+    def test_a_refusal_is_said_and_fails(self):
+        sock = FakeSocket(reply=b'{"ok": false, "error": "unknown command: assist"}\n')
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(self.press(sock, "assist"), 1)
+        self.assertEqual(err.getvalue(), "dikte: unknown command: assist\n")
+
+    def test_a_command_piped_in_for_the_agent_is_not_passed_over(self):
+        for empty, sent in ((False, b""), (True, b"ask\n")):
+            with self.subTest(empty=empty), \
+                    mock.patch.object(ipc, "_stdin_is_empty", return_value=empty):
+                sock = FakeSocket(reply=b'{"ok": true}\n')
+                self.assertEqual(self.press(sock, "ask"), 0 if empty else None)
+                self.assertEqual(sock.written, sent)
+
+    def test_the_short_way_loads_no_windows(self):
+        """The whole point of it: checked in a process of its own, because
+        this one has imported the application long ago."""
+        code = ("import sys; import dikte.__main__; "
+                "print(sorted(m for m in sys.modules if m in "
+                "('dikte.app', 'dikte.cli', 'dikte.api', 'PyQt6.QtWidgets')))")
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                              text=True, cwd=pathlib.Path(ipc.__file__).parents[1])
+        self.assertEqual(done.stdout.strip(), "[]", done.stderr)
+
+    def test_a_pipe_or_a_closed_stdin_may_hold_something(self):
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        self.addCleanup(os.close, writer)
+        fstat = os.fstat
+        with mock.patch.object(ipc.os, "isatty", return_value=False):
+            with mock.patch.object(ipc.os, "fstat", lambda _fd: fstat(reader)):
+                self.assertFalse(ipc._stdin_is_empty())
+                # What Windows makes of it: neither file has a number.
+                with mock.patch.object(ipc.os.path, "samestat", return_value=True):
+                    self.assertFalse(ipc._stdin_is_empty())
+            with mock.patch.object(ipc.os, "fstat", side_effect=OSError):
+                self.assertFalse(ipc._stdin_is_empty())
 
 
 class AlreadyServing(unittest.TestCase):
