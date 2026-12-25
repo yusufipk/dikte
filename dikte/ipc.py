@@ -13,6 +13,7 @@ import os
 import pathlib
 import plistlib
 import shlex
+import stat
 import subprocess
 import sys
 from xml.parsers.expat import ExpatError
@@ -30,6 +31,9 @@ SERVER_NAME = "dikte-" + (
 # Long enough for a process that is already running to answer, short enough that
 # "nothing is running" is not a noticeable pause in front of a key press.
 CONNECT_MS = 800
+
+# What a desktop shortcut runs (hotkey.SHORTCUTS, which a test holds this to).
+KEY_VERBS = frozenset({"toggle", "pause", "cancel", "ask", "meeting", "assist"})
 
 
 def script_path():
@@ -213,3 +217,40 @@ def send(cmd, wait=False, timeout=0, **args):
     except json.JSONDecodeError:
         return {"ok": True, "legacy": True}
     return reply if isinstance(reply, dict) else {"ok": True, "legacy": True}
+
+
+def press(argv):
+    """Pass a shortcut's verb straight on; the exit code, or None to go on.
+
+    Every key press on a desktop with a shortcut registry is a process of its
+    own, and the recording waits for it. Loading the windows and the command
+    line only to send one word is most of that wait, so a bare verb is sent
+    from here. None means nothing was sent and the command line has to take
+    over: any other arguments, or no instance running to hear it.
+    """
+    if len(argv) != 1 or argv[0] not in KEY_VERBS:
+        return None
+    if argv[0] == "ask" and not _stdin_is_empty():
+        return None   # the command for the agent may be on its way in
+    reply = send(argv[0])
+    if reply is None:
+        return None
+    if not reply.get("ok"):
+        print(f"dikte: {reply.get('error') or argv[0]}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _stdin_is_empty():
+    """Whether standard input can hold nothing: a terminal, or the null
+    device a desktop starts its programs with."""
+    try:
+        if os.isatty(0):
+            return True
+        # Windows numbers neither a pipe nor its null device, so there the
+        # two compare as the same file; only the kind tells them apart.
+        given = os.fstat(0)
+        return (stat.S_ISCHR(given.st_mode)
+                and os.path.samestat(given, os.stat(os.devnull)))
+    except (OSError, ValueError):
+        return False

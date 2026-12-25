@@ -19,7 +19,17 @@ if not __package__:
     sys.path[:] = [p for p in sys.path if os.path.realpath(p or ".") != here]
     sys.path.insert(0, os.path.dirname(here))
 
-from dikte.app import main  # noqa: E402
+from dikte import ipc  # noqa: E402
+
+
+def main():
+    code = ipc.press(sys.argv[1:])
+    if code is not None:
+        return code
+    # Only now: this loads every window there is, and a shortcut needs none.
+    from dikte.app import main as run
+    return run()
+
 
 if __name__ == "__main__":
     sys.exit(main())

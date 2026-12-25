@@ -16,7 +16,7 @@ here than anywhere further in.
 import sys
 
 from dikte import integrate
-from dikte.app import main
+from dikte.__main__ import main
 
 if __name__ == "__main__":
     integrate.restore_library_path()
