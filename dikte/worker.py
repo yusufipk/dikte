@@ -107,6 +107,23 @@ class _Closing(Exception):
     """Dikte is going away; the next one finishes this dictation."""
 
 
+class _Abandoned(Exception):
+    """The user stopped this run: its result goes nowhere."""
+
+
+class _Run:
+    """One run out of the queue, and what stopping it needs to reach. It ends
+    one of two ways, settled under the pipeline's lock: `abandoned`, or
+    `delivered`, after which there is nothing left to stop."""
+
+    def __init__(self, wav_path=""):
+        self.wav_path = wav_path
+        self.waits = threading.Event()   # ends the wait before another try
+        self.aborter = api.Aborter()     # cuts the request it is waiting for
+        self.abandoned = False
+        self.delivered = False
+
+
 class Pipeline(QObject):
     stage = pyqtSignal(str)          # human-readable progress line
     finished = pyqtSignal(str, str, str, str)  # raw, final text, warning, language
@@ -132,6 +149,10 @@ class Pipeline(QObject):
         self._jobs = collections.deque()
         self._draining = False
         self._jobs_lock = threading.Lock()
+        # The run being worked on, for abandon(), and the history row the last
+        # abandoned one left, for whoever hears that it was cancelled.
+        self._active = None
+        self.stopped_row = None
         # Kept recordings with a retry queued or running. Two clicks on Retry
         # must not send one file twice: the first run moves or deletes it, and
         # the second would fail on a file that is no longer there.
@@ -189,10 +210,14 @@ class Pipeline(QObject):
                     self._draining = False
                     return
                 job = self._jobs.popleft()
+                self._active = _Run(job[0])
+                if self._stop.is_set():
+                    self._active.waits.set()
             try:
                 self._work(*job)
             finally:
                 with self._jobs_lock:
+                    self._active = None
                     self._retrying.discard(job[0])
 
     def cancel(self):
@@ -203,6 +228,36 @@ class Pipeline(QObject):
         transcription. Everything else in the chain is over in seconds.
         """
         self._stop.set()
+        with self._jobs_lock:
+            run = self._active
+        if run is not None:
+            run.waits.set()
+
+    def abandon(self):
+        """Stop the run being worked on, and deliver nothing of it.
+
+        What it waits for is cut off; a step that cannot be (a command line
+        cleanup, a model still loading) runs out, and its result is dropped.
+        The recording stays in the history, to be tried again. The runs queued
+        behind it are not touched. False when no run is on, or when its text
+        is already on its way out."""
+        with self._jobs_lock:
+            run = self._active
+            if run is None or run.delivered:
+                return False
+            run.abandoned = True
+        run.waits.set()
+        run.aborter.abort()
+        return True
+
+    def _deliver(self, run):
+        """Settle that this run's outcome goes out, from where on it cannot
+        be abandoned. False when it already has been."""
+        with self._jobs_lock:
+            if run.abandoned:
+                return False
+            run.delivered = True
+            return True
 
     def _silence(self, rms_values):
         """The level of a recording that is room tone only, or None."""
@@ -285,7 +340,9 @@ class Pipeline(QObject):
             self.stage.emit(f"{stage} {i18n.percent(percent)}")
 
         def ask():
+            run = self._active
             return cleanup.run(raw, self.conf, prompt, dictation=True,
+                               aborter=run.aborter if run is not None else None,
                                on_progress=progress)
 
         try:
@@ -301,6 +358,15 @@ class Pipeline(QObject):
         """Deliver nothing from here on. After a restart the old process can
         outlive the start of the new one, which picks the same dictation up."""
         self._closing.set()
+        with self._jobs_lock:
+            run = self._active
+        if run is not None and run.abandoned and \
+                os.path.dirname(run.wav_path) == str(_pending_dir()):
+            # Stopped, with a step that still has to run out. Without the mark
+            # of its services the next start lists it and does not send it.
+            with contextlib.suppress(OSError):
+                stem = os.path.basename(run.wav_path).split(".")[0]
+                os.replace(run.wav_path, _pending_dir() / f"{stem}.stopped.wav")
 
     def _transcribe(self, call, stage, backup=None, backup_stage=""):
         """`call`, asked again on the ladder when what failed was the moment,
@@ -322,13 +388,14 @@ class Pipeline(QObject):
         before and is handled one level up.
         """
         waits = RETRY_WAITS + (None,)  # the last failure has nothing to wait for
+        stop = self._active.waits if self._active is not None else self._stop
         for attempt, wait in enumerate(waits):
             try:
                 return call()
             except api.ApiError as exc:
                 if not exc.retryable:
                     raise
-                if backup is not None and not self._stop.is_set():
+                if backup is not None and not stop.is_set():
                     self.stage.emit(backup_stage)
                     try:
                         return backup()
@@ -346,7 +413,7 @@ class Pipeline(QObject):
                 # The wait itself is where a stop lands: the event answers
                 # True the moment cancel() arrives, and the run ends with the
                 # error it was waiting out, its audio kept, not another ask.
-                if self._stop.wait(wait):
+                if stop.wait(wait):
                     raise
                 self.stage.emit(stage)
 
@@ -361,6 +428,7 @@ class Pipeline(QObject):
         # refusing the text) does not add a second, failed row for the same
         # dictation.
         written = None
+        run = self._active or _Run(wav_path)
 
         if retry is not None and not is_kept_recording(wav_path):
             self.failed.emit(t("The recording is no longer there: {path}",
@@ -372,7 +440,7 @@ class Pipeline(QObject):
         # its recording passed this check the first time.
         if retry is None:
             level = self._silence(rms_values)
-            if level is not None:
+            if level is not None and self._deliver(run):
                 self._discard(wav_path)
                 self.failed.emit(t("No speech detected ({level} dB)",
                                    level=round(level)))
@@ -410,8 +478,9 @@ class Pipeline(QObject):
                 if to.provider == "local" or (
                         to.provider == "custom" and to.preset in ("", "other")):
                     # The user's own machine may well be slower than speech.
-                    return call()
-                return api.within(max(TRANSCRIBE_SECONDS, 2 * duration), call)
+                    return call(run.aborter)
+                return api.within(max(TRANSCRIBE_SECONDS, 2 * duration), call,
+                                  parent=run.aborter)
 
             def ask_backup():
                 result = listen(spare)
@@ -428,6 +497,8 @@ class Pipeline(QObject):
             raw, detected = result if auto else (result, "")
 
             if conf["filter_hallucinations"] and vad.looks_like_hallucination(raw, duration):
+                if not self._deliver(run):
+                    raise _Abandoned
                 message = t("Discarded a stock phrase: “{text}”", text=raw[:60])
                 if retry is not None:
                     # Asked for by hand, on a recording the user wanted back:
@@ -536,6 +607,10 @@ class Pipeline(QObject):
             if translation_failed:
                 wants_paste = False
 
+            # Stopped or not is settled here, before the first trace of the
+            # text outside this run.
+            if not self._deliver(run):
+                raise _Abandoned
             if self._closing.is_set() and not ask:
                 raise _Closing
             # Into the history before the paste is attempted: the record says
@@ -632,14 +707,23 @@ class Pipeline(QObject):
 
         except _Closing:
             pass
+        except (_Abandoned, api.Aborted):
+            self._stopped(wav_path, duration, ask, retry, profile)
         except assistant.Cancelled:
             self.cancelled.emit()
         except (api.ApiError, paste.PasteError, assistant.AssistantError) as exc:
+            if not self._deliver(run):
+                # The error the stop landed on, or one nobody waits for now.
+                self._stopped(wav_path, duration, ask, retry, profile)
+                return
             print(f"dikte: {exc}", file=sys.stderr)
             self.failed.emit(self._failure(wav_path, str(exc), duration, ask,
                                            written, retry, profile))
         except Exception as exc:  # never fail silently
             traceback.print_exc()
+            if not self._deliver(run):
+                self._stopped(wav_path, duration, ask, retry, profile)
+                return
             self.failed.emit(self._failure(
                 wav_path, t("Unexpected error: {error}", error=exc), duration,
                 ask, written, retry, profile))
@@ -710,10 +794,19 @@ class Pipeline(QObject):
         This thread may wait."""
         return profile.result() if hasattr(profile, "result") else profile
 
-    def _give_up(self, wav_path, message, duration, model, retry, profile=None):
-        """Keep the audio and record the dictation as failed, so the history
-        shows it with a way to try again. A retry that failed once more updates
-        its own row instead of adding another."""
+    def _stopped(self, wav_path, duration, ask, retry, profile):
+        """The end of an abandoned run: its recording in the history."""
+        self.stopped_row = None
+        if not ask:
+            self._give_up(wav_path, t("Stopped."), duration, "", retry, profile,
+                          stopped=True)
+        self.cancelled.emit()
+
+    def _give_up(self, wav_path, message, duration, model, retry, profile=None,
+                 stopped=False):
+        """Keep the audio and record the dictation as failed, or as `stopped`,
+        so the history shows it with a way to try again. A retry that failed
+        once more updates its own row instead of adding another."""
         profile = self._resolved(profile)
         message, kept = self._keeping(wav_path, message)
         if not kept:
@@ -721,6 +814,8 @@ class Pipeline(QObject):
         record = self._failed_row(
             message, duration, model, kept,
             (retry or {}).get("ts") or time.strftime("%Y-%m-%d %H:%M:%S"))
+        if stopped:
+            record["stopped"] = True
         # A retry is run under the profile it was first spoken under.
         self._mark(record, profile)
         try:
@@ -729,6 +824,9 @@ class Pipeline(QObject):
                 cfg.trim_history(self.conf["history_limit"])
         except OSError as exc:
             print(f"dikte: could not record the failure: {exc}", file=sys.stderr)
+        else:
+            if stopped:
+                self.stopped_row = record
         return message
 
     @staticmethod

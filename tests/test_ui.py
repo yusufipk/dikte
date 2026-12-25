@@ -267,7 +267,10 @@ class Settings(DikteTest):
     def test_settings_keeps_configuration_and_exposes_separate_task_pages(self):
         window = self.window(cfg.Config())
         tabs = window.findChildren(settings_ui.QTabWidget)[0]
-        self.assertEqual(tabs.count(), 7)
+        self.assertEqual([page for page, *_ in settings_ui.PAGES],
+                         ["general", "recording", "shortcuts", "api", "editing", "profiles",
+                          "assistant", "meeting"])
+        self.assertEqual(tabs.count(), 8)
         self.assertEqual(set(window.task_pages), {"file", "minutes", "history"})
         self.assertEqual(window.windowTitle(), "Dikte Settings")
 
@@ -925,6 +928,7 @@ class Settings(DikteTest):
     def test_the_answer_to_a_test_lands_under_the_key_it_was_asked_about(self):
         """One signal serves all three buttons, so it carries which one asked."""
         window = self.window(cfg.Config())
+        window._key_fields["openrouter"].setText("typed")
         window._on_test_done("openrouter", True, "it works")
         button, answer = window._testers["openrouter"]
         self.assertEqual(answer.text(), "✓ it works")
@@ -1323,7 +1327,7 @@ class KdeSettings(Settings):
             self.assertEqual((state.text(), status.text()), ("Installed", ""))
             self.assertEqual([part.isHidden() for part in (now, state, tick)],
                              [True, False, False])
-            self.assertEqual(window._dirty_pages, {"general"})
+            self.assertEqual(window._dirty_pages, {"recording"})
             self.assertNotEqual(cfg.Config()["audio_cues"], window.audio_cues.isChecked())
         modal.assert_not_called()
 
@@ -3573,9 +3577,10 @@ class Round6(Settings):
     def test_the_other_models_follow_the_form(self):
         window = self.window(self.config(cleanup_enabled=True, cleanup_provider="openrouter",
                                          cleanup_model="google/gemini-3.5-flash-lite"))
-        self.assertEqual(window._models_used["cleanup"].full, "Gemini 3.5 Flash Lite")
+        self.assertEqual(window._models_used["cleanup"].full,
+                         "Gemini 3.5 Flash Lite  \u00b7  OpenRouter")
         window.cleanup_model.setCurrentText("openai/gpt-6-mini")
-        self.assertEqual(window._models_used["cleanup"].full, "GPT-6 Mini")
+        self.assertEqual(window._models_used["cleanup"].full, "GPT-6 Mini  \u00b7  OpenRouter")
         window.cleanup_enabled.setChecked(False)
         self.assertEqual(window._models_used["cleanup"].full, "Off")
 
@@ -3695,15 +3700,16 @@ class Round6(Settings):
     def test_every_field_ends_at_one_edge_but_the_numbers(self):
         window = self.window(self.config())
         window.resize(820, 800)
-        window.show_page("general")
         window.show()
-        for _ in range(5):
-            _app.processEvents()
 
         def right(box):
             return box.mapTo(window, box.rect().topRight()).x()
-        self.assertEqual(len({right(box) for box in (
-            window.mic, window.language, window.theme_choice, window.corner)}), 1)
+        for page, boxes in (("general", (window.ui_language, window.theme_choice)),
+                            ("recording", (window.mic, window.language, window.corner))):
+            window.show_page(page)
+            for _ in range(5):
+                _app.processEvents()
+            self.assertEqual(len({right(box) for box in boxes}), 1)
         numbers = {box.width() for box in window.tabs.findChildren(QSpinBox)}
         self.assertEqual(len(numbers), 1)
         self.assertLess(numbers.pop(), window.mic.width())
@@ -3745,12 +3751,15 @@ class Round6(Settings):
         self.assertEqual(len(window._model_columns.rows), 1)
         self.assertTrue(window.local_box.isHidden())
 
-    def test_the_assistant_page_links_to_shortcuts_once(self):
-        window = self.window(self.config())
+    def test_a_link_to_shortcuts_says_whether_a_key_is_set(self):
+        """One link for each of its two keys, in the same words everywhere."""
+        window = self.window(self.config(assistant_shortcut="Ctrl+Alt+A"))
         page = window.tabs.widget(window.page_index["assistant"])
-        links = [button for button in page.findChildren(settings_ui.QPushButton)
-                 if button.text() == "Change in Shortcuts"]
-        self.assertEqual(len(links), 1)
+        links = {button.text() for button in page.findChildren(settings_ui.QPushButton)
+                 if button.toolTip() == "Opens the Shortcuts page."}
+        self.assertEqual(links, {"Change", "Assign shortcut"})
+        window._shortcut_rows["ask"][0].setCurrentText("")
+        self.assertEqual(window._shortcut_summaries["ask"].link.text(), "Assign shortcut")
 
     def test_the_info_button_is_reachable_and_opens_on_enter(self):
         window = self.window(self.config())
@@ -3916,6 +3925,90 @@ class Round6(Settings):
         self.assertIn("QLabel#section { font-weight: 600; font-size: 16pt; }", large)
         self.assertIn("QLabel#meta { color", large)
         self.assertNotIn("{+", small)
+
+    def test_a_page_is_one_column_and_the_footer_ends_where_it_does(self):
+        window = self.window(self.config())
+        window.show()
+        for width in (940, 1440):
+            window.resize(width, 740)
+            for page, *_ in settings_ui.PAGES:
+                window.show_page(page)
+                for _ in range(5):
+                    _app.processEvents()
+                body = window.tabs.currentWidget().widget()
+                margins = body.layout().contentsMargins()
+                inside = body.rect().marginsRemoved(margins)
+                with self.subTest(page=page, width=width):
+                    self.assertLessEqual(inside.width(), 760)
+                    left = body.mapTo(window, inside.topLeft()).x()
+                    right = body.mapTo(window, inside.topRight()).x()
+                    button = window.apply_button
+                    self.assertAlmostEqual(
+                        button.mapTo(window, button.rect().topRight()).x(), right, delta=1)
+                    bar = window.footer_bar.parentWidget()
+                    words = window.footer_bar.contentsRect().left() + bar.mapTo(
+                        window, bar.rect().topLeft()).x()
+                    self.assertAlmostEqual(words, left, delta=1)
+
+    def test_change_leads_to_the_model_box_of_that_job(self):
+        window = self.window(self.config(cleanup_enabled=True, cleanup_provider="openrouter",
+                                         assistant_provider="claude"))
+        window.show()
+        self.assertIs(window._model_boxes["cleanup"], window.cleanup_model)
+        models = window.tabs.widget(window.page_index["api"])
+        changes = [button for button in models.findChildren(settings_ui.QPushButton)
+                   if button.text() == "Change"]
+        jobs = ("cleanup", "minutes", "assistant")
+        self.assertEqual(len(changes), len(jobs))
+        for button, job, page in zip(changes, jobs, ("editing", "meeting", "assistant")):
+            with self.subTest(job=job):
+                button.click()
+                _app.processEvents()
+                self.assertEqual(window.current_page(), page)
+                self.assertTrue(window._model_boxes[job].isVisible())
+                self.assertIs(window.focusWidget(), window._model_boxes[job])
+        window.cleanup_enabled.setChecked(False)
+        self.assertIs(window._model_boxes["cleanup"], window.cleanup_enabled)
+
+    def test_a_key_is_tested_only_when_there_is_one(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("OPENAI_API_KEY", None)
+            window = self.window(self.config(openai_api_key=""))
+            button = window._testers["openai"][0]
+            self.assertFalse(button.isEnabled())
+            window._key_fields["openai"].setText("typed")
+            self.assertTrue(button.isEnabled())
+            window._testing.add("openai")
+            window._sync_test("openai")
+            self.assertFalse(button.isEnabled())
+            window._key_fields["openai"].clear()
+            window._on_test_done("openai", True, "fine")
+            self.assertFalse(button.isEnabled())
+            os.environ["OPENAI_API_KEY"] = "from the environment"
+            window._sync_test("openai")
+            self.assertTrue(button.isEnabled())
+
+    def test_an_assistant_without_limits_says_so_only_while_chosen(self):
+        window = self.window(self.config())
+        for box in (window.assistant_permission, window.assistant_codex_sandbox):
+            line = box.parentWidget().findChild(widgets.StatusLine)
+            free = next(value for value in settings_ui.UNRESTRICTED if box.findData(value) >= 0)
+            box.setCurrentIndex(box.findData(free))
+            self.assertEqual(box.currentText(), "Unrestricted access")
+            self.assertIn("without asking", line.text())
+            box.setCurrentIndex(1 if box.currentIndex() != 1 else 0)
+            self.assertEqual(line.text(), "")
+
+
+class SearchMarks(DikteTest):
+    def test_a_search_finds_what_it_marks(self):
+        for needle, text, words in (
+                ("istanbul", "Yarın İSTANBUL'da", ["İSTANBUL"]),
+                ("ISPARTA", "ısparta gülü", ["ısparta"]),
+                ("an", "Ankara'dan", ["An", "an"]),
+                ("fatura", "Selam", []), ("", "Selam", [])):
+            with self.subTest(needle=needle):
+                self.assertEqual([text[a:b] for a, b in widgets.found(needle, text)], words)
 
 
 class Words(DikteTest):

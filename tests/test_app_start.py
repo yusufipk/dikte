@@ -1,5 +1,6 @@
 """The login start, and where a window opened from the tray comes up."""
 
+import collections
 import unittest
 from unittest import mock
 
@@ -248,6 +249,74 @@ class Discarded(unittest.TestCase):
         self.assertTrue(self.target.discarded())
         self.target._begin_recording(app.DICTATION)
         self.assertFalse(self.target.discarded())
+
+
+class StopTranscribing(unittest.TestCase):
+    """Calling off the dictation that is being written out."""
+
+    ROW = {"failed": True, "stopped": True, "audio": "/kept.wav"}
+
+    def setUp(self):
+        target = self.target = app.Dikte.__new__(app.Dikte)
+        target.state, target.ask_state = app.BUSY, app.IDLE
+        target.settings_window = target.home_window = None
+        target.home_messages, target._waiters = {}, {}
+        target._transcripts_pending = 1
+        target._queued_retries = collections.deque([False])
+        target._refresh_tray = mock.Mock()
+        for name in ("cues", "overlay", "tray", "pipeline"):
+            setattr(target, name, mock.Mock())
+        target.pipeline.abandon.return_value = True
+        target.pipeline.stopped_row = self.ROW
+
+    def test_it_says_that_it_stops_until_it_has(self):
+        self.target.stop_transcription()
+        self.target._on_stage("Cleaning up…")   # sent before the stop
+        self.assertEqual(self.target.home_messages["dictation_stage"], "Stopping…")
+        self.target.overlay.show_busy.assert_called_once_with("Stopping…")
+        waiting = []
+        self.target._waiters[app.DICTATION] = [waiting.append]
+        self.target._on_dictation_stopped()
+        self.assertEqual(self.target.state, app.IDLE)
+        self.assertTrue(waiting[0]["cancelled"])
+        self.assertEqual(self.target.home_messages[app.DICTATION],
+                         "Stopped. The recording is kept in the history.")
+        self.assertIs(self.target.home_messages["dictation_stopped"], self.ROW)
+        # The next run's steps are shown again.
+        self.target._on_stage("Transcribing…")
+        self.assertEqual(self.target.home_messages["dictation_stage"], "Transcribing…")
+
+    def test_one_that_could_not_be_kept_is_not_called_kept(self):
+        self.target.pipeline.stopped_row = None
+        self.target._on_dictation_stopped()
+        self.assertEqual(self.target.home_messages[app.DICTATION], "Stopped.")
+        self.assertNotIn("dictation_stopped", self.target.home_messages)
+
+    def test_a_text_already_on_its_way_out_is_left_alone(self):
+        self.target.pipeline.abandon.return_value = False
+        self.target.stop_transcription()
+        self.assertEqual(self.target.home_messages, {})
+        self.target.overlay.show_busy.assert_not_called()
+
+    def test_a_recording_started_meanwhile_goes_on(self):
+        self.target.stop_transcription()
+        self.target.state = app.RECORDING
+        self.target.overlay.reset_mock()
+        self.target._on_dictation_stopped()
+        self.assertEqual(self.target.state, app.RECORDING)
+        self.assertEqual(self.target.overlay.mock_calls, [])
+
+    def test_the_one_queued_behind_it_keeps_the_page_busy(self):
+        self.target._transcripts_pending = 2
+        self.target._queued_retries.append(False)
+        self.target._on_dictation_stopped()
+        self.assertEqual(self.target.state, app.BUSY)
+        self.assertNotIn(app.DICTATION, self.target.home_messages)
+
+    def test_a_recording_is_not_a_transcription(self):
+        self.target.state = app.RECORDING
+        self.target.stop_transcription()
+        self.target.pipeline.abandon.assert_not_called()
 
 
 class StartOver(unittest.TestCase):

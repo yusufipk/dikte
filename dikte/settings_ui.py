@@ -63,8 +63,9 @@ CORNER_LABELS = {"bottom-left": "Bottom left", "bottom-right": "Bottom right",
 # disagree about where you are), and the sidebar's glyph.
 PAGES = [
     ("general", "General", "General", "general"),
+    ("recording", "Recording and pasting", "Recording and pasting", "mic"),
     ("shortcuts", "Shortcuts", "Shortcuts", "keyboard"),
-    ("api", "Models", "Models", "key"),
+    ("api", "Models", "Models", "chip"),
     ("editing", "Dictionary and cleanup", "Dictionary and cleanup", "edit"),
     ("profiles", "Profiles", "Profiles", "profile"),
     ("assistant", "Assistant", "Assistant", "sparkle"),
@@ -74,10 +75,10 @@ PAGES = [
 FOOTER_HEIGHT = 64
 # The margin between the sidebar and a page, and on the page's other side.
 PAGE_GUTTER = 20
-# Every page is centred at one width, so a page starts at the same x as the
-# one before it whatever is on it, and going from one to the next moves
-# nothing sideways. All of them go to two columns before they reach it.
-PAGE_WIDTH = 1240
+# Every page is one centred column of 760 px, its margins aside, so a page
+# starts at the same x as the one before it whatever is on it, and going from
+# one to the next moves nothing sideways.
+PAGE_WIDTH = 786
 # The sidebar with its labels (wider if one of them needs it), and the window
 # width under which they go.
 SIDEBAR_WIDTH = 168
@@ -227,12 +228,15 @@ ASSISTANT_OR_MODELS = [
     "google/gemini-3.5-flash", "anthropic/claude-sonnet-5", "openai/gpt-5.4",
     "x-ai/grok-4.5", "google/gemini-3.1-pro-preview",
 ]
+# The choice of either agent that has nothing in its way, and what it means.
+UNRESTRICTED = ("bypassPermissions", "danger-full-access")
+UNRESTRICTED_LINE = "The assistant can do anything on this computer without asking."
 # What Claude Code may do without being able to ask. It cannot ask: there is no
 # window to answer in, so a mode that would have prompted denies instead. What
 # a mode is called fits its box; the third part is its tooltip.
 PERMISSION_MODES = [
     ("Automatic, with checks", "auto", "Decide on its own, with the safety checks on"),
-    ("Allow everything", "bypassPermissions", ""),
+    ("Unrestricted access", "bypassPermissions", UNRESTRICTED_LINE),
     ("Only what is safe", "manual", "Only what needs no permission"),
 ]
 
@@ -248,7 +252,7 @@ CODEX_SANDBOXES = [
     ("Write in the working directory", "workspace-write",
      "Read anything, write in the working directory"),
     ("Read only", "read-only", ""),
-    ("No sandbox at all", "danger-full-access", ""),
+    ("Unrestricted access", "danger-full-access", UNRESTRICTED_LINE),
 ]
 MEETING_STATUS = {
     "recorded": "waiting to be written up",
@@ -1221,7 +1225,9 @@ def history_brief(row, day=True):
     stamp = row.get("ts", "")
     parts = [widgets.short_time(stamp) if day or not widgets.day_name(stamp)
              else widgets.short_time(stamp).split(" ")[-1]]
-    if row.get("failed"):
+    if row.get("stopped"):
+        pass   # the title says it all
+    elif row.get("failed"):
         # The row is titled by what failed; why is said here, in a word.
         parts.append((row.get("error") or t("Failed")).splitlines()[0]
                      if (row.get("error") or "").strip() else t("Failed"))
@@ -1256,6 +1262,8 @@ def history_context(row):
 def history_title(row):
     """What a history row says first: the text, or for a failure what kind of
     run failed, so two failures with the same error do not read as one."""
+    if row.get("stopped"):
+        return t("Dictation stopped")
     if row.get("failed"):
         return (t("Assistant request failed") if row.get("mode") == "ask"
                 else t("Dictation failed"))
@@ -1264,6 +1272,8 @@ def history_title(row):
 
 def history_kind(row):
     """The glyph a history row leads with."""
+    if row.get("stopped"):
+        return "stopped"
     if row.get("failed"):
         return "failed"
     if row.get("mode") == "ask":
@@ -1433,6 +1443,7 @@ class SettingsWindow(QDialog):
         self._preset_widgets = {}
         self._key_fields = {}
         self._testers = {}
+        self._testing = set()
         self._shown_provider = ""
         # What _save compares against to know a rebuild is due.
         self._built_language = i18n.language()
@@ -1451,7 +1462,7 @@ class SettingsWindow(QDialog):
 
         tabs = self.tabs = QTabWidget(self)
         builders = {
-            "general": self._general_tab,
+            "general": self._general_tab, "recording": self._recording_tab,
             "api": self._api_tab, "editing": self._prompt_tab,
             "assistant": self._assistant_tab, "meeting": self._meeting_tab,
             "shortcuts": self._shortcut_tab,
@@ -1528,7 +1539,8 @@ class SettingsWindow(QDialog):
         footer = QWidget()
         footer.setObjectName("footerbar")
         footer.setFixedHeight(FOOTER_HEIGHT)
-        bar = QHBoxLayout(footer)
+        # Its ends stand over the page's own (_align_title).
+        bar = self.footer_bar = QHBoxLayout(footer)
         bar.setContentsMargins(PAGE_GUTTER, 0, PAGE_GUTTER, 0)
         bar.setSpacing(10)
         bar.addWidget(self.dirty_label, 1)
@@ -1563,7 +1575,7 @@ class SettingsWindow(QDialog):
         layout.addLayout(right, 1)
         self._compact = None
         self._set_compact(False)
-        self._size_to_screen(940, 700)
+        self._size_to_screen(940, 740)
 
         self._preset_models_loaded.connect(self._on_preset_models_loaded)
         self._models_loaded.connect(self._on_models_loaded)
@@ -1587,7 +1599,6 @@ class SettingsWindow(QDialog):
         # Every field ends at the right edge of its box, but for the number
         # boxes: those are short, clearly so, and all of one width, which is
         # what the longest word standing in for a number needs.
-        self._arrange_file(bool(self.file_split.wide))
         numbers = [box for box in self.tabs.findChildren(QSpinBox)]
         width = max([widgets.NUMBER_WIDTH] + [
             box.fontMetrics().horizontalAdvance(words) + 56 for box in numbers
@@ -1861,7 +1872,8 @@ class SettingsWindow(QDialog):
         self._align_title()
 
     def _align_title(self):
-        """Start the title where the page under it starts."""
+        """Start the title where the page under it starts, and the footer's
+        words and buttons at the two edges of the page over them."""
         area = self.tabs.currentWidget()
         page = area.widget() if isinstance(area, QScrollArea) else None
         if page is None or not page.isVisible():
@@ -1872,6 +1884,11 @@ class SettingsWindow(QDialog):
         origin = self.tabs.mapTo(self, self.tabs.rect().topLeft()).x()
         self.title_row.setContentsMargins(max(0, left - origin + inner),
                                           14 if self._compact else 0, 0, 0)
+        right = left + page.width() - (margins.right() if margins else 0)
+        bar = self.footer_bar.parentWidget()
+        begins = bar.mapTo(self, bar.rect().topLeft()).x()
+        self.footer_bar.setContentsMargins(max(0, left + inner - begins), 0,
+                                           max(0, begins + bar.width() - right), 0)
 
     def eventFilter(self, watched, event):
         if event.type() in (QEvent.Type.Move, QEvent.Type.Resize, QEvent.Type.Show):
@@ -2002,12 +2019,11 @@ class SettingsWindow(QDialog):
         if page.layout() is not None:
             # The scroll bar's room (SteadyBar) is part of the right margin.
             page.layout().setContentsMargins(
-                PAGE_GUTTER, 2, PAGE_GUTTER - widgets.SCROLL_BAR, 16)
+                PAGE_GUTTER, 2, PAGE_GUTTER - widgets.SCROLL_BAR, 14)
         area = QScrollArea()
         area.setWidgetResizable(True)
         # Centred in the pane, title and all: a capped page against the
-        # sidebar leaves the right third of a wide window empty. The pages
-        # that have more to show go to two columns before they get here.
+        # sidebar would leave the right half of a wide window empty.
         area.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         area.setFrameShape(QScrollArea.Shape.NoFrame)
         # Never sideways: a page wider than the window is a layout bug, and the
@@ -2101,7 +2117,7 @@ class SettingsWindow(QDialog):
         self._align_labels(*sections)
         return page
 
-    def _general_tab(self):
+    def _recording_tab(self):
         recording, form = self._section(t("Recording"))
         self.mic = QComboBox()
         self.mic.addItem(t("Default microphone"), "")
@@ -2173,27 +2189,21 @@ class SettingsWindow(QDialog):
         self.restore_clipboard = QCheckBox(t("Restore the previous clipboard after pasting"))
         form.addRow("", self.restore_clipboard)
 
-        # What stays of a dictation: its text, and the sound if wanted.
-        kept, form = self._section(t("History"))
-        self.history_limit = QSpinBox()
-        self.history_limit.setRange(0, 10000)
-        self.history_limit.setSpecialValueText(t("no limit"))
-        self.history_limit.setSuffix(t(" entries"))
-        self.history_limit.setToolTip(t(
-            "Once the history passes this many entries, the oldest one is dropped "
-            "every time a new one arrives. Set it to 0 to keep everything."
-        ))
-        form.addRow(t("History size"), self.history_limit)
+        return self._page(recording, pasting, self._appearance_section())
 
-        self.keep_audio = QCheckBox(t("Keep the audio files"))
-        self.keep_audio.setToolTip(t("Saved in {path}", path=str(cfg.RECORDINGS_DIR)))
-        form.addRow("", self.keep_audio)
-
+    def _general_tab(self):
         application, form = self._section(t("Application"))
         self.ui_language = QComboBox()
         for label, code in UI_LANGUAGES:
             self.ui_language.addItem(t(label), code)
         form.addRow(t("Interface language"), self.ui_language)
+
+        self.theme_choice = QComboBox()
+        for name, label in theme.NAMES.items():
+            self.theme_choice.addItem(t(label), name)
+        self.theme_choice.currentIndexChanged.connect(
+            lambda: self._apply_theme(self.theme_choice.currentData()))
+        form.addRow(t("Theme"), self.theme_choice)
 
         self.start_in_tray = QCheckBox(t("Start in the tray when I log in"))
         self.start_in_tray.setToolTip(
@@ -2218,9 +2228,8 @@ class SettingsWindow(QDialog):
         )
         self.update_now = widgets.GlyphAction("retry", t("Check now"))
         self.update_now.clicked.connect(self._check_for_update)
-        form.addRow("", self._row(self.update_status, self.update_page,
-                                  self.update_now))
-        appearance = self._appearance_section()
+        form.addRow(t("Version"), self._row(self.update_status, self.update_page,
+                                            self.update_now))
         # The Android app takes these settings from a QR code (phone.py).
         self.phone_button = QPushButton(t("Show QR code"))
         self.phone_button.setToolTip(
@@ -2228,13 +2237,23 @@ class SettingsWindow(QDialog):
               "providers, keys, models and dictionary."))
         self.phone_button.clicked.connect(self._show_phone_code)
         form.addRow(t("Android app"), self._row(self.phone_button))
-        # Recording, what becomes of the text, the look, the application. Wide,
-        # that is two rows of two, and Recording is as tall as the two boxes
-        # beside it. In one column the history comes last, since the theme and
-        # the language are looked for far more often.
-        pasting.setProperty("cell_stretch", 0)
-        return self._two_columns([(recording, [pasting, kept]), (appearance, application)],
-                                 order=[recording, pasting, appearance, application, kept])
+
+        # What stays of a dictation: its text, and the sound if wanted.
+        kept, form = self._section(t("History"))
+        self.history_limit = QSpinBox()
+        self.history_limit.setRange(0, 10000)
+        self.history_limit.setSpecialValueText(t("no limit"))
+        self.history_limit.setSuffix(t(" entries"))
+        self.history_limit.setToolTip(t(
+            "Once the history passes this many entries, the oldest one is dropped "
+            "every time a new one arrives. Set it to 0 to keep everything."
+        ))
+        form.addRow(t("History size"), self.history_limit)
+
+        self.keep_audio = QCheckBox(t("Keep the audio files"))
+        self.keep_audio.setToolTip(t("Saved in {path}", path=str(cfg.RECORDINGS_DIR)))
+        form.addRow("", self.keep_audio)
+        return self._page(application, kept)
 
     def _sync_paste_key(self, *_):
         on = self.auto_paste.isChecked()
@@ -2242,16 +2261,7 @@ class SettingsWindow(QDialog):
         self.paste_key_label.setEnabled(on)
 
     def _appearance_section(self):
-        # The theme and the recording indicator in one card: a card holding
-        # the theme alone was a frame around a single box.
-        appearance, form = self._section(t("Appearance"))
-        self.theme_choice = QComboBox()
-        for name, label in theme.NAMES.items():
-            self.theme_choice.addItem(t(label), name)
-        self.theme_choice.currentIndexChanged.connect(
-            lambda: self._apply_theme(self.theme_choice.currentData()))
-        form.addRow(t("Theme"), self.theme_choice)
-
+        appearance, form = self._section(t("Recording indicator"))
         self.indicator_screen = QComboBox()
         # The active screen rather than the pointer, for the reason in
         # overlay._compositor_screen: it is what a compositor will answer for,
@@ -2340,6 +2350,7 @@ class SettingsWindow(QDialog):
             rows.update(model=model, fetch=fetch)
         self._preset_widgets[role] = rows
         preset.currentIndexChanged.connect(lambda: self._preset_changed(role))
+        key.textChanged.connect(lambda *_: self._sync_test(f"preset:{role}"))
         key.editingFinished.connect(lambda: self._share_preset_key(role))
         url.editingFinished.connect(lambda: self._share_preset_key(role))
         return box
@@ -2404,6 +2415,7 @@ class SettingsWindow(QDialog):
         rows["key"].setToolTip(t("Left empty, the {variable} environment variable is used.",
                                     variable=who.key.upper()))
         # An answer about the previous endpoint says nothing about this one.
+        self._sync_test(f"preset:{role}")
         _button, answer = self._testers[f"preset:{role}"]
         answer.clear()
         answer.hide()
@@ -2754,18 +2766,21 @@ class SettingsWindow(QDialog):
         # job: here to see every one of them in one place, and to get there.
         self.models_used, used_form = self._section(t("Other models"))
         self._models_used = {}
+        # The box each job's model is chosen in now (_show_models_used).
+        self._model_boxes = {}
         for job, title, target in (
                 ("cleanup", t("Cleanup"), lambda: ("editing", self.cleanup_box)),
                 ("minutes", t("Minutes"), lambda: ("meeting", self.minutes_box)),
                 ("assistant", t("Assistant"), lambda: ("assistant", self.assistant_how))):
-            shown = widgets.Chip(max_width=230)
+            shown = widgets.Chip(max_width=360)
             shown.setObjectName("")
             change = QPushButton(t("Change"))
             change.setObjectName("link")
             change.setCursor(Qt.CursorShape.PointingHandCursor)
             change.setAutoDefault(False)
             change.setAccessibleName(t("Change: {name}", name=title))
-            change.clicked.connect(lambda _=False, target=target: self._go_to(*target()))
+            change.clicked.connect(lambda _=False, target=target, job=job: self._go_to(
+                *target(), field=self._model_boxes.get(job)))
             row = QWidget()
             line = QHBoxLayout(row)
             line.setContentsMargins(0, 0, 0, 0)
@@ -2786,10 +2801,12 @@ class SettingsWindow(QDialog):
         outer.addStretch(1)
         return page
 
-    def _go_to(self, page, part):
-        """Open `page` with `part` of it in view."""
+    def _go_to(self, page, part, field=None):
+        """Open `page` with `part` of it in view, and the keyboard in `field`."""
         self.show_page(page)
         QTimer.singleShot(60, lambda: _reveal(part))
+        if field is not None:
+            field.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def show_minutes_model(self):
         """What a meeting that failed for its account is sent to: the key it
@@ -2821,13 +2838,16 @@ class SettingsWindow(QDialog):
         }
         for job, (provider, models) in jobs.items():
             model = models.get(provider.currentData()) or ""
+            self._model_boxes[job] = self.local_llm.model if isinstance(model, str) else model
             full = (model if isinstance(model, str) else model.currentText()).strip()
             if job == "cleanup" and not self.cleanup_enabled.isChecked():
                 self._models_used[job].set(t("Off"))
+                self._model_boxes[job] = self.cleanup_enabled
                 continue
             service = provider.currentText()
-            self._models_used[job].set(widgets.model_label(full) or t("Model not selected"),
-                                       widgets.meta_line(service, full))
+            self._models_used[job].set(
+                widgets.meta_line(widgets.model_label(full) or t("Model not selected"), service),
+                widgets.meta_line(service, full))
 
     def _idle_suffix(self, minutes):
         """The spin box's own noun, since its lowest value is one of them.
@@ -2841,10 +2861,11 @@ class SettingsWindow(QDialog):
     def _show_phone_code(self):
         """The saved settings as a QR code; an edit not saved yet is said to
         be missing from it rather than saved behind the user's back."""
-        # Providers and keys on Models, the language on General, cleanup and
-        # the dictionary on their own page: an edit anywhere else changes
-        # nothing in it.
-        unsaved = bool(getattr(self, "_dirty_pages", set()) & {"api", "general", "editing"})
+        # Providers and keys on Models, the spoken language on Recording and
+        # pasting, cleanup and the dictionary on their own page: an edit
+        # anywhere else changes nothing in it.
+        unsaved = bool(getattr(self, "_dirty_pages", set())
+                       & {"api", "general", "recording", "editing"})
         phone_ui.PhoneDialog(self.conf, unsaved=unsaved, parent=self).exec()
 
     def _refresh_local_box(self):
@@ -3044,7 +3065,7 @@ class SettingsWindow(QDialog):
         claude_form.addRow(t("Model"), self.assistant_model)
         self.assistant_permission = QComboBox()
         self._fill_described(self.assistant_permission, PERMISSION_MODES)
-        claude_form.addRow(t("Permissions"), self.assistant_permission)
+        claude_form.addRow(t("Permissions"), self._with_risk(self.assistant_permission))
 
         self.codex_box, codex_form = widgets.subform(how)
         self.assistant_codex_model = QComboBox()
@@ -3056,7 +3077,7 @@ class SettingsWindow(QDialog):
         codex_form.addRow(t("Model"), self.assistant_codex_model)
         self.assistant_codex_sandbox = QComboBox()
         self._fill_described(self.assistant_codex_sandbox, CODEX_SANDBOXES)
-        codex_form.addRow(t("Sandbox"), self.assistant_codex_sandbox)
+        codex_form.addRow(t("Sandbox"), self._with_risk(self.assistant_codex_sandbox))
 
         # The chat providers answer and do nothing else; one short line says
         # so, and the tooltip what that means.
@@ -3148,9 +3169,7 @@ class SettingsWindow(QDialog):
             "tools, and Codex and Antigravity are not sent it. The history "
             "keeps your instruction and the reply, not the selection."))
         selected_form.addRow("", self.selection_assist)
-        # The link to the Shortcuts page is under the conversation already; here one
-        # shows only while this key is not set at all.
-        self._shortcut_link(selected_form, "assist", t("Shortcut"), link=False)
+        self._shortcut_link(selected_form, "assist", t("Shortcut"))
 
         instructions, instructions_form = self._section(t("Instructions"))
         self.assistant_prompt, editor = self._instructions(cfg.default_assistant_prompt)
@@ -3162,6 +3181,17 @@ class SettingsWindow(QDialog):
         # selection beside the instructions.
         return self._two_columns([(how, thread), (selected, instructions)],
                                  order=[how, thread, selected, instructions])
+
+    @staticmethod
+    def _with_risk(box):
+        """`box` with a warning under it while its choice allows everything."""
+        line = widgets.StatusLine()
+
+        def show(*_):
+            line.set("", t(UNRESTRICTED_LINE) if box.currentData() in UNRESTRICTED else "")
+        box.currentIndexChanged.connect(show)
+        show()
+        return widgets.under(box, line)
 
     @staticmethod
     def _fill_described(box, choices):
@@ -3467,7 +3497,7 @@ class SettingsWindow(QDialog):
         # the one picked, its own row is all of the list there is to see.
         self.minutes_split = widgets.Split(self.minutes_list, reader, side=300,
                                            threshold=820, splitter=True, name="minutes",
-                                           share=0.0, min_rows=3)
+                                           share=0.0, min_rows=3, second_min=240)
         # The home window gives it its button.
         self.minutes_empty = widgets.EmptyState("meeting", t("No meetings yet."))
         self.minutes_stack = QStackedWidget()
@@ -3494,8 +3524,8 @@ class SettingsWindow(QDialog):
         self.file_drop.setToolTip(t("Saves text and any subtitles next to the original file."))
         self.file_drop.dropped.connect(self._use_file)
         self.file_drop.accept_drops(options)
+        self.file_drop.set_tall(True)
         self.file_label = self.file_drop.title
-        self.file_column = layout
         layout.addWidget(self.file_drop)
         layout.addSpacing(4)
 
@@ -3503,9 +3533,7 @@ class SettingsWindow(QDialog):
         # what they say then is what the run was started with.
         self.file_pick = pick
         self.file_options = QWidget()
-        choices = QVBoxLayout(self.file_options)
-        choices.setContentsMargins(0, 0, 0, 0)
-        choices.setSpacing(8)
+        choices = widgets.FlowLayout(self.file_options, spacing=8, across=22)
         layout.addWidget(self.file_options)
 
         self.file_timestamps = QCheckBox(t("Add timestamps"))
@@ -3557,7 +3585,6 @@ class SettingsWindow(QDialog):
         run_row.addWidget(self.file_stop)
         run_row.addStretch(1)
         layout.addLayout(run_row)
-        self.file_run_row = run_row
 
         self.file_status = QLabel("")
         self.file_status.setTextFormat(Qt.TextFormat.PlainText)
@@ -3582,11 +3609,8 @@ class SettingsWindow(QDialog):
         self.file_progress.setAccessibleName(t("Progress"))
         self.file_progress.hide()
         layout.addWidget(self.file_progress)
-        # The file, its options and Transcribe stay together at the top.
-        layout.addStretch(1)
 
         self.file_output = QPlainTextEdit()
-        self.file_output.setPlaceholderText(t("The transcript will appear here."))
         self.file_output.document().setDocumentMargin(0)
         self.file_output.setAccessibleName(t("Transcript"))
         self.file_output.setMinimumHeight(100)
@@ -3611,13 +3635,6 @@ class SettingsWindow(QDialog):
         self.file_output.textChanged.connect(self._sync_file_actions)
         self._set_srt(False)
         widgets.roomy(copy, save)
-        # What the card says before there is a transcript, in its middle.
-        self.file_empty = widgets.EmptyState("doc", t("The transcript will appear here."),
-                                             framed=False)
-        self.file_result = QStackedWidget()
-        self.file_result.flush = True
-        self.file_result.addWidget(self.file_empty)
-        self.file_result.addWidget(self.file_output)
         self.file_result_bar = QWidget()
         out_row = QHBoxLayout(self.file_result_bar)
         out_row.setContentsMargins(0, 0, 0, 0)
@@ -3625,31 +3642,17 @@ class SettingsWindow(QDialog):
         out_row.addStretch(1)
         out_row.addWidget(copy)
         out_row.addWidget(save)
-        transcript = self._card((self.file_result, 1), self.file_result_bar)
-        card = self._card((options, 1))
-        controls = QWidget()
-        stack = QVBoxLayout(controls)
-        stack.setContentsMargins(0, 0, 0, 0)
-        stack.addWidget(card, 1)
-        self.file_split = widgets.Split(controls, transcript, side=360, threshold=820,
-                                        fit_first=True)
-        # Beside the transcript there is room for a bigger zone.
-        self.file_split.arranged = self._arrange_file
-        self._arrange_file(bool(self.file_split.wide))
-        outer.addWidget(self.file_split, 1)
+        # There once there is text to show in it; until then the card that asks
+        # for a file stands alone, a little above the middle.
+        self.file_transcript = self._card((self.file_output, 1), self.file_result_bar)
+        self.file_split = widgets.Split(self._card(options), self.file_transcript, side=360,
+                                        threshold=820, fit_first=True)
+        self.file_column = outer
+        outer.addStretch(0)
+        outer.addWidget(self.file_split, 0)
+        outer.addStretch(0)
         self._sync_file_actions()
         return page
-
-    def _arrange_file(self, wide):
-        # Beside the transcript there is room for a bigger zone and a button as
-        # wide as it.
-        self.file_drop.set_tall(wide)
-        across = QSizePolicy.Policy.Expanding if wide else QSizePolicy.Policy.Fixed
-        for button in (self.file_run, self.file_stop):
-            button.setSizePolicy(across, QSizePolicy.Policy.Fixed)
-        for index in range(self.file_run_row.count()):
-            last = index == self.file_run_row.count() - 1
-            self.file_run_row.setStretch(index, int(last != wide))
 
     def _sync_file_actions(self):
         """Each button only with something to act on: a file to transcribe,
@@ -3670,8 +3673,9 @@ class SettingsWindow(QDialog):
         self.file_save.setEnabled(written)
         # A box emptied by hand stays while the cursor is in it.
         shown = written or self.file_output.hasFocus()
-        self.file_result.setCurrentWidget(self.file_output if shown else self.file_empty)
-        self.file_result_bar.setVisible(shown)
+        self.file_transcript.setVisible(shown)
+        self.file_column.setStretch(1, int(shown))
+        widgets.stand_high(self.file_column, not shown)
 
     def _set_srt(self, available):
         """Offer the subtitles only when the transcript has times to give them."""
@@ -3686,7 +3690,7 @@ class SettingsWindow(QDialog):
         # key and link here.
         keys, form = self._section(t("Dictation"))
         self._shortcut_row(
-            form, "toggle", t("Start and stop"), placeholder="Ctrl+Space",
+            form, "toggle", t("Start and stop"),
         )
         # The point of holding a recording is that something else came up, and
         # something else is exactly when a hand is not free for a menu.
@@ -3737,7 +3741,7 @@ class SettingsWindow(QDialog):
             missing_tip=t("No global shortcut installed. The tray menu starts a meeting too."),
         )
 
-        how, how_form = self._section(t("How they work"))
+        # How they work, under the key most people have.
         self.evdev_enabled = QCheckBox(t("Shortcuts work without logging in again"))
         self.evdev_enabled.setToolTip(self._listener_tip())
         if hotkey.installs_shortcuts():
@@ -3747,25 +3751,23 @@ class SettingsWindow(QDialog):
                      "installed here works after you log in again.")
                    if hotkey.shortcut_needs_restart()
                    else t("The shortcut starts working as soon as it is installed."))
-            how_form.addRow("", _with_info(self.evdev_enabled, f"{why} {self._listener_tip()}"))
+            form.addRow("", _with_info(self.evdev_enabled, f"{why} {self._listener_tip()}"))
         else:
             # Nothing to wait for where nothing is installed: there the
             # listener is the mechanism, always on, and not a choice to offer.
             # The row is not added at all then: a hidden form row still left
             # its spacing behind.
-            self.evdev_enabled.setParent(how)
+            self.evdev_enabled.setParent(keys)
             self.evdev_enabled.hide()
             line, explanation = self._held_keys()
-            how_form.addRow(_with_info(_note(line), explanation))
+            form.addRow(_with_info(_note(line), explanation))
         if hotkey.backend() == hotkey.LISTENER:
             command = QLineEdit(ipc.command_for("toggle"))
             command.setReadOnly(True)
             command.setCursorPosition(0)
             command.setToolTip(self._held_keys()[1])
-            how_form.addRow(t("Desktop command"), command)
-        # Wide: the dictation keys and the meeting's on the left, the
-        # assistant's and how they work on the right.
-        return self._two_columns([(keys, asking), (meeting_keys, how)])
+            form.addRow(t("Desktop command"), command)
+        return self._page(keys, asking, meeting_keys)
 
     @staticmethod
     def _held_keys():
@@ -3860,6 +3862,7 @@ class SettingsWindow(QDialog):
         self.history.setMinimumHeight(90)
         # A filled card like every other list, not an outlined frame.
         self.history.setProperty("card", True)
+        widgets.EdgeFades(self.history, "surface")
         self.history_empty = widgets.EmptyState("history", action=t("Clear search"),
                                                 callback=self._history_empty_action)
         self.history_stack = QStackedWidget()
@@ -4017,6 +4020,7 @@ class SettingsWindow(QDialog):
         self._mark_key(field)
         button = QPushButton(t("Test"))
         button.clicked.connect(tester)
+        field.textChanged.connect(lambda *_: self._sync_test(provider))
         answer = QLabel("")
         answer.setObjectName("muted")
         answer.setWordWrap(True)
@@ -4048,6 +4052,7 @@ class SettingsWindow(QDialog):
         self._testers[provider] = (button, answer)
         self._key_holders[provider] = holder
         self._key_homes[provider] = (home, slot)
+        self._sync_test(provider)
         return field
 
     @staticmethod
@@ -4097,17 +4102,16 @@ class SettingsWindow(QDialog):
             slot.indexOf(self._key_holders[provider]) >= 0
             for provider, (_home, slot) in self._key_homes.items()))
 
-    def _shortcut_row(self, form, which, label, placeholder="",
-                      tooltip="", missing_tip=""):
+    def _shortcut_row(self, form, which, label, tooltip="", missing_tip=""):
         """One global shortcut: the combination with a cross inside its box
         that clears it, and after it a tick and a word once it is installed.
         Where something is left to do its button takes that place: Install for
         a combination that is stored but that the desktop does not have, and
-        for one that waits for the next login, which the line under the box
-        says, the way to have it work now. Apply hands the desktop what
+        for one that waits for the next login, the way to have it work now;
+        the line under the box says why it is there. Apply hands the desktop what
         changed. `missing_tip` is the rest of Install's tooltip."""
         missing = t("Not assigned.")
-        box = self._shortcut_box(placeholder or t("Press or pick keys"))
+        box = self._shortcut_box(t("Not assigned"))
         box.setToolTip("\n".join(part for part in (
             tooltip, t("Press the combination, pick one from the list or type it.")) if part))
         if hotkey.installs_shortcuts():
@@ -4147,25 +4151,17 @@ class SettingsWindow(QDialog):
         box.currentTextChanged.connect(lambda *_: self._refresh_shortcut_status(which))
         return box
 
-    def _shortcut_link(self, form, which, label, link=True):
+    def _shortcut_link(self, form, which, label):
         """A feature page's line about its key: the combination, and a link
-        to the Shortcuts page where it is set (once per page)."""
+        to the Shortcuts page where it is set."""
         current = QLabel("")
-        if link:
-            button = QPushButton(t("Change in Shortcuts"))
-            button.setObjectName("link")
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setAutoDefault(False)
-            button.clicked.connect(lambda: self.show_page("shortcuts"))
-            form.addRow(label, self._row(current, button))
-        else:
-            current.setToolTip(t("Change in Shortcuts"))
-            button = current.assign = QPushButton(t("Assign shortcut"))
-            button.setObjectName("link")
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setAutoDefault(False)
-            button.clicked.connect(lambda: self.show_page("shortcuts"))
-            form.addRow(label, self._row(current, button))
+        button = current.link = QPushButton()
+        button.setObjectName("link")
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setAutoDefault(False)
+        button.setToolTip(t("Opens the Shortcuts page."))
+        button.clicked.connect(lambda: self.show_page("shortcuts"))
+        form.addRow(label, self._row(current, button))
         if not hasattr(self, "_shortcut_summaries"):
             self._shortcut_summaries = {}
         self._shortcut_summaries[which] = current
@@ -5016,14 +5012,32 @@ class SettingsWindow(QDialog):
         base = self.conf[url_setting]
         return typed or self.conf.api_key(key_setting), base
 
+    def _sync_test(self, provider):
+        """Test, only with a key to test: one in the field, or one the
+        environment supplies for an empty field."""
+        if provider not in self._testers:
+            return
+        if provider.startswith("preset:"):
+            rows = self._preset_widgets[provider.split(":", 1)[1]]
+            name = rows["preset"].currentData() or "other"
+            field = rows["key"]
+            # A server of your own may well do without one.
+            free, setting = name == "other", cfg.PRESETS[name].key
+        else:
+            field, free = self._key_fields[provider], False
+            setting = cfg.TRANSCRIBERS[provider].key
+        self._testers[provider][0].setEnabled(provider not in self._testing and bool(
+            free or field.text().strip() or cfg.key_from_environment(setting)))
+
     def _test_key(self, provider, ask):
         """Run `ask` off the interface thread and write its answer under the key.
 
         `ask` returns the line to show, or raises ApiError with the line to show
         instead; either way it is read from a field before the thread starts.
         """
-        button, answer = self._testers[provider]
-        button.setEnabled(False)
+        _button, answer = self._testers[provider]
+        self._testing.add(provider)
+        self._sync_test(provider)
         answer.setText(t("Trying…"))
         answer.show()
 
@@ -5036,8 +5050,9 @@ class SettingsWindow(QDialog):
         threading.Thread(target=work, daemon=True).start()
 
     def _on_test_done(self, provider, ok, message):
-        button, answer = self._testers[provider]
-        button.setEnabled(True)
+        _button, answer = self._testers[provider]
+        self._testing.discard(provider)
+        self._sync_test(provider)
         if provider.startswith("preset:"):
             role = provider.split(":", 1)[1]
             asked = getattr(self, "_preset_tested", {}).get(role)
@@ -5081,7 +5096,7 @@ class SettingsWindow(QDialog):
         if release is None:
             self.update_status.setText(
                 t("Dikte {version} is the newest release.", version=__version__)
-                if asked else t("Version {version}", version=__version__))
+                if asked else __version__)
             return
         self._release_url = release.url
         self.update_status.setText(
@@ -5401,8 +5416,9 @@ class SettingsWindow(QDialog):
             summary.setObjectName("" if shown else "muted")
             summary.style().unpolish(summary)
             summary.style().polish(summary)
-            if hasattr(summary, "assign"):
-                summary.assign.setVisible(not shown)
+            summary.link.setText(t("Change") if shown else t("Assign shortcut"))
+            summary.link.setAccessibleName(t("Change: {name}", name=t("Shortcut")) if shown
+                                           else t("Assign shortcut"))
         current = hotkey.shortcut_status(hotkey.SHORTCUTS[which].desktop_id)
         wanted = typed or (hotkey.default_combo(which) if which == "toggle" else "")
         registered = bool(current) and same_keys(current, wanted)
@@ -5418,7 +5434,7 @@ class SettingsWindow(QDialog):
                                desktop=hotkey.desktop_name(), shortcut=current or ""))
             now.setVisible(waits)
             state.setAccessibleDescription(state.toolTip())
-            install.setVisible(bool(wanted) and not registered and not waiting)
+            install.setVisible(bool(typed) and not registered and not waiting)
             install.setToolTip("\n".join(part for part in (
                 t("Install as a {desktop} shortcut", desktop=hotkey.desktop_name()),
                 "" if current else self._shortcut_tips.get(which, "")) if part))
@@ -5448,10 +5464,11 @@ class SettingsWindow(QDialog):
                              shortcut=current))
         else:
             # Nothing registered: the empty box says "Not assigned", or
-            # Install stands beside the combination. Where there is no
-            # registry, a combination in the box is the one Dikte takes as it
-            # starts, which the page says once, under "How they work".
-            status.setText("")
+            # Install stands beside the combination, with its reason here.
+            # Where there is no registry, a combination in the box is the one
+            # Dikte takes as it starts, which the page says once.
+            status.setText(t("Not installed yet.") if typed and hotkey.installs_shortcuts()
+                           else "")
         widgets.set_role(status, "warning" if waits else "muted")
         status.setVisible(bool(status.text()))
 
@@ -5665,7 +5682,7 @@ class SettingsWindow(QDialog):
             self.minutes_list.setCurrentItem(item)
             self.minutes_split._place()
         item.setText(title)
-        item.setData(widgets.KIND_ROLE, "history" if working else "mic")
+        item.setData(widgets.KIND_ROLE, "history" if working else "live")
         item.setData(widgets.BODY_ROLE, title)
         item.setData(widgets.META_ROLE, meta)
         if was is None or was[2] != working:
@@ -5959,7 +5976,8 @@ class SettingsWindow(QDialog):
                        ts=row.get("ts", ""), duration=row.get("duration", 0))
             if row.get("failed"):
                 error = (row.get("error") or "").replace("\n", " ")
-                preview = t("Failed: {error}", error=error[:110])
+                preview = (t("Dictation stopped") if row.get("stopped")
+                           else t("Failed: {error}", error=error[:110]))
                 if _retryable(row):
                     preview += "\n" + t("The recording was kept; select it and press Try again.")
             elif row.get("mode") == "ask":
@@ -5989,14 +6007,15 @@ class SettingsWindow(QDialog):
         self._sync_history_actions()
 
     def _filter_history(self, *_):
-        needle = self.history_search.text().strip().casefold()
+        needle = self.history.itemDelegate().needle = self.history_search.text().strip()
         for index in range(self.history.count()):
             item = self.history.item(index)
-            hidden = bool(needle) and needle not in item.text().casefold()
+            hidden = bool(needle) and not widgets.found(needle, item.text())
             item.setHidden(hidden)
             if hidden:
                 item.setSelected(False)
         self._group_history()
+        self.history.viewport().update()
         self._sync_history_empty()
 
     def _group_history(self):

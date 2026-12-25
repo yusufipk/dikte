@@ -322,6 +322,7 @@ class Dikte:
         self.pipeline.stage.connect(self._on_stage)
         self.pipeline.finished.connect(self._on_finished)
         self.pipeline.failed.connect(self._on_pipeline_failed)
+        self.pipeline.cancelled.connect(self._on_dictation_stopped)
         self.ask_pipeline.stage.connect(self._on_ask_stage)
         self.ask_pipeline.finished.connect(self._on_ask_finished)
         self.ask_pipeline.failed.connect(self._on_ask_error)
@@ -785,8 +786,14 @@ class Dikte:
             self.home_messages = {}
         self.home_messages.pop(kind + "_stage", None)
         self.home_messages.pop(kind + "_outcome", None)
+        self.home_messages.pop(kind + "_stopped", None)
         if payload.get("cancelled"):
             message = t("Stopped.")
+            if kind == DICTATION and payload.get("stopped") and self.pipeline.stopped_row:
+                # The row "Try again" is about, which after a retry need not
+                # be the newest one.
+                message = t("Stopped. The recording is kept in the history.")
+                self.home_messages[kind + "_stopped"] = self.pipeline.stopped_row
         elif payload.get("error"):
             message = t("Failed: {error}", error=payload["error"])
         elif payload.get("warning"):
@@ -1381,6 +1388,16 @@ class Dikte:
             self.ask_overlay.show_busy(t("Stopping…"))
             self.ask_pipeline.cancel()
 
+    def stop_transcription(self):
+        """Call off the dictation being transcribed or cleaned up now. A step
+        that cannot be cut has to run out first; until then this says that it
+        is stopping."""
+        if self.state != BUSY or not self.pipeline.abandon():
+            return
+        self.stopping = True
+        self.home_messages["dictation_stage"] = t("Stopping…")
+        self.overlay.show_busy(t("Stopping…"))
+
     def reset_conversation(self):
         """Drop the thread Claude has been following, so the next command starts
         a conversation of its own."""
@@ -1702,6 +1719,8 @@ class Dikte:
         self.ask_overlay.show_busy(message)
 
     def _on_stage(self, message):
+        if getattr(self, "stopping", False):
+            return   # a step of the run that was just called off
         if isinstance(getattr(self, "home_messages", None), dict):
             self.home_messages["dictation_stage"] = message
         # The corner belongs to the recording when one is on: the previous
@@ -1717,6 +1736,7 @@ class Dikte:
         last of them, and an earlier run's result would be the wrong answer.
         """
         self._transcripts_pending -= 1
+        self.stopping = False
         queue = getattr(self, "_queued_retries", None)
         retried = queue.popleft() if queue else False
         if self.state != RECORDING:
@@ -1875,6 +1895,14 @@ class Dikte:
             self._report(message, self.overlay, t("Dictation failed"),
                          t("Try again from History.") if kept else "")
         self._transcript_settled({"ok": False, "error": message})
+
+    def _on_dictation_stopped(self):
+        """The transcription called off here has ended; nothing was copied."""
+        self.cues.play("failed")
+        if self.state != RECORDING:
+            self.overlay.show_done(t("Stopped."), 2000)
+        self._transcript_settled({"ok": False, "cancelled": True, "error": "stopped",
+                                  "stopped": True})
 
     def _on_recorder_died(self):
         """The capture quit under a live recording: keep what it caught.

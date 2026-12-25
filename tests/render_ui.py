@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from PyQt6.QtCore import QCoreApplication, QEvent, QT_VERSION_STR, Qt, QTimer
-from PyQt6.QtGui import QFontInfo
+from PyQt6.QtGui import QFontInfo, QPainter
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog, QScrollArea
 
@@ -36,9 +36,10 @@ from dikte.setup_ui import SetupDialog, refusal
 
 # Sizes are (width, height). A height of None grows a settings page until
 # nothing on it is left to scroll; a size of None is the dialog's own.
-HOME = (640, 580)       # the size the home window first opens at
+HOME = (720, 640)       # the size the home window first opens at
 NARROW = (440, 580)     # as narrow as it gets
 DESKTOP = (1440, 900)
+SETTINGS = (940, 740)   # the size the settings window first opens at
 RECORDED = 12           # seconds on a dictation's clock
 MEETING_LENGTH = 754    # and on a meeting's
 
@@ -59,7 +60,19 @@ def show_all_of(settings, width, height):
         settle()
 
 
-def capture(widget, path, size):
+def paint_menu(pixmap, widget, menu, button):
+    """The open menu of `button`, where it drops down over the window: a
+    popup is a window of its own and in no picture of this one."""
+    menu.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    menu.ensurePolished()
+    menu.resize(menu.sizeHint())
+    menu.setActiveAction(menu.actions()[0])
+    painter = QPainter(pixmap)
+    painter.drawPixmap(button.mapTo(widget, button.rect().bottomLeft()), menu.grab())
+    painter.end()
+
+
+def capture(widget, path, size, menu=None):
     # Native styles and fonts still render; monitor size does not constrain
     # wide-window cases, and the runner's other windows cannot cover them.
     widget.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
@@ -73,6 +86,8 @@ def capture(widget, path, size):
     if height is None:
         show_all_of(widget, width, DESKTOP[1])
     pixmap = widget.grab()
+    if menu is not None:
+        paint_menu(pixmap, widget, *menu)
     if pixmap.isNull() or not pixmap.save(str(path), "PNG"):
         raise RuntimeError(f"Could not capture {path.name}")
     font = QFontInfo(widget.font())
@@ -197,7 +212,7 @@ def application(name, filled=True, prepare=None, **values):
             discarded=lambda: False, restore_discarded=mock.Mock(),
             discarded_meeting=lambda: False, restore_meeting=mock.Mock(),
         )
-        for method in ("reset_conversation", "_toggle_pause", "_cancel", "_start_over", "cancel_ask",
+        for method in ("reset_conversation", "_toggle_pause", "_cancel", "_start_over", "cancel_ask", "stop_transcription",
                        "cancel_meeting", "_toggle_meeting", "start", "stop", "start_ask", "stop_ask"):
             setattr(controller, method, mock.Mock())
         home = HomeWindow(controller, settings)
@@ -215,7 +230,8 @@ def application(name, filled=True, prepare=None, **values):
 # --- the screens --------------------------------------------------------------
 #
 # Each of these puts the application into one state after another and yields
-# (name, widget, size) for the picture to take of it.
+# (name, widget, size) for the picture to take of it, and where a menu is
+# open in it, (menu, the button it belongs to) as well.
 
 
 def home_screens(app):
@@ -231,13 +247,30 @@ def home_screens(app):
     home._feed_meters()
     yield "dictation-recording", home, HOME
     yield "dictation-recording-narrow", home, NARROW
+    yield "dictation-recording-menu", home, HOME, (home.cancel_button.menu(), home.cancel_button)
     controller.paused = True
     yield "dictation-paused", home, HOME
     controller.state, controller.recording, controller.paused = "busy", False, False
     messages["dictation_stage"] = t("Transcribing…")
     home._busy_since = time.monotonic() - 3
     yield "dictation-busy", home, HOME
+    yield "dictation-busy-narrow", home, NARROW
     controller.state = "idle"
+    stopped = dict(samples.failed("11-12 10:44:50", t("Stopped."),
+                                  str(cfg.RECORDINGS_DIR / "kayit.wav")), stopped=True)
+    cfg.append_history(stopped)
+    messages.clear()
+    messages["dictation"] = t("Stopped. The recording is kept in the history.")
+    messages["dictation_stopped"] = stopped
+    yield "dictation-stopped", home, HOME
+    yield "dictation-stopped-narrow", home, NARROW
+    home.show_mode("history")
+    settings.history.setCurrentRow(0)
+    yield "history-stopped", home, HOME
+    settings.history.setCurrentRow(-1)
+    home.show_mode("dictation")
+    cfg.delete_history([stopped])
+    messages.clear()
     warning = t("{service} is rate limiting you (HTTP 429). Try again in a moment.",
                 service="OpenRouter")
     messages["dictation"] = t("Completed with a warning: {error}", error=warning)
@@ -375,6 +408,7 @@ def setup_screens(app):
     dialog.show()
     dialog.key.setText("screenshot-only")
     dialog._tested = dialog.provider()
+    dialog._refused.add((dialog.provider(), "screenshot-only"))
     dialog._on_checked(False, refusal(dialog.provider(), api.ApiError("", 401)))
     settle()
     yield "setup-cloud-error", dialog, (dialog.width(), dialog.height())
@@ -400,7 +434,8 @@ def settings_screens(app):
     settings = app.settings
     for page, *_ in settings_ui.PAGES:
         settings.show_page(page)
-        yield f"settings-{page}", settings, (720, 640 if page == "shortcuts" else 760)
+        yield f"settings-{page}", settings, SETTINGS
+        yield f"settings-{page}-narrow", settings, (720, 640)
         yield f"settings-{page}-full", settings, (940, None)
         yield f"settings-{page}-wide", settings, (DESKTOP[0], None)
         folded = [part for part in settings.tabs.currentWidget().findChildren(widgets.Disclosure)
@@ -425,16 +460,16 @@ def settings_screens(app):
                 "" if desktop_id == pause.desktop_id else registered(desktop_id))):
         for which in ("toggle", "pause"):
             settings._refresh_shortcut_status(which)
-        yield "settings-shortcuts-install", settings, (720, 640)
+        yield "settings-shortcuts-install", settings, SETTINGS
     app.conf[pause.setting] = ""
     settings._discard_changes()
     settings.show_page("profiles")
     settings.profiles_editor.select(1)
-    settings.resize(720, 760)
+    settings.resize(720, 640)
     settings.show()
     settle()
     settings.profiles_editor._show_editor()
-    yield "settings-profiles-picked", settings, (720, 760)
+    yield "settings-profiles-picked", settings, (720, 640)
     yield "settings-profiles-edit", settings, (940, None)
     yield "settings-profiles-edit-wide", settings, (DESKTOP[0], None)
     # A style and a target language that the two switches leave unused.
@@ -448,9 +483,15 @@ def settings_screens(app):
     yield "dictionary-entry", profiles_ui.EntryDialog(
         settings.dictionary_editor, record["term"], record["spelling"]), None
     yield "phone", phone_ui.PhoneDialog(app.conf, parent=settings), None
-    settings.show_page("general")
+    settings.show_page("recording")
     settings.audio_cues.toggle()
-    yield "settings-unsaved", settings, (940, 700)
+    yield "settings-unsaved", settings, SETTINGS
+    yield "settings-unsaved-wide", settings, DESKTOP
+    settings.audio_cues.toggle()
+    settings.show_page("assistant")
+    choice = settings.assistant_permission
+    choice.setCurrentIndex(choice.findData("bypassPermissions"))
+    yield "settings-assistant-unrestricted", settings, SETTINGS
 
 
 def local_screens(app):
@@ -525,8 +566,8 @@ def capture_theme(name, output):
     ):
         with application(name, **options) as app:
             for screens in groups:
-                for case, widget, size in screens(app):
-                    images.append(capture(widget, output / f"{name}-{case}.png", size))
+                for case, widget, size, *menu in screens(app):
+                    images.append(capture(widget, output / f"{name}-{case}.png", size, *menu))
     return images
 
 

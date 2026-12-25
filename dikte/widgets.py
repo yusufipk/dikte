@@ -12,13 +12,13 @@ import sys
 from typing import ClassVar
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, QSizeF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (QAction, QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPainterPath,
                          QLinearGradient, QPalette, QPen, QPixmap, QTextOption, QValidator)
 from PyQt6.QtWidgets import (
     QBoxLayout, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QPlainTextEdit,
     QPushButton, QScrollArea, QTextEdit,
-    QSizePolicy, QSpinBox, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionComboBox, QStylePainter,
+    QSizePolicy, QSpinBox, QSplitter, QSplitterHandle, QStyle, QStyledItemDelegate, QStyleOptionComboBox, QStylePainter,
     QToolButton, QVBoxLayout, QWidget, QWidgetItem,
 )
 
@@ -114,6 +114,29 @@ def lower_first(text):
     dotted and dotless i kept apart."""
     turkish = {"I": "\u0131", "\u0130": "i"} if i18n.language() == "tr" else {}
     return turkish.get(text[:1], text[:1].lower()) + text[1:]
+
+
+def _folded(text):
+    """`text` for a search that does not care about case, and for each letter
+    of it where that letter came from. The four Turkish i's count as one:
+    str.casefold() gives İ a dot of its own and never meets ı and I, so
+    "istanbul" would not find "İstanbul"."""
+    letters, places = [], []
+    for place, letter in enumerate(text):
+        small = "i" if letter in "Iİı" else letter.casefold()
+        letters.append(small)
+        places += [place] * len(small)
+    return "".join(letters), places
+
+
+def found(needle, text):
+    """Where `needle` stands in `text`, case aside: (start, end) pairs."""
+    wanted, (inside, places) = _folded(needle.strip())[0], _folded(text)
+    spans, at = [], inside.find(wanted) if wanted else -1
+    while at >= 0:
+        spans.append((places[at], places[at + len(wanted) - 1] + 1))
+        at = inside.find(wanted, at + len(wanted))
+    return spans
 
 
 def first_sentence(text):
@@ -272,6 +295,9 @@ def _draw(painter, name, color):
         path.closeSubpath()
         p.setBrush(QColor(color))
         p.drawPath(path)
+    elif name == "stopped":
+        p.setBrush(QColor(color))
+        p.drawRoundedRect(QRectF(7.5, 7.5, 9, 9), 1.2, 1.2)
     elif name == "trash":
         p.drawLine(QPointF(4.5, 7), QPointF(19.5, 7))
         p.drawLine(QPointF(9.5, 7), QPointF(10.2, 4.2))
@@ -577,6 +603,23 @@ class InfoIcon(GlyphButton):
         super().keyPressEvent(event)
 
 
+class Dot(QWidget):
+    """A filled circle in the colour of what goes on: this is live."""
+
+    def __init__(self, role="rec", size=12, parent=None):
+        super().__init__(parent)
+        self.role = role
+        self.setFixedSize(size, size)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(colors_for(self)[self.role]))
+        painter.drawEllipse(QRectF(self.rect()))
+        painter.end()
+
+
 class Badge(QLabel):
     """An icon in a small tinted circle, for icon tiles and list rows."""
 
@@ -607,17 +650,59 @@ class Badge(QLabel):
 PAINTED = (GlyphLabel, GlyphButton, GlyphAction, FieldAction, Badge)
 
 
+def stand_high(column, on):
+    """With `on`, the height that what stands between the first and the last
+    stretch of `column` leaves goes round it so that it is a little above the
+    middle, where the eye takes the middle to be."""
+    column.setStretch(0, 2 if on else 0)
+    column.setStretch(column.count() - 1, 3 if on else 0)
+
+
+class Middle(QHBoxLayout):
+    """One widget across the width, or in the middle of it once capped."""
+
+    def __init__(self, widget):
+        super().__init__()
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setSpacing(0)
+        self.addStretch(0)
+        self.addWidget(widget, 1000)
+        self.addStretch(0)
+        self.widget_ = widget
+
+    def cap(self, width=0):
+        self.widget_.setMaximumWidth(width or 16777215)
+        self.setStretch(0, int(bool(width)))
+        self.setStretch(2, int(bool(width)))
+
+
 class EmptyState(QFrame):
     """What a list says while it has nothing in it: a glyph, one line and, if
     something can be done about it, a button, in the middle of the card the
-    list would fill. `framed` False leaves the card's own look out, for one
-    that stands in a card already or on the bare page. `other` is a second
-    button before the first, hidden until something shows it."""
+    list would fill. On a wide page the card stays small and stands a little
+    above the middle: a full size one would be a frame around one line.
+    `framed` False leaves the card out, for one that stands in a card already
+    or on the bare page. `other` is a second button before the first, hidden
+    until something shows it."""
+
+    # The width from which the card stops filling its place, and its size then.
+    FILLS, CARD = 760, QSize(720, 400)
 
     def __init__(self, name, text="", action="", callback=None, parent=None, framed=True):
         super().__init__(parent)
-        self.setObjectName("card" if framed else "")
-        column = QVBoxLayout(self)
+        holder = self
+        self.card = None
+        if framed:
+            holder = self.card = QFrame()
+            holder.setObjectName("card")
+            self._rows = QVBoxLayout(self)
+            self._rows.setContentsMargins(0, 0, 0, 0)
+            self._rows.setSpacing(0)
+            self._rows.addStretch(0)
+            self._middle = Middle(holder)
+            self._rows.addLayout(self._middle, 1000)
+            self._rows.addStretch(0)
+        column = QVBoxLayout(holder)
         pad = CARD_PAD if framed else 0
         column.setContentsMargins(pad, pad, pad, pad)
         column.setSpacing(GROUP_GAP)
@@ -647,6 +732,14 @@ class EmptyState(QFrame):
         column.addStretch(2)
         self.button.setVisible(bool(action))
         self.other.hide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.card is not None:
+            small = event.size().width() > self.FILLS
+            self._middle.cap(self.CARD.width() if small else 0)
+            self.card.setMaximumHeight(self.CARD.height() if small else 16777215)
+            stand_high(self._rows, small)
 
     def add_action(self, button):
         """A small button after the others, inside the centred row."""
@@ -906,12 +999,14 @@ class StatusLine(QWidget):
 class FlowLayout(QLayout):
     """Widgets side by side that move on to the next line when the width runs
     out, so a large font or a long translation wraps a row of buttons rather
-    than cutting their labels short."""
+    than cutting their labels short. `across` is the gap between two on one
+    line, where it is not the one between the lines."""
 
-    def __init__(self, parent=None, spacing=6, align_right=False):
+    def __init__(self, parent=None, spacing=6, align_right=False, across=None):
         super().__init__(parent)
         self._items = []
         self._gap = spacing
+        self._across = spacing if across is None else across
         # Result actions sit at the right end of their card, in every card.
         self.align_right = align_right
         self.setContentsMargins(0, 0, 0, 0)
@@ -974,18 +1069,18 @@ class FlowLayout(QLayout):
                 lines.append(line)
                 line, x = [], area.x()
             line.append((item, size))
-            x += size.width() + self._gap
+            x += size.width() + self._across
         if line:
             lines.append(line)
         y = area.y()
         for index, line in enumerate(lines):
             height = max(size.height() for _item, size in line)
-            used = sum(size.width() for _item, size in line) + self._gap * (len(line) - 1)
+            used = sum(size.width() for _item, size in line) + self._across * (len(line) - 1)
             x = area.x() + (max(0, area.width() - used) if self.align_right else 0)
             if move:
                 for item, size in line:
                     item.setGeometry(QRect(x, y, size.width(), size.height()))
-                    x += size.width() + self._gap
+                    x += size.width() + self._across
             y += height + (self._gap if index < len(lines) - 1 else 0)
         return y - rect.y() + margins.bottom()
 
@@ -1097,15 +1192,15 @@ class SteadyBar(QObject):
 
 class EdgeFades(QObject):
     """A soft edge at the top and the bottom of a scroll area with more to
-    scroll to there, so that a card cut by the edge reads as going on. For an
-    area on the window's own background."""
+    scroll to there, so that what the edge cuts reads as going on. `role` is
+    the colour the area lies on: the window's own, or a card's."""
 
     DEPTH = 18
 
-    def __init__(self, area):
+    def __init__(self, area, role="base"):
         super().__init__(area)
         self.area = area
-        self.edges = [_Fade(area, top) for top in (True, False)]
+        self.edges = [_Fade(area, top, role) for top in (True, False)]
         bar = area.verticalScrollBar()
         bar.valueChanged.connect(self.sync)
         bar.rangeChanged.connect(self.sync)
@@ -1128,13 +1223,13 @@ class EdgeFades(QObject):
 
 
 class _Fade(QWidget):
-    def __init__(self, area, top):
+    def __init__(self, area, top, role):
         super().__init__(area)
-        self.top = top
+        self.top, self.role = top, role
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
     def paintEvent(self, _event):
-        solid = QColor(colors_for(self)["base"])
+        solid = QColor(colors_for(self)[self.role])
         clear = QColor(solid)
         clear.setAlpha(0)
         shade = QLinearGradient(0, 0, 0, self.height())
@@ -1393,34 +1488,62 @@ class Chip(QLabel):
 
 class ChipButton(QToolButton):
     """A chip that opens the settings it names: an arrow at its right end
-    tells it from one that only says something."""
+    tells it from one that only says something. `role` "whole" is one whose
+    words are never cut, and "risk" one that is a warning as well."""
 
     ARROW = 12
 
-    def __init__(self, parent=None):
+    def __init__(self, name, text, role="", parent=None):
         super().__init__(parent)
+        self.full, self.role = text, role
         self.setObjectName("chiplink")
         self.setProperty("opens", True)
+        self.setProperty("risk", role == "risk")
         self.setIconSize(QSize(14, 14))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.setText(text)
+        self.setAccessibleName(text)
+        self.name = name
+
+    def tone(self):
+        return colors_for(self)["warn" if self.role == "risk" else "muted"]
+
+    def restyle(self):
+        if self.name:
+            self.setIcon(glyph(self.name, self.tone(), 14))
+
+    def words(self):
+        """How long its words are, uncut."""
+        self.ensurePolished()
+        return self.fontMetrics().horizontalAdvance(self.full)
+
+    def cut_to(self, room):
+        # Whole in exactly its own room, where a rounded width would cut it.
+        self.setText(self.full if room >= self.words() else self.fontMetrics().elidedText(
+            self.full, Qt.TextElideMode.ElideRight, room))
 
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        painter.drawPixmap(QRect(self.width() - self.ARROW - 6,
+        painter.drawPixmap(QRect(self.width() - self.ARROW - 5,
                                  (self.height() - self.ARROW) // 2, self.ARROW, self.ARROW),
-                           glyph_pixmap("chevron", colors_for(self)["muted"], self.ARROW))
+                           glyph_pixmap("chevron", self.tone(), self.ARROW))
         painter.end()
 
 
 class ChipRow(QWidget):
     """A centred row of glyph + text pairs. `set_chips` takes
-    [(glyph, text, tooltip)] or [(glyph, text, tooltip, callback)], and the
-    row's own tooltip holds the details. A fact is plain muted text; one with
-    a callback is a small button with an edge that opens where it is chosen:
-    a status and an action must not look alike."""
+    [(glyph, text, tooltip)] or [(glyph, text, tooltip, callback, role)], and
+    the row's own tooltip holds the details. A fact is plain muted text; one
+    with a callback is a small button with an edge that opens where it is
+    chosen: a status and an action must not look alike. Where the row is too
+    narrow for all of them the last button loses its end first, then the one
+    before it, and one with a role (ChipButton) never does."""
+
+    # The least of a button's words that still says something.
+    LEAST = 24
 
     def __init__(self, parent=None, align=Qt.AlignmentFlag.AlignHCenter, max_width=150):
         super().__init__(parent)
@@ -1441,6 +1564,39 @@ class ChipRow(QWidget):
         if spec is not None:
             self.set_chips(list(spec[0]), spec[1])
 
+    def minimumSizeHint(self):
+        # What does not fit is cut (_fit); the row never widens its page.
+        return QSize(0, super().minimumSizeHint().height())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        buttons = [chip for chip in self.chips if isinstance(chip, ChipButton)]
+        if not buttons:
+            return
+        rooms = {chip: chip.words() if chip.role else min(chip.words(), self.max_width)
+                 for chip in buttons}
+        margins = self.layout_.contentsMargins()
+        over = -(self.width() - margins.left() - margins.right())
+        for chip, room in rooms.items():
+            chip.cut_to(room)
+            over += chip.sizeHint().width() + CHIP_GAP
+        over -= CHIP_GAP
+        for chip in reversed(buttons):
+            if over <= 0:
+                break
+            if not chip.role:
+                less = min(over, max(0, rooms[chip] - self.LEAST))
+                chip.cut_to(rooms[chip] - less)
+                over -= less
+
+    def restyle(self):
+        for chip in self.chips:
+            if isinstance(chip, ChipButton):
+                chip.restyle()
+
     def set_chips(self, chips, tooltip=""):
         self.setToolTip(tooltip)
         spec = (tuple(chips), tooltip, self.max_width)
@@ -1457,18 +1613,12 @@ class ChipRow(QWidget):
         self.chips = []
         if self.align != Qt.AlignmentFlag.AlignLeft:
             self.layout_.addStretch(1)
-        for name, text, tip, *callback in chips:
-            if callback and callback[0] is not None:
-                button = ChipButton()
-                button.ensurePolished()
-                button.setText(button.fontMetrics().elidedText(
-                    text, Qt.TextElideMode.ElideRight, self.max_width))
+        for name, text, tip, *rest in chips:
+            callback = rest[0] if rest else None
+            if callback is not None:
+                button = ChipButton(name, text, rest[1] if len(rest) > 1 else "")
                 button.setToolTip(tip or tooltip)
-                button.setAccessibleName(text)
-                if name:
-                    button.setIcon(glyph(name, colors_for(self)["muted"], 14))
-                button.clicked.connect(callback[0])
-                button.full = text
+                button.clicked.connect(callback)
                 self.layout_.addWidget(button)
                 self.chips.append(button)
                 continue
@@ -1485,11 +1635,16 @@ class ChipRow(QWidget):
             self.layout_.addWidget(holder)
             self.chips.append(chip)
         self.layout_.addStretch(1)
+        self.restyle()
+        self._fit()
 
     def text(self):
         """What the chips say, with their tooltips, for tests and
         accessibility."""
         return "  ".join(f"{chip.full} ({chip.toolTip()})" for chip in self.chips)
+
+
+PAINTED += (ChipRow,)
 
 
 def relayout(widget):
@@ -1591,6 +1746,34 @@ def rows_height(view, rows):
     return used
 
 
+class _Grip(QSplitterHandle):
+    """The handle between two stacked panes, with a short bar in its middle
+    that says it can be dragged."""
+
+    SIZE = QSizeF(36, 3)
+
+    def __init__(self, orientation, parent):
+        super().__init__(orientation, parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+
+    def paintEvent(self, _event):
+        if not self.isEnabled() or self.orientation() != Qt.Orientation.Vertical:
+            return
+        bar = QRectF(QPointF(0, 0), self.SIZE)
+        bar.moveCenter(QRectF(self.rect()).center())
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(colors_for(self)["muted" if self.underMouse() else "border"]))
+        painter.drawRoundedRect(bar, 1.5, 1.5)
+        painter.end()
+
+
+class _Panes(QSplitter):
+    def createHandle(self):
+        return _Grip(self.orientation(), self)
+
+
 class Split(_Responsive):
     """Two panes side by side on a wide page, stacked on a narrow one.
 
@@ -1630,7 +1813,7 @@ class Split(_Responsive):
             self.name, self.share = name, share
             self.min_rows, self.second_min = min_rows, second_min
             self.folded = False
-            self.splitter = QSplitter(Qt.Orientation.Vertical)
+            self.splitter = _Panes(Qt.Orientation.Vertical)
             self.splitter.setObjectName("panes")
             self.splitter.setChildrenCollapsible(False)
             self.splitter.setHandleWidth(spacing)
@@ -1706,14 +1889,20 @@ class Split(_Responsive):
     def _fit_first(self):
         """Stacked, cap the first pane at its own height (or at
         `first_stacked_max`), so the second pane takes the rest."""
-        fitted = self.first.sizeHint().height() if self.fit_first else 16777215
+        fitted = 16777215
+        if self.fit_first:
+            # Its rows may wrap, and then its height goes by its width.
+            fitted = (self.first.heightForWidth(self.first.width()) if self.first.hasHeightForWidth()
+                      else self.first.sizeHint().height())
         height = self.first_stacked_max or fitted
         if self.first.maximumHeight() != height:
             self.first.setMaximumHeight(height)
 
     def eventFilter(self, watched, event):
-        if (event.type() == QEvent.Type.LayoutRequest and watched is self.first
-                and self.fit_first and self.splitter is None and not self.wide):
+        if (watched is self.first and self.fit_first and self.splitter is None and not self.wide
+                and (event.type() == QEvent.Type.LayoutRequest
+                     or event.type() == QEvent.Type.Resize
+                     and event.oldSize().width() != event.size().width())):
             # After the pane's own layout has taken the request, so its
             # size hint is the new one.
             QTimer.singleShot(0, self._refit)
@@ -1804,6 +1993,11 @@ class RowDelegate(QStyledItemDelegate):
     PAD_V = 11
     PAD_H = 12
     BADGE = 30
+    # A row of one line alone: a smaller badge, in the same place.
+    SMALL_BADGE, SMALL_ROW = 24, 42
+    # What a kind is drawn in, and as, where that is not itself in the accent.
+    TONES: ClassVar[dict] = {"failed": "danger", "stopped": "muted", "live": "rec"}
+    GLYPHS: ClassVar[dict] = {"live": "mic"}
     ACTION = 26
     # Where the meta column of inline rows starts, as a share of the row.
     COLUMN = 0.42
@@ -1836,6 +2030,8 @@ class RowDelegate(QStyledItemDelegate):
         self.badges = badges
         self.inline = inline
         self.low = low
+        # What a search looks for: marked wherever a row says it.
+        self.needle = ""
         if self.slots:
             view.viewport().installEventFilter(self)
 
@@ -1951,14 +2147,30 @@ class RowDelegate(QStyledItemDelegate):
         width = self._text_width(self.view.viewport().width(), index)
         if self.inline:
             pad = self.PAD_V - 1
-            return QSize(width, pad * 2 + QFontMetrics(body).lineSpacing())
+            return QSize(width, max(pad * 2 + QFontMetrics(body).lineSpacing(),
+                                    self.SMALL_ROW if self.badges else 0))
         lines = self._body_lines(index.data(BODY_ROLE) or "", QFontMetrics(body), width)
         # A row with nothing to say under its text has no meta line at all.
         under = QFontMetrics(meta).height() + 3 if index.data(META_ROLE) else 0
         height = (self.PAD_V * 2 + under
                   + QFontMetrics(body).lineSpacing() * max(1, len(lines)))
-        return QSize(width, max(height, self.BADGE + self.PAD_V * 2 if self.badges else 0)
-                     + self._day_height(index))
+        least = (0 if not self.badges else self.BADGE + self.PAD_V * 2 if under
+                 else self.SMALL_ROW)
+        return QSize(width, max(height, least) + self._day_height(index))
+
+    def _last(self, index):
+        """Whether no row on show comes after the one at `index`."""
+        return all(self.view.isRowHidden(row)
+                   for row in range(index.row() + 1, index.model().rowCount()))
+
+    def _mark_found(self, painter, rect, text, metrics, color, spans=None):
+        """The words a search looks for, behind the text about to be drawn."""
+        for start, end in found(self.needle, text) if spans is None else spans:
+            x = rect.x() + metrics.horizontalAdvance(text[:start])
+            wide = metrics.horizontalAdvance(text[start:end])
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(color))
+            painter.drawRoundedRect(QRectF(x - 1, rect.y() + 1, wide + 2, rect.height() - 1), 3, 3)
 
     def paint(self, painter, option, index):
         colors = colors_for(self.view)
@@ -1987,29 +2199,32 @@ class RowDelegate(QStyledItemDelegate):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(colors["hover"]))
             painter.drawRoundedRect(QRectF(rect.adjusted(3, 2, -3, -2)), 7, 7)
-        if not selected and index.row() < index.model().rowCount() - 1 \
-                and not index.data(LAST_ROLE):
+        if not selected and not index.data(LAST_ROLE) and not self._last(index):
             painter.setPen(QPen(QColor(colors["border"]), 1))
             y = rect.bottom()
             painter.drawLine(rect.x() + self.PAD_H, y, rect.right() - self.PAD_H, y)
         kind = index.data(KIND_ROLE) or "mic"
-        tone = colors["danger"] if kind == "failed" else colors["accent"]
+        tone = colors[self.TONES.get(kind, "accent")]
         badge = QRectF(rect.x() + self.PAD_H, rect.y() + (rect.height() - self.BADGE) / 2,
                        self.BADGE, self.BADGE)
+        disc = badge
+        if self.inline or not index.data(META_ROLE):
+            less = (self.BADGE - self.SMALL_BADGE) / 2
+            disc = badge.adjusted(less, less, -less, -less)
         if self.badges:
             painter.setPen(Qt.PenStyle.NoPen)
             # On a selected row the background is already a wash of the
             # accent, so the badge takes a stronger one to stay a badge.
             painter.setBrush(QColor(mix(colors["surface"], tone, 0.42 if selected else 0.22)))
-            painter.drawEllipse(badge)
-            size = 16
+            painter.drawEllipse(disc)
+            size = 16 if disc is badge else 14
             place = QRect(int(badge.center().x() - size / 2),
                           int(badge.center().y() - size / 2), size, size)
             letter = index.data(LETTER_ROLE)
             if letter:
                 painter.drawPixmap(place, letter_pixmap(letter, tone, size, font=option.font))
             else:
-                painter.drawPixmap(place, glyph_pixmap(kind, tone, size))
+                painter.drawPixmap(place, glyph_pixmap(self.GLYPHS.get(kind, kind), tone, size))
         flash = self.flash(index) if self.flash else ""
         acting = bool(self.slots and (hovered or selected or flash))
         if index.data(CHECK_ROLE):
@@ -2045,18 +2260,23 @@ class RowDelegate(QStyledItemDelegate):
         under = meta_metrics.height() + 3 if index.data(META_ROLE) else 0
         block = under + body_metrics.lineSpacing() * max(1, len(lines))
         top = rect.y() + max(self.PAD_V, (rect.height() - block) // 2)
+        mark = mix(colors["surface"], colors["accent"], 0.45 if selected else 0.3)
         painter.setFont(body)
-        painter.setPen(QColor(colors["text"]))
-        y = top
+        y, before = top, 0
+        # Found in the text as a whole: what is looked for may wrap.
+        spans = found(self.needle, " ".join(lines)) if self.needle else []
         for line in lines or [""]:
-            painter.drawText(QRect(left, y, width, body_metrics.lineSpacing()),
-                             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, line)
+            place = QRect(left, y, width, body_metrics.lineSpacing())
+            self._mark_found(painter, place, line, body_metrics, mark, [
+                (max(0, start - before), min(len(line), end - before)) for start, end in spans
+                if start < before + len(line) and end > before])
+            painter.setPen(QColor(colors["text"]))
+            painter.drawText(place, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                             line)
             y += body_metrics.lineSpacing()
+            before += len(line) + 1
         painter.setFont(meta)
         tone = colors["danger"] if kind == "failed" else colors["muted"]
-        # On the selected row's wash of the accent the muted tones need some
-        # of the text colour to stay readable.
-        painter.setPen(QColor(mix(tone, colors["text"], 0.35) if selected else tone))
         said = index.data(META_ROLE) or ""
         if self.low and acting:
             width -= (self._pill_size(option.font, flash)[0] if flash else
@@ -2067,9 +2287,14 @@ class RowDelegate(QStyledItemDelegate):
                 # place while they are not there.
                 width += len(self.actions_for(index)) * (self.ACTION + 4)
             said = fitting(said, meta_metrics, width)
-        painter.drawText(QRect(left, y + 3, width, meta_metrics.height()),
-                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                         meta_metrics.elidedText(said, Qt.TextElideMode.ElideRight, width))
+        said = meta_metrics.elidedText(said, Qt.TextElideMode.ElideRight, width)
+        place = QRect(left, y + 3, width, meta_metrics.height())
+        if self.needle:
+            self._mark_found(painter, place, said, meta_metrics, mark)
+        # On the selected row's wash of the accent the muted tones need some
+        # of the text colour to stay readable.
+        painter.setPen(QColor(mix(tone, colors["text"], 0.35) if selected else tone))
+        painter.drawText(place, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, said)
         painter.restore()
 
     @staticmethod
@@ -2357,13 +2582,23 @@ class StateHeader(QWidget):
     over both panes.
 
     A title is there only to say a state (recording, working): an empty
-    title takes no room, and a header with nothing to show hides itself."""
+    title takes no room, and a header with nothing to show hides itself. A
+    `mark` (a Dot) stands before it while its owner shows it."""
 
     GAP = 12
 
-    def __init__(self, title, below=(), actions=(), corner=None, centred=True, parent=None):
+    def __init__(self, title, below=(), actions=(), corner=None, centred=True, parent=None,
+                 mark=None):
         super().__init__(parent)
         self.title, self.below = title, list(below)
+        self.head = title
+        if mark is not None:
+            self.head = QWidget()
+            row = QHBoxLayout(self.head)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(BUTTON_GAP)
+            row.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter)
+            row.addWidget(title, 1)
         self.actions, self.corner = list(actions), corner
         self.grid = QGridLayout(self)
         self.grid.setContentsMargins(0, 0, 0, 0)
@@ -2402,7 +2637,7 @@ class StateHeader(QWidget):
         self.title.setAlignment((Qt.AlignmentFlag.AlignCenter if self.centred
                                  else left | Qt.AlignmentFlag.AlignVCenter))
         self.title.setContentsMargins(0, 0, 0, 0)
-        grid.addWidget(self.title, 0, 0)
+        grid.addWidget(self.head, 0, 0)
         for index, item in enumerate(self.below, 1):
             if isinstance(item, QLabel):
                 item.setAlignment(centre if self.centred else left)

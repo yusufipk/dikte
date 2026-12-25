@@ -41,7 +41,8 @@ class HomeFixture(DikteTest):
             _recorded_seconds=lambda: 65, meeting_elapsed=SimpleNamespace(elapsed=lambda: 90000),
         )
         for name in ("start", "stop", "start_ask", "stop_ask", "_toggle_pause", "_cancel",
-                     "_start_over", "cancel_ask", "_toggle_meeting", "cancel_meeting"):
+                     "_start_over", "cancel_ask", "_toggle_meeting", "cancel_meeting",
+                     "stop_transcription"):
             setattr(self.controller, name, mock.Mock())
         self.window = home_ui.HomeWindow(self.controller, self.settings)
         self.addCleanup(self.window.deleteLater)
@@ -83,7 +84,7 @@ class Home(HomeFixture):
         self.assertTrue(self.settings.minutes_view.isVisible())
         self.window.show_mode("history")
         self.assertTrue(self.settings.history.isVisible())
-        self.assertEqual(self.settings.tabs.count(), 7)
+        self.assertEqual(self.settings.tabs.count(), 8)
         self.assertFalse(self.settings.tabs.tabBar().isVisible())
 
     def test_native_chrome_and_capture_geometry(self):
@@ -134,12 +135,15 @@ class Home(HomeFixture):
         self.window.refresh_results()
         self.window.resize(1900, 1000)
         sides = {"dictation": self.window.recent_panel, "ask": self.window.ask_pane}
-        splits = {"file": self.settings.file_split, "meeting": self.settings.minutes_split}
         for mode, area in self.window.mode_pages.items():
             self.window.show_mode(mode)
             QApplication.processEvents()
             with self.subTest(mode=mode):
-                if mode in sides:
+                if mode == "file":
+                    # One column at every width, the transcript under the file.
+                    self.assertEqual(area.widget().width(), home_ui.FILE_WIDTH)
+                    self.assertFalse(self.settings.file_split.wide)
+                elif mode in sides:
                     self.assertGreater(area.widget().width(), 1000)
                     self.assertFalse(sides[mode].isHidden())
                 elif mode == "history":
@@ -149,7 +153,7 @@ class Home(HomeFixture):
                                        + self.window.history_reader.width(), 1000)
                 else:
                     self.assertGreater(area.widget().width(), 1000)
-                    self.assertTrue(splits[mode].wide)
+                    self.assertTrue(self.settings.minutes_split.wide)
                 self.assertAlmostEqual(area.widget().geometry().center().x(),
                                        area.viewport().rect().center().x(), delta=1)
         self.settings.resize(1900, 1000)
@@ -293,11 +297,11 @@ class Home(HomeFixture):
     def test_busy_capture_can_queue_but_does_not_steal_assistant_microphone(self):
         self.controller.state = "busy"
         self.window.refresh()
-        self.assertTrue(self.window.capture_button.isEnabled())
+        self.assertTrue(self.window.again_button.isEnabled())
         self.controller.ask_state = "recording"
         self.controller.recording = True
         self.window.refresh()
-        self.assertFalse(self.window.capture_button.isEnabled())
+        self.assertFalse(self.window.again_button.isEnabled())
         self.window._capture()
         self.controller.start.assert_not_called()
 
@@ -411,7 +415,7 @@ class Home(HomeFixture):
         self.window.show_mode("ask")
         self.assertIn("Ctrl+Alt+A", self.window.ask_scope.text())
         self.assertIn(self.root, self.window.ask_scope.text())
-        self.assertIn("No sandbox at all", self.window.ask_scope.text())
+        self.assertIn("Unrestricted access", self.window.ask_scope.text())
         self.assertEqual(self.window.ask_button.text(), "Set up assistant")
         self.window._ask()
         self.controller.start_ask.assert_not_called()
@@ -667,7 +671,7 @@ class Round4(HomeFixture):
         self.window.show_mode("meeting")
         self.window._feed_meters()
         # The heading says that it records; the row, like any other, when.
-        self.assertEqual(self.window.meeting_status.text(), "Recording now")
+        self.assertEqual(self.window.meeting_status.text(), "Recording now  1:30")
         row = self.settings.minutes_list.item(0)
         self.assertEqual(row.text(), "New meeting")
         self.assertRegex(row.data(widgets.META_ROLE), r"^(Today|Yesterday) \d\d:\d\d$")
@@ -723,8 +727,10 @@ class Round6(HomeFixture):
         hint = self.window.capture_hint
         self.assertTrue(hint.isHidden())
         self.assertTrue(hint.sizePolicy().retainSizeWhenHidden())
-        self.assertFalse(self.window.capture_action.isHidden())
-        self.assertTrue(self.window.capture_action.text())
+        # The ring says it; the room of the word and the hint stays.
+        action = self.window.capture_action
+        self.assertTrue(action.isHidden())
+        self.assertTrue(action.sizePolicy().retainSizeWhenHidden())
 
     def test_paused_the_meter_holds_still_in_the_paused_colour(self):
         self.controller.overlay = SimpleNamespace(levels=[0.5] * 22, levels2=[])
@@ -788,7 +794,7 @@ class Round6(HomeFixture):
         self.assertEqual(self.conf["profile_override"], "")
         self.assertEqual(chip.text(), "Profile: Default")
 
-    def test_a_long_profile_name_leaves_start_over_its_room(self):
+    def test_a_long_profile_name_leaves_discard_its_room(self):
         self.conf["profiles"] = [{"name": "Weekly newsletter for the whole team " * 3}]
         self.conf["profile_override"] = self.conf["profiles"][0]["name"]
         self.controller.state, self.controller.recording = "recording", True
@@ -798,7 +804,7 @@ class Round6(HomeFixture):
             self.settle()
             self.window._place_profile_chip()
             self.settle()
-            chip, again = self.window.profile_chip, self.window.restart_button
+            chip, again = self.window.profile_chip, self.window.cancel_button
             self.assertTrue(chip.isVisible() and again.isVisible())
             spots = [QRect(part.mapTo(self.window, QPoint(0, 0)), part.size())
                      for part in (chip, again)]
@@ -1316,13 +1322,14 @@ class HistoryReader(HomeFixture):
 class StartOverButton(HomeFixture):
     def test_it_is_there_only_while_a_dictation_records(self):
         self.window.refresh()
-        self.assertTrue(self.window.restart_button.isHidden())
+        self.assertTrue(self.window.right_slot.isHidden())
         self.controller.state = "recording"
         self.controller.recording = True
         self.window.refresh()
-        self.assertFalse(self.window.restart_button.isHidden())
-        self.window.restart_button.click()
+        self.assertTrue(self.window.cancel_button.isVisible())
+        self.window.start_over_action.trigger()
         self.controller._start_over.assert_called_once_with()
+        self.controller._cancel.assert_not_called()
 
     def test_the_record_button_stays_on_the_axis(self):
         self.controller.state = "recording"
@@ -1426,11 +1433,14 @@ class CaptureArea(HomeFixture):
     def test_transcribing_offers_a_new_recording(self):
         self.controller.state = "busy"
         self.window.refresh()
-        self.assertEqual(self.window.capture_action.text(), "New recording")
-        self.assertEqual(self.window.capture_action.objectName(), "muted")
+        again = self.window.again_button
+        self.assertTrue(again.isVisible())
+        self.assertEqual(again.text(), "Record new")
+        again.click()
+        self.controller.start.assert_called_once()
         self.controller.state = "idle"
         self.window.refresh()
-        self.assertEqual(self.window.capture_action.objectName(), "action")
+        self.assertTrue(again.isHidden() or not again.isVisible())
 
     def test_a_long_profile_name_is_cut_before_the_state(self):
         name = "Answers to customers of the web shop in German"
@@ -1544,11 +1554,14 @@ class EmptyLists(HomeFixture):
         self.window.show_mode("history")
         self.settle()
         self.assertFalse(self.window.history_reader.isHidden())
+        field = self.settings.history_search.width()
         self.settings.history_search.setText("invoice")
         self.settle()
         self.assertEqual(self.settings.history_empty.label.text(),
                          "No results for \u201cinvoice\u201d.")
-        self.assertTrue(self.window.history_reader.isHidden())
+        # Neither the search field nor the reader moves away under a search.
+        self.assertFalse(self.window.history_reader.isHidden())
+        self.assertEqual(self.settings.history_search.width(), field)
         self.settings.history_empty.button.click()
         self.settle()
         self.assertEqual(self.settings.history_search.text(), "")
@@ -1975,21 +1988,22 @@ class Outcomes(HomeFixture):
         self.window.refresh()
         self.assertTrue(self.window.capture_undo.isHidden())
 
-    def test_starting_over_keeps_away_from_the_buttons_beside_stop(self):
+    def test_starting_over_takes_a_second_press_beside_discard(self):
         self.controller.state, self.controller.recording = "recording", True
         self.window.refresh()
         self.settle()
-        restart = self.window.restart_button
-        self.assertTrue(restart.isVisible())
+        restart = self.window.start_over_action
+        self.assertEqual(self.window.cancel_button.menu().actions(), [restart])
         self.assertEqual(restart.text(), "Start over")
         self.assertIn("Discard", restart.toolTip())
+        self.window.cancel_button.click()
+        self.controller._cancel.assert_called_once()
+        self.controller._start_over.assert_not_called()
 
         def middle(widget):
             return widget.mapTo(self.window, widget.rect().center())
         stop = middle(self.window.capture_button)
-        self.assertLess(restart.mapTo(self.window, restart.rect().bottomLeft()).y(),
-                        self.window.cancel_button.mapTo(self.window, QPoint(0, 0)).y())
-        self.assertLess(middle(restart).x(), stop.x())
+        self.assertEqual(self.window.pause_button.size(), self.window.cancel_button.size())
         # Each says what it does, not only in a tooltip.
         self.assertEqual((self.window.pause_button.text(), self.window.cancel_button.text()),
                          ("Pause", "Discard"))
@@ -2060,8 +2074,8 @@ class AssistantLayout(HomeFixture):
         self.window.show_mode("ask")
         i18n.set_language("tr")
         self.addCleanup(i18n.set_language, "en")
-        for sandbox, glyph, words in (("danger-full-access", "warning", "Sınırsız"),
-                                      ("read-only", "shield", "Yalnızca okusun")):
+        for sandbox, glyph, words in (("danger-full-access", "warning", "Sınırsız izin"),
+                                      ("read-only", "shield", "Salt okuma")):
             self.conf["assistant_codex_sandbox"] = sandbox
             self.window.resize(440, 580)
             self.settle()
@@ -2069,8 +2083,8 @@ class AssistantLayout(HomeFixture):
             chip = self.window.ask_scope.chips[0]
             self.assertEqual(self.window.ask_scope._spec[0][0][0], glyph)
             self.assertEqual(chip.full, words)
-            if glyph == "warning":
-                self.assertEqual(chip.text(), words)  # nothing cut off
+            self.assertEqual(chip.text(), words)  # nothing cut off
+            self.assertEqual(chip.property("risk"), glyph == "warning")
 
     def test_an_empty_conversation_is_a_card_like_every_empty_tab(self):
         self.window.show_mode("ask")
@@ -2112,10 +2126,9 @@ class AssistantLayout(HomeFixture):
         window.resize(1440, 800)
         self.settle()
         chips = window.ask_scope.chips
-        # Wide, the model as well, and the conversation as wide as the page.
+        # Wide, the model as well.
         self.assertEqual(len(chips), narrow + 1)
         self.assertIn("Claude", chips[0].text())
-        self.assertGreater(window.ask_pane.width(), 1100)
         for chip, page in zip(chips, ("assistant", "assistant", "shortcuts", "assistant")):
             self.settings.show_page("general")
             chip.click()
@@ -2152,6 +2165,218 @@ class AssistantLayout(HomeFixture):
             self.window.refresh()
             self.assertRegex(self.window.ask_thread.status(), rf"^{words}, \d+ s$")
             self.assertEqual(self.window.ask_status.text(), "")
+
+
+class BusyCapture(HomeFixture):
+    """The page while the last recording is written out."""
+
+    def setUp(self):
+        super().setUp()
+        self.window.capture_button.setFocus()
+        self.controller.state = "busy"
+        self.window.refresh()
+        self.settle()
+
+    def test_the_disc_is_progress_and_no_button(self):
+        disc = self.window.capture_button
+        self.assertTrue(disc.busy)
+        self.assertRegex(disc.elapsed, r"^\d+ s$")
+        self.assertEqual(disc.accessibleName(), "Transcribing")
+        # Where the keyboard is stays put, and a press starts nothing.
+        self.assertTrue(disc.isEnabled())
+        QTest.mouseClick(disc, Qt.MouseButton.LeftButton)
+        QTest.keyClick(disc, Qt.Key.Key_Space)
+        self.controller.start.assert_not_called()
+        self.controller.stop.assert_not_called()
+
+    def test_a_new_recording_and_a_way_out_stand_beside_it(self):
+        self.assertTrue(self.window.again_button.isVisible())
+        self.assertFalse(self.window.cancel_button.isVisible())
+        stop = self.window.stop_button
+        self.assertTrue(stop.isVisible())
+        stop.click()
+        self.controller.stop_transcription.assert_called_once_with()
+        self.controller.stopping = True
+        self.window.refresh()
+        self.assertFalse(stop.isEnabled())
+
+    def test_nothing_beside_the_disc_moves_from_recording_to_busy(self):
+        def spots():
+            self.settle()
+            return [slot.geometry() for slot in (self.window.left_slot, self.window.right_slot)]
+        busy = spots()
+        self.controller.state, self.controller.recording = "recording", True
+        self.window.refresh()
+        self.assertEqual(spots(), busy)
+
+
+class StoppedDictation(HomeFixture):
+    """What is left after a transcription was called off."""
+
+    def setUp(self):
+        super().setUp()
+        audio = cfg.RECORDINGS_DIR / "kept.wav"
+        audio.parent.mkdir(parents=True, exist_ok=True)
+        audio.write_bytes(b"sound")
+        self.row = {"ts": "2026-11-08 10:00:00", "failed": True, "stopped": True,
+                    "error": "Stopped.", "text": "", "audio": str(audio)}
+        cfg.append_history(self.row)
+        cfg.append_history({"ts": "2026-11-08 11:00:00", "text": "A later one"})
+        self.controller.home_messages.update(
+            dictation="Stopped. The recording is kept in the history.",
+            dictation_stopped=self.row)
+        self.window.refresh_results()
+        self.window.refresh()
+        self.settle()
+
+    def test_the_notice_is_no_error_and_leads_to_its_own_row(self):
+        self.assertIn("kept in the history", self.window.capture_error.text())
+        self.assertEqual(self.window.capture_retry.text(), "Try again")
+        self.window.capture_details.click()
+        self.assertEqual(self.window.mode, "history")
+        self.assertEqual([row["ts"] for row in self.settings._selected_rows()],
+                         ["2026-11-08 10:00:00"])
+
+    def test_trying_again_takes_the_stopped_recording(self):
+        asked = []
+        self.settings.retry_requested.connect(asked.append)
+        self.window.capture_retry.click()
+        self.assertEqual([row["audio"] for row in asked], [self.row["audio"]])
+        self.controller.start.assert_not_called()
+
+    def test_its_row_is_titled_and_drawn_as_stopped(self):
+        self.window.show_mode("history")
+        self.settle()
+        rows = [self.settings.history.item(n) for n in range(self.settings.history.count())]
+        row = next(item for item in rows
+                   if (item.data(Qt.ItemDataRole.UserRole) or {}).get("stopped"))
+        self.assertEqual(row.data(widgets.BODY_ROLE), "Dictation stopped")
+        self.assertEqual(row.data(widgets.KIND_ROLE), "stopped")
+        self.assertNotIn("Failed", row.text())
+
+
+class RoomInTheWindow(HomeFixture):
+    def test_the_first_size_and_a_small_one(self):
+        cfg.append_history({"ts": "2026-11-08 11:00:00", "text": "Words. " * 60})
+        self.window.refresh_results()
+        self.controller.state, self.controller.recording = "recording", True
+        self.window.resize(720, 640)
+        self.window.refresh()
+        self.settle()
+        self.assertTrue(self.window.latest_card.isVisible())
+        # Where not even two lines of it fit, the card makes way while a
+        # dictation runs, and is back after it.
+        self.window.resize(460, 440)
+        self.settle(10)
+        self.assertFalse(self.window.latest_card.isVisible())
+        self.controller.state, self.controller.recording = "idle", False
+        self.window.refresh()
+        self.settle()
+        self.assertTrue(self.window.latest_card.isVisible())
+
+    def test_an_empty_page_has_a_small_card_in_the_middle_of_a_wide_window(self):
+        for mode in ("ask", "history"):
+            card = (self.window.ask_pane if mode == "ask" else self.settings.history_empty.card)
+            self.window.show_mode(mode)
+            for width, small in ((720, False), (1440, True)):
+                with self.subTest(mode=mode, width=width):
+                    self.window.resize(width, 900)
+                    self.settle(10)
+                    self.assertTrue(card.isVisible())
+                    self.assertEqual((card.width(), card.height()) == (720, 400), small)
+                    middle = card.mapTo(self.window, card.rect().center())
+                    self.assertAlmostEqual(middle.x(), self.window.width() // 2, delta=9)
+                    if small:
+                        self.assertLess(middle.y(), self.window.height() // 2 + 30)
+
+    def test_chips_are_whole_where_there_is_room_and_the_folder_gives_way_first(self):
+        self.conf["assistant_provider"] = "claude"
+        self.conf["assistant_shortcut"] = "Ctrl+Alt+Shift+A"
+        folder = cfg.HISTORY_FILE.parent / "a-folder-with-a-name"
+        folder.mkdir(parents=True, exist_ok=True)
+        self.conf["assistant_dir"] = str(folder)
+        self.window.show_mode("ask")
+        self.window.resize(820, 640)
+        self.window.refresh()
+        self.settle()
+        for chip in self.window.ask_scope.chips:
+            self.assertEqual(chip.text(), chip.full)
+        row = self.window.ask_scope
+        permission, _shortcut, last = row.chips
+        row.resize(row.width() - 240, row.height())
+        self.assertEqual(permission.text(), permission.full)
+        self.assertNotEqual(last.text(), last.full)
+
+    def test_a_meeting_shows_a_steady_dot_while_it_records(self):
+        self.window.show_mode("meeting")
+        self.assertFalse(self.window.meeting_dot.isVisible())
+        self.controller.meeting_state = "recording"
+        self.window.refresh()
+        self.settle()
+        self.assertTrue(self.window.meeting_dot.isVisible())
+        self.assertEqual(self.settings.minutes_list.item(0).data(widgets.KIND_ROLE), "live")
+
+
+class FilePage(HomeFixture):
+    def test_the_transcript_is_there_once_there_is_one(self):
+        self.window.show_mode("file")
+        self.window.resize(1440, 900)
+        self.settle(10)
+        pane, card = self.settings.file_transcript, self.settings.file_split.first
+        self.assertFalse(pane.isVisible())
+        self.assertGreaterEqual(self.settings.file_drop.height(), 200)
+        high = card.mapTo(self.window, QPoint(0, 0)).y()
+        self.assertGreater(high, 150)
+        self.settings._use_file("/tmp/talk.m4a")
+        self.settings.file_output.setPlainText("Words from the file.")
+        self.settle(10)
+        self.assertTrue(pane.isVisible())
+        self.assertLess(card.mapTo(self.window, QPoint(0, 0)).y(), 90)
+        self.assertGreater(pane.height(), card.height())
+        self.assertLess(self.settings.file_drop.height(), 100)
+        self.settings.file_output.clear()
+        self.settle(10)
+        self.assertFalse(pane.isVisible())
+
+
+class RefusedKey(HomeFixture):
+    def test_a_refused_key_is_not_saved_until_something_changes(self):
+        from dikte import setup_ui
+        dialog = setup_ui.SetupDialog(self.settings, "cloud")
+        self.addCleanup(dialog.deleteLater)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("OPENROUTER_API_KEY", None)
+            dialog.key.setText("")
+            self.assertFalse(dialog.test.isEnabled())
+            dialog.key.setText("bad")
+            self.assertTrue(dialog.test.isEnabled() and dialog.go.isEnabled())
+            dialog._refused.add((dialog.provider(), "bad"))
+            dialog._on_checked(False, "Refused")
+            self.assertFalse(dialog.go.isEnabled())
+            self.assertTrue(dialog.test.isEnabled())
+            dialog.key.setText("better")
+            self.assertTrue(dialog.go.isEnabled())
+            dialog.key.setText("bad")
+            self.assertFalse(dialog.go.isEnabled())
+            dialog.key.setText("")
+            os.environ["OPENROUTER_API_KEY"] = "from the environment"
+            dialog._sync()
+            self.assertTrue(dialog.test.isEnabled())
+
+    def test_only_a_refusal_counts_against_a_key(self):
+        from dikte import api, setup_ui
+        for status, refused in ((401, True), (403, True), (500, False), (402, False)):
+            dialog = setup_ui.SetupDialog(self.settings, "cloud")
+            self.addCleanup(dialog.deleteLater)
+            dialog.key.setText("typed")
+            with self.subTest(status=status), \
+                    mock.patch("dikte.settings_ui.key_check",
+                               side_effect=api.ApiError("no", status)), \
+                    mock.patch.object(setup_ui.threading, "Thread") as thread:
+                dialog._test()
+                thread.call_args.kwargs["target"]()
+                self.settle()
+                self.assertEqual(dialog.go.isEnabled(), not refused)
 
 
 class AccountProblem(DikteTest):

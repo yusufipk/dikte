@@ -86,6 +86,9 @@ class SetupDialog(QDialog):
         self._open_settings = open_full
         self.conf = settings.conf
         self.route = route
+        # The keys a service turned down, each with the service.
+        self._refused = set()
+        self._testing = False
         self.setWindowTitle(t("Set up transcription"))
         theme.apply(self, self.conf["theme"])
         column = QVBoxLayout(self)
@@ -179,6 +182,7 @@ class SetupDialog(QDialog):
         # A key already in Settings for this service is offered again rather
         # than asked for twice.
         self.key.setText(self._stored_key(self.provider()))
+        self._sync()   # the text may be the same, the service is not
         self._answer()
 
     def _get_key(self):
@@ -186,26 +190,31 @@ class SetupDialog(QDialog):
 
     def _test(self):
         provider = self.provider()
-        key = self.key.text().strip()
+        typed = self.key.text().strip()
+        key = typed or self._environment_key()
         base = (self.conf.get(f"{provider}_base_url", cfg.PRESETS[provider].base_url)
                 if provider in cfg.PRESETS else self.conf[cfg.TRANSCRIBERS[provider].url])
-        self.test.setEnabled(False)
         self._testing = True
-        self._tested, self._tested_key = provider, key
+        self._sync()
+        self._tested, self._tested_key = provider, typed
         self._answer(t("Trying…"))
         from .settings_ui import key_check
 
         def work():
             try:
-                self._checked.emit(True, key_check(provider, key, base))
+                answer = key_check(provider, key, base)
+                self._refused.discard((provider, key))
+                self._checked.emit(True, answer)
             except api.ApiError as exc:
+                if exc.status in (401, 403):
+                    self._refused.add((provider, key))
                 self._checked.emit(False, refusal(provider, exc))
 
         threading.Thread(target=work, daemon=True).start()
 
     def _on_checked(self, ok, message):
         self._testing = False
-        self.test.setEnabled(True)
+        self._sync()
         if getattr(self, "_tested", None) != self.provider():
             return  # the answer is about a service no longer picked
         if ok:
@@ -543,9 +552,19 @@ class SetupDialog(QDialog):
         else:
             self._sync()
 
+    def _environment_key(self):
+        """The key an empty field stands for, if the environment has one."""
+        name = self.provider()
+        return cfg.key_from_environment(
+            (cfg.PRESETS if name in cfg.PRESETS else cfg.TRANSCRIBERS)[name].key)
+
     def _sync(self, *_):
         if self.route == "cloud":
-            self.go.setEnabled(bool(self.key.text().strip()))
+            key = self.key.text().strip()
+            # A key the service has just turned down would only fail again.
+            self.go.setEnabled(bool(key) and (self.provider(), key) not in self._refused)
+            self.test.setEnabled(not self._testing
+                                 and bool(key or self._environment_key()))
         else:
             busy = self.box._downloading or not self.box.install_button.isEnabled()
             self.go.setEnabled(not busy)

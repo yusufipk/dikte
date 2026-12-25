@@ -125,7 +125,6 @@ TR = {
     'Record a command': 'Sesli komut kaydet',
     'Automatic permission decisions': 'İzin kararları otomatik',
     'Only actions that need no permission': 'Yalnız izin gerektirmeyen işlemler',
-    'All permissions allowed': 'Tüm izinler açık',
     'Not used': 'Kullanılmıyor',
     'Not assigned': 'Atanmamış',
     'Assistant': 'Asistan',
@@ -266,6 +265,7 @@ TR = {
     # --- settings: tabs and general ------------------------------------
     "Dikte Settings": "Dikte Ayarları",
     "General": "Genel",
+    "Recording and pasting": "Kayıt ve yapıştırma",
     "Display": "Ekran",
     "API and models": "API ve modeller",
     "Cleanup rules": "Temizleme kuralları",
@@ -324,7 +324,7 @@ TR = {
     "Check now": "Şimdi bak",
     "Looking…": "Bakılıyor…",
     "Open the release page": "Sürüm sayfasını aç",
-    "Version {version}": "Sürüm {version}",
+    "Version": "Sürüm",
     "Dikte {version} is the newest release.": "En yeni sürüm zaten bu: Dikte {version}.",
     "Dikte {version} is out; this is {current}.":
         "Dikte {version} çıkmış; buradaki sürüm {current}.",
@@ -487,6 +487,9 @@ TR = {
         "{error} Oraya kadar çevrilen metin aşağıda.",
     "Could not autosave {suffix}: {error}": "{suffix} otomatik kaydedilemedi: {error}",
     "Stopped.": "Durduruldu.",
+    "Stopped. The recording is kept in the history.": "Durduruldu. Kayıt geçmişte saklandı.",
+    "Stops here. The recording stays in the history.": "Burada durur. Kayıt geçmişte kalır.",
+    "Dictation stopped": "Dikte durduruldu",
     "Failed: {error}": "Başarısız: {error}",
     "ffmpeg not found. Install it to transcribe files.":
         "ffmpeg bulunamadı. Dosya çevirmek için kur.",
@@ -681,7 +684,6 @@ TR = {
     "Read anything, write in the working directory":
         "Her şeyi okusun, çalışma dizinine yazsın",
     "Read only": "Yalnızca okusun",
-    "No sandbox at all": "Kum havuzu hiç olmasın",
     "A plain question and a plain answer, over the OpenRouter key you already "
     "have. It runs no commands, opens no files and reaches none of your "
     "services, so it can tell you what the capital of Peru is but not what is "
@@ -720,7 +722,13 @@ TR = {
     "Permissions": "İzinler",
     "Decide on its own, with the safety checks on":
         "Kendi karar versin, güvenlik denetimleri açık",
-    "Allow everything": "Her şeye izin ver",
+    "Unrestricted access": "Sınırsız izin",
+    "The assistant can do anything on this computer without asking.":
+        "Asistan bu bilgisayarda sormadan her şeyi yapabilir.",
+    "With checks": "Denetimli",
+    "Safe only": "Yalnızca güvenli",
+    "Writes in folder": "Klasöre yazar",
+    "Reads only": "Salt okuma",
     "Only what needs no permission": "Yalnızca izin gerektirmeyenler",
     "Working directory": "Çalışma dizini",
     "Choose…": "Seç…",
@@ -1400,7 +1408,6 @@ TR = {
     "Stop, copy to the clipboard": "Durdur, panoya kopyala",
     "Stop and send": "Bitir ve gönder",
     "Stop and write up": "Bitir ve tutanağı yaz",
-    "The transcript will appear here.": "Metin burada görünecek.",
     "Records your microphone and the other side.":
         "Mikrofonunu ve karşı tarafı kaydeder.",
     "Connect OpenRouter in Settings to write minutes.":
@@ -1443,7 +1450,6 @@ TR = {
     "Saved in {path}": "Kayıt yeri: {path}",
     "Pasting": "Yapıştırma",
     "Application": "Uygulama",
-    "Appearance": "Görünüm",
     "Recording indicator": "Kayıt göstergesi",
     "{binary} was not found on your PATH.": "{binary} PATH üzerinde bulunamadı.",
     "Wear headphones if you can.": "Mümkünse kulaklık tak.",
@@ -1455,7 +1461,6 @@ TR = {
         "temiz olmaz.",
     "Names help the spelling and the minutes.": "İsimler yazımı ve tutanağı iyileştirir.",
     "Meetings cannot be recorded on this system.": "Bu sistemde toplantı kaydedilemez.",
-    "How they work": "Çalışma şekli",
     "Dikte holds these combinations while it runs.": "Dikte bu kombinasyonları çalıştığı sürece tutar.",
     "Dikte listens for these combinations while it runs.": "Dikte bu kombinasyonları çalıştığı sürece dinler.",
     "Desktop command": "Masaüstü komutu",
@@ -1468,7 +1473,6 @@ TR = {
     "Not assigned.": "Atanmamış.",
     "Off until Ask about the selected text is on, under Assistant.":
         "Asistan sayfasında Seçili metin hakkında sor açılana kadar kapalı.",
-    "Change in Shortcuts": "Kısayollar'da değiştir",
     "Spoken command": "Sesli komut",
     "Failed": "Başarısız",
     "into {language}": "{language} diline",
@@ -1648,7 +1652,7 @@ TR = {
     "Clear search": "Aramayı temizle",
     "No meetings yet.": "Henüz toplantı yok.",
     "Progress": "İlerleme",
-    "New recording": "Yeni kayıt",
+    "Record new": "Yeni kayıt",
     "Profile: {profile}": "Profil: {profile}",
     "{service} rejected this key. Check the key.":
         "{service} bu anahtarı reddetti. Anahtarı kontrol et.",
@@ -1666,7 +1670,7 @@ TR = {
     "Edit profiles…": "Profilleri düzenle…",
     "New": "Yeni",
     "Start over": "Baştan başla",
-    "Discard this recording and record again": "Bu kaydı sil ve yeniden başla",
+    "Discard this recording and record again": "Bu kaydı sil ve yeniden kaydet",
     "New text ready": "Yeni metin hazır",
     "Show": "Göster",
     "Replace your edits with the new text": "Düzenlemelerini bırakıp yeni metne geç",
@@ -1734,7 +1738,9 @@ TR = {
     "After login": "Oturum açınca",
     "For when the {desktop} shortcut is not active yet. Dikte reads the keys itself, from /dev/input. The only difference: the key combination also reaches the focused application.":
         "{desktop} kısayolu henüz etkin değilken kullanılır. Dikte tuşları /dev/input üzerinden kendisi okur. Tek farkı, tuş kombinasyonunun odaktaki uygulamaya da gitmesidir.",
-    "Press or pick keys": "Tuşlara bas veya seç",
+    "Not assigned": "Atanmamış",
+    "Not installed yet.": "Henüz kurulmadı.",
+    "Opens the Shortcuts page.": "Kısayollar sayfasını açar.",
     "Installed": "Kurulu",
     "Profile": "Profil",
     "Press the combination, pick one from the list or type it.":
@@ -1762,7 +1768,6 @@ TR = {
         "Bu kodu kimseyle paylaşma, API anahtarlarını taşır.",
     "The text was saved next to the file.": "Metin, dosyanın yanına kaydedildi.",
     "Saved in {folder}.": "{folder} klasörüne kaydedildi.",
-    "Unrestricted": "Sınırsız",
     "Change…": "Değiştir…",
     "Say for example: “Write a short invitation to Thursday's meeting.”":
         "Örneğin şöyle de: “Perşembe toplantısı için kısa bir davet yaz.”",

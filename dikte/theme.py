@@ -31,6 +31,10 @@ PALETTES = {
 
 WARN = {"nord": "#EBCB8B", "dark": "#E8C170", "light": "#9A6700", "dracula": "#F1FA8C"}
 
+# A paused recording's button: the amber of WARN as a surface. The light theme's
+# is dark enough for text, and filled it would be a brown.
+WARN_FILL = {"light": ("#F2B233", "#1D2633")}
+
 # What is being recorded, the same colour in the window and in the indicator: a
 # dictation or your side of a meeting (`rec`), a command for the assistant
 # (`ask`) and what the speakers play (`them`).
@@ -77,6 +81,8 @@ def palette(name=DEFAULT):
     # A warning is amber in every theme; the danger colour stays for failures.
     colors["warn"] = WARN.get(name, WARN[DEFAULT])
     colors["warn_tint"] = _mix(colors[under], colors["warn"], amount)
+    colors["warn_fill"], colors["on_warn"] = WARN_FILL.get(
+        name, (colors["warn"], colors["accent_text"]))
     colors.update(SOUND_LIGHT if name == "light" else SOUND)
     # The edge of a filled card, so it separates from the window in every theme.
     colors["card_edge"] = _mix(colors["surface"], colors["text"],
@@ -98,7 +104,6 @@ QLabel { background: transparent; }
 QLabel#brand { font-size: {+6}; font-weight: 700; }
 QLabel#heading { font-size: {+6}; font-weight: 500; }
 QLabel#pagetitle { font-size: {+4}; font-weight: 600; }
-QLabel#clock { font-size: {+18}; font-weight: 300; }
 QLabel#muted, QLabel#footer { color: @muted; }
 QLabel#footer { padding: 4px 0; }
 QLabel#models { color: @muted; font-size: {-1}; }
@@ -165,15 +170,12 @@ QPushButton#capture {
     min-width: 100px; max-width: 100px; min-height: 100px; max-height: 100px;
 }
 QPushButton#capture[live="rec"] { background: @rec; }
-QPushButton#capture[live="warn"] { background: @warn; }
-/* The last recording is on its way: the ring round it says so, and the button
-   is there for another one without calling for it. */
+QPushButton#capture[live="warn"] { background: @warn_fill; }
+/* The last recording is on its way: progress, and nothing to press. */
 QPushButton#capture[live="busy"] { background: @surface; border-color: @card_edge; }
-QPushButton#capture[live="busy"]:hover { background: @hover; }
 QPushButton#capture[live="busy"]:focus { border-color: @text; }
 QPushButton#capture:focus { border-color: @text; }
 QPushButton#capture:disabled { background: @capture_disabled; }
-QPushButton#capture[live="busy"]:disabled { background: @disabled_bg; }
 QPushButton#mode {
     border: 1px solid transparent; background: transparent; border-radius: 7px;
     padding: 5px 4px; color: @muted;
@@ -295,7 +297,6 @@ QFrame#card { background: @surface; border: 1px solid @card_edge; border-radius:
 /* A frame around cards: it has the window's own colour, so they stand out. */
 QFrame#pane { background: transparent; border: 1px solid @card_edge; border-radius: 12px; }
 QSplitter#panes::handle { background: transparent; }
-QSplitter#panes::handle:vertical:hover { background: @hover; border-radius: 3px; }
 QFrame#sectionbox { border: 1px solid @border; border-radius: 10px; }
 QFrame#card QLineEdit { background: @base; }
 QFrame#card QPlainTextEdit, QFrame#card QTextBrowser {
@@ -347,8 +348,10 @@ QToolButton#chiplink {
     color: @text; font-size: {-1}; padding: 2px 5px 2px 8px;
 }
 QToolButton#chiplink[opens="true"] { padding-right: 20px; }
-QToolButton#chiplink[tall="true"] { border-radius: 13px; padding: 3px 7px 3px 8px; }
 QToolButton#chiplink:hover { background: @hover; border-color: @outline; }
+/* An assistant that may do anything. */
+QToolButton#chiplink[risk="true"] { background: @warn_tint; border-color: @warn; color: @warn; }
+QToolButton#chiplink[risk="true"]:hover { border-color: @warn; }
 QToolButton#profilechip {
     background: @surface; border: 1px solid @border; border-radius: 13px;
     color: @text; font-size: {-1}; padding: 3px 24px 3px 8px;
@@ -364,19 +367,29 @@ QPushButton#destructive { color: @danger; border-color: @danger; background: tra
 QPushButton#destructive:hover { background: @danger_tint; }
 QPushButton#destructive:disabled { color: @disabled_text; border-color: @border; background: transparent; }
 /* Beside the main button while something records: an icon and its word. */
-QPushButton#pill, QPushButton#pillDanger {
-    background: @surface; border: 1px solid @outline; border-radius: 19px;
-    padding: 0 12px; min-height: 36px;
+QPushButton#pill, QPushButton#pillDanger, QToolButton#pillDanger {
+    background: @surface; border: 1px solid @outline; border-radius: 18px;
+    padding: 0 12px; min-height: 34px;
 }
-QPushButton#pillDanger { border-color: @danger; color: @danger; }
+QPushButton#pillDanger, QToolButton#pillDanger { border-color: @danger; color: @danger; }
+/* Its menu behind a line at its right end; the arrow is drawn by SplitPill, in
+   the button's own colour. */
+QToolButton#pillDanger { padding: 0 24px 0 11px; min-height: 31px; }
+QToolButton#pillDanger::menu-button {
+    subcontrol-origin: border; subcontrol-position: center right; width: 25px;
+    background: transparent; border: none; border-left: 1px solid @danger;
+    border-top-right-radius: 17px; border-bottom-right-radius: 17px;
+}
+QToolButton#pillDanger::menu-button:hover { background: @danger_tint; }
+QToolButton#pillDanger::menu-arrow { image: none; width: 0; height: 0; }
 /* In a row with ordinary buttons they have their shape. */
 QPushButton#pill[plain="true"], QPushButton#pillDanger[plain="true"] {
     border-radius: 7px; padding: 6px 10px; min-height: 18px;
 }
 QPushButton#pill:hover { background: @hover; }
-QPushButton#pillDanger:hover { background: @danger_tint; }
+QPushButton#pillDanger:hover, QToolButton#pillDanger:hover { background: @danger_tint; }
 QPushButton#pill:focus { border: 2px solid @accent; }
-QPushButton#pillDanger:focus { border: 2px solid @danger; }
+QPushButton#pillDanger:focus, QToolButton#pillDanger:focus { border: 2px solid @danger; }
 QToolButton#more, QToolButton#tool {
     background: @surface; border: 1px solid @border; border-radius: 7px;
     padding: 4px 8px; min-height: 19px;
