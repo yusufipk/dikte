@@ -499,10 +499,10 @@ class GlyphLabel(QLabel):
 
 
 def plain_tip(text):
-    """`text` for a tooltip, shown as it is typed. Qt draws a tooltip that
-    looks like markup as markup, and a file name, a program's title or a
-    server's answer can look like it, down to a picture it would go and fetch.
-    Text without a tag in it is left alone."""
+    """`text` for a tooltip or a message box, shown as it is typed. Qt draws
+    what looks like markup in them as markup, and a file name, a program's
+    title or a server's answer can look like it, down to a picture it would go
+    and fetch. Text without a tag in it is left alone."""
     text = str(text or "")
     if "<" not in text:
         return text

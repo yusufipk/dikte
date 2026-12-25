@@ -1072,6 +1072,58 @@ class Settings(DikteTest):
         self.assertEqual(window._testers["openrouter"][1].text(), "")
         self.assertTrue(window._testers["openrouter"][0].isEnabled())
 
+    def test_a_stored_key_is_not_sent_to_an_address_typed_later(self):
+        window = self.window(self.config(cleanup_provider="custom", custom_api_key="for-the-old-one",
+                                         custom_base_url="https://old.invalid/v1"))
+        rows = window._preset_widgets["cleanup"]
+        rows["key"].setText("")
+        rows["url"].setText("https://new.invalid/v1")
+        for environment, sent in (({}, ""), ({"CUSTOM_API_KEY": "from-outside"}, "from-outside")):
+            with mock.patch.dict(os.environ, environment), \
+                    mock.patch.object(window, "_test_key") as test, \
+                    mock.patch.object(settings_ui, "key_check") as check:
+                window._test_preset("cleanup")
+                test.call_args.args[1]()
+            check.assert_called_once_with("other", sent, "https://new.invalid/v1")
+            with mock.patch.dict(os.environ, environment), \
+                    mock.patch.object(settings_ui.threading, "Thread") as thread, \
+                    mock.patch.object(settings_ui.api, "preset_models", return_value=[]) as models:
+                window._load_preset_models("cleanup")
+                thread.call_args.kwargs["target"]()
+            self.assertEqual(models.call_args.args, ("other", sent, "https://new.invalid/v1"))
+
+    def test_what_a_server_or_a_model_wrote_is_never_drawn_as_markup(self):
+        picture = '<img src="//host.invalid/share/x.png">'
+        window = self.window(self.config())
+        window._on_minutes_finished("20260731-090000", picture)
+        self.assertEqual(window.minutes_status.textFormat(), Qt.TextFormat.PlainText)
+        name = window._preset_widgets["cleanup"]["preset"].currentData()
+        with mock.patch.object(QMessageBox, "warning") as warning:
+            window._on_preset_models_loaded("cleanup", name, [], picture)
+        self.assertNotIn("<img", warning.call_args.args[2])
+        self.assertIn("&lt;img", warning.call_args.args[2])
+        notice = widgets.Notice("Saved.", picture)
+        file = widgets.FileName(picture)
+        for part in (notice, notice.label, file):
+            self.addCleanup(part.deleteLater)
+            self.assertNotIn("<img", part.toolTip())
+        self.assertEqual(widgets.plain_tip("a & b\nc"), "a & b\nc")
+
+    def test_minutes_show_the_words_of_a_picture_and_open_nothing(self):
+        window = self.window(self.config())
+        window._set_minutes_text(
+            "# Plan\n\nBefore ![a chart](file://host.invalid/share/x.png) after, "
+            "![][far] and [a page](https://example.com).\n\n* ![second](//host.invalid/y.png)\n\n"
+            "[far]: file://host.invalid/share/z.png\n", markdown=True)
+        shown = window.minutes_view.toHtml()
+        self.assertNotIn("<img", shown)
+        self.assertNotIn("host.invalid", shown)
+        self.assertIn("https://example.com", shown)
+        text = window.minutes_view.toPlainText()
+        self.assertIn("Before a chart after,", text)
+        self.assertIn("second", text)
+        self.assertNotIn("\ufffc", text)
+
     def test_the_preset_test_button_asks_the_preset_shown(self):
         window = self.window(self.config(cleanup_provider="custom",
                                          cleanup_custom_preset="deepseek"))

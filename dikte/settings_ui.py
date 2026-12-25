@@ -1360,6 +1360,27 @@ class FailedMeeting(QWidget):
         column.addStretch(widgets.IN_CARD[1])
 
 
+def _drop_pictures(document):
+    """Leave the words of a picture in the minutes and take the picture out.
+    Showing one opens the address it has, on a network share as well, and a
+    model can be talked into writing any address."""
+    pictures, block = [], document.begin()
+    while block.isValid():
+        part = block.begin()
+        while not part.atEnd():
+            piece = part.fragment()
+            if piece.charFormat().isImageFormat():
+                words = piece.charFormat().stringProperty(QTextFormat.Property.ImageAltText)
+                pictures.append((piece.position(), piece.length(), words))
+            part += 1
+        block = block.next()
+    cursor = QTextCursor(document)
+    for start, length, words in reversed(pictures):
+        cursor.setPosition(start)
+        cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+        cursor.insertText(words, QTextCharFormat())
+
+
 class SettingsWindow(QDialog):
     applied = pyqtSignal()
     # A save changed the interface language. Every label below is translated
@@ -2377,7 +2398,9 @@ class SettingsWindow(QDialog):
         self._share_preset_key(role)
         rows = self._preset_widgets[role]
         name = rows["preset"].currentData() or "other"
-        key = rows["key"].text().strip() or self.conf.api_key(cfg.PRESETS[name].key)
+        # Not the stored key for an emptied field: it belongs to the address
+        # it was saved with, and another may be typed here by now.
+        key = rows["key"].text().strip() or cfg.key_from_environment(cfg.PRESETS[name].key)
         base = rows["url"].text().strip()
         self.__dict__.setdefault("_preset_tested", {})[role] = name
         self._test_key(f"preset:{role}", lambda: key_check(name, key, base))
@@ -2467,7 +2490,9 @@ class SettingsWindow(QDialog):
         self._share_preset_key(role)
         rows = self._preset_widgets[role]
         name = rows["preset"].currentData()
-        key = rows["key"].text().strip() or self.conf.api_key(cfg.PRESETS[name].key)
+        # Not the stored key for an emptied field: it belongs to the address
+        # it was saved with, and another may be typed here by now.
+        key = rows["key"].text().strip() or cfg.key_from_environment(cfg.PRESETS[name].key)
         base = rows["url"].text().strip()
         button = self.refresh_transcribe_models if role == "transcribe" else rows["fetch"]
         button.setEnabled(False)
@@ -2493,7 +2518,7 @@ class SettingsWindow(QDialog):
             if role == "transcribe":
                 self._say_transcribe(t("Could not fetch the list: {error}", error=error))
             else:
-                QMessageBox.warning(self, t("Custom server"), error)
+                QMessageBox.warning(self, t("Custom server"), widgets.plain_tip(error))
             return
         combo = self._preset_model(role)
         current = combo.currentText()
@@ -3444,6 +3469,8 @@ class SettingsWindow(QDialog):
         self.minutes_list.setProperty("card", True)
 
         self.minutes_status = QLabel("")
+        # It says a title the model gave, or what a server answered.
+        self.minutes_status.setTextFormat(Qt.TextFormat.PlainText)
         self.minutes_status.setObjectName("muted")
         self.minutes_status.setWordWrap(True)
 
@@ -6164,6 +6191,7 @@ class SettingsWindow(QDialog):
         # Raw HTML in the model's text stays text; Markdown links still render.
         document.setMarkdown(text, QTextDocument.MarkdownFeature.MarkdownDialectGitHub
                              | QTextDocument.MarkdownFeature.MarkdownNoHTML)
+        _drop_pictures(document)
         base = font.pointSizeF() if font.pointSizeF() > 0 else 10.0
         # Points from pixels at the 96 dpi the stylesheet's px assume.
         sizes = {1: base + 5, 2: base + 2, 3: base + 0.5}
