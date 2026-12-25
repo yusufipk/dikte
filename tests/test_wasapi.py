@@ -333,8 +333,8 @@ class Devices(DikteTest):
         self.assertEqual([capture.packets.get_nowait()[1] for _ in range(3)],
                          [1.25, 2.625, 4])
 
-    def right_channel(self, chosen, steps, call):
-        """Record with real threads, on a clock five times as fast.
+    def right_channel(self, chosen, steps, call, speed=5):
+        """Record with real threads, on a clock `speed` times as fast.
 
         `steps` change the devices one after the other, one every 40 blocks of
         the microphone, and the meeting stops 48 blocks after the last one.
@@ -343,7 +343,7 @@ class Devices(DikteTest):
         """
         self.warnings = []
         begin = time.perf_counter()
-        clock = SimpleNamespace(perf_counter=lambda: (time.perf_counter() - begin) * 5)
+        clock = SimpleNamespace(perf_counter=lambda: (time.perf_counter() - begin) * speed)
         capture = wasapi.Capture(self.mic.id, chosen)
         wait = capture.stop.wait
         due = {40 * (index + 1): step for index, step in enumerate(steps)}
@@ -358,7 +358,7 @@ class Devices(DikteTest):
                 def record(numframes):
                     nonlocal end, blocks
                     end += numframes / audio.RATE
-                    time.sleep(max(0, end - clock.perf_counter()) / 5)
+                    time.sleep(max(0, end - clock.perf_counter()) / speed)
                     if source not in self.card.all_microphones.return_value:
                         return samples(0, numframes)
                     if source is self.mic:
@@ -377,7 +377,7 @@ class Devices(DikteTest):
         written = []
         with mock.patch.object(wasapi, "_com", contextlib.nullcontext), \
                 mock.patch.object(wasapi, "_pcm", lambda block, _np: block), \
-                mock.patch.object(capture.stop, "wait", lambda seconds: wait(seconds / 5)), \
+                mock.patch.object(capture.stop, "wait", lambda seconds: wait(seconds / speed)), \
                 mock.patch.object(wasapi, "time", clock):
             capture.run(lambda block: written.append(block) or clock.perf_counter() < 60,
                         self.warnings.append, self.fail)
@@ -409,21 +409,21 @@ class Devices(DikteTest):
         self.assertGreater(heard.count(500), audio.RATE // 2)
 
     def test_a_fallback_that_is_left_twice_has_no_holes(self):
-        # A stream that is opened again leaves its hole every time. A thread
-        # that a busy machine held up for a moment does not, so only a hole in
-        # every one of three recordings counts.
-        holes = []
-        while len(holes) < 3 and (not holes or holes[-1] >= audio.RATE // 5):
+        # A stream that is opened again leaves its hole at any speed. One from a
+        # machine that stood still for a moment closes on a slower clock.
+        for speed in (5, 2, 1):
             self.plugged(self.output, self.laptop, default=self.laptop)
             heard = self.right_channel(self.output.id, [
                 lambda: self.plugged(self.laptop, default=self.laptop),
                 lambda: self.plugged(self.output, self.laptop, default=self.laptop),
-            ] * 2, lambda output: 500 if output is self.laptop else 0)
+            ] * 2, lambda output: 500 if output is self.laptop else 0, speed)
             # Up to the last word: how fast the threads end is not measured here.
             since = heard[heard.index(500):len(heard) - heard[::-1].index(500)]
             self.assertGreater(len(since), audio.RATE * 9)
-            holes.append(len(since) - since.count(500))
-        self.assertLess(holes[-1], audio.RATE // 5, holes)
+            hole = len(since) - since.count(500)
+            if hole < audio.RATE // 5:
+                break
+        self.assertLess(hole, audio.RATE // 5)
 
     def test_the_output_for_calls_is_recorded_next_to_the_default(self):
         self.plugged(self.output, self.laptop, default=self.output)
