@@ -34,6 +34,7 @@ from . import hardware
 from . import hotkey
 from . import hub
 from . import i18n
+from . import integrate
 from . import ipc
 from . import meeting
 from . import paste
@@ -170,7 +171,7 @@ TRANSCRIBE_MODELS = {
         "openai/gpt-4o-transcribe", "openai/gpt-4o-mini-transcribe",
         "openai/whisper-1", "openai/whisper-large-v3",
         "openai/whisper-large-v3-turbo", "mistralai/voxtral-mini-transcribe",
-        "deepgram/nova-3", "google/chirp-3",
+        "deepgram/nova-3", "google/chirp-3", *api.MAI_CLEAN_MODELS,
     ],
 }
 CLEANUP_MODELS = [
@@ -282,6 +283,7 @@ class WrappedLabel(QLabel):
 
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setWordWrap(True)
 
     def setText(self, text):
@@ -404,8 +406,16 @@ class LocalModelBox(QGroupBox):
         self.program_label = WrappedLabel()
         self.install_button = QPushButton(t("Download"))
         self.install_button.clicked.connect(self._install_program)
+        # Stands in for Download where there is nothing to download.
+        self.command_button = QPushButton(t("Copy"))
+        self.command_button.setToolTip(
+            t("Run the command in Terminal, then reopen Settings."))
+        self.command_button.clicked.connect(
+            lambda: QGuiApplication.clipboard().setText(
+                ggml.install_command(self.program)))
         form.addRow(t("Speech engine") if program is ggml.WHISPER else t("Program"),
-                    self._side_by_side(self.program_label, self.install_button))
+                    self._side_by_side(self.program_label, self.install_button,
+                                       self.command_button))
 
         self.automatic_button = QPushButton(t("Use automatic selection"))
         self.automatic_button.clicked.connect(self._use_automatic_program)
@@ -560,6 +570,12 @@ class LocalModelBox(QGroupBox):
     def _program_path(self):
         return ggml.program_path(self.program, self.custom_binary)
 
+    def refresh_program(self):
+        """Look again: it may have been installed outside Dikte meanwhile."""
+        if self.install_button.isEnabled():     # not in the middle of a download
+            self._show_program()
+            self._refresh_buttons()
+
     def _show_program(self):
         # The row, not just the button: a hidden button in a visible row
         # still leaves a row's worth of gap under the program.
@@ -569,13 +585,19 @@ class LocalModelBox(QGroupBox):
         # Installed and selected are independent: a download never changes an
         # explicit override, and automatic resolution still prefers PATH.
         self.install_button.setText(t("Download again") if installed else t("Download"))
-        self.install_button.setVisible(bool(self.custom_binary)
-                                       or not ggml.system_program(self.program))
+        command = ggml.install_command(self.program)
+        self.install_button.setVisible(not command and (
+            bool(self.custom_binary) or not ggml.system_program(self.program)))
+        self.command_button.hide()
         if not path:
-            self.program_label.setText(
-                t("Custom program unavailable: {path}", path=self.custom_binary)
-                if self.custom_binary else t("Not installed."))
-            self.install_button.setVisible(True)
+            missing = (t("Custom program unavailable: {path}", path=self.custom_binary)
+                       if self.custom_binary else t("Not installed."))
+            # A custom path that broke can hide a copy that is already there,
+            # and then automatic selection is the way out, not the command.
+            if command and not ggml.system_program(self.program):
+                missing += "\n" + t("Install it with: {command}", command=command)
+                self.command_button.show()
+            self.program_label.setText(missing)
             return
         managed = bool(installed and pathlib.Path(path).resolve()
                        == pathlib.Path(installed).resolve())
@@ -999,7 +1021,8 @@ class LocalModelBox(QGroupBox):
         if not name or not ggml.have_model(self._model_path(name)):
             return
         if QMessageBox.question(self, t("Delete model"),
-                                t("Delete {name} from this machine?", name=name)) \
+                                widgets.plain_tip(
+                                    t("Delete {name} from this machine?", name=name))) \
                 != QMessageBox.StandardButton.Yes:
             return
         try:
@@ -1044,9 +1067,12 @@ class LocalModelBox(QGroupBox):
         elif here and not self._program_path():
             # The model alone runs nothing, and "Ready" over a missing program
             # reads as though it does.
-            self.status.warn(t("The program above is missing. Download it first."),
-                             t("{name} is here, but the program above is "
-                               "not. Download it first.", name=name))
+            if ggml.install_command(self.program):
+                self.status.warn(t("The program above is missing."))
+            else:
+                self.status.warn(t("The program above is missing. Download it first."),
+                                 t("{name} is here, but the program above is "
+                                   "not. Download it first.", name=name))
         elif here:
             self.status.setText(t("Ready: {name}.", name=name))
         elif item is None:
@@ -1175,6 +1201,33 @@ def _retryable(row):
     return bool(row.get("failed")) and worker.is_kept_recording(row.get("audio"))
 
 
+def _only_words(document):
+    """Leave the words of a picture in the minutes and take the picture out,
+    and the titles of links with it. Showing a picture opens the address it
+    has, on a network share as well, a title is drawn as markup when the
+    pointer rests on its link, and a model can be talked into writing both."""
+    pictures, block = [], document.begin()
+    while block.isValid():
+        part = block.begin()
+        while not part.atEnd():
+            piece = part.fragment()
+            if piece.charFormat().isImageFormat():
+                words = piece.charFormat().stringProperty(QTextFormat.Property.ImageAltText)
+                # The same picture twice in a row is one piece, two long.
+                pictures.append((piece.position(), piece.length(), words * piece.length()))
+            part += 1
+        block = block.next()
+    cursor = QTextCursor(document)
+    for start, length, words in reversed(pictures):
+        cursor.setPosition(start)
+        cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+        cursor.insertText(words, QTextCharFormat())
+    untitled = QTextCharFormat()
+    untitled.setToolTip("")
+    cursor.select(QTextCursor.SelectionType.Document)
+    cursor.mergeCharFormat(untitled)
+
+
 class SettingsWindow(QDialog):
     applied = pyqtSignal()
     # A save changed the interface language. Every label below is translated
@@ -1251,6 +1304,8 @@ class SettingsWindow(QDialog):
         # has named one, and the page that redirects to the newest until then.
         self._release_url = update.RELEASES_PAGE
         self.transcriber = FileTranscriber(conf, self)
+        self._file_source = ""
+        self.file_result_source = ""
         self.setWindowTitle(t("Dikte Settings"))
         theme.apply(self, conf["theme"])
 
@@ -1549,6 +1604,9 @@ class SettingsWindow(QDialog):
             self._load()
             self._saved_form = self._form_values()
             self._show_dirty()
+        else:
+            for box in (self.local_whisper, self.local_llm):
+                box.refresh_program()
 
     def refresh_sources(self):
         """Discover new devices without replacing an in-progress selection."""
@@ -1858,11 +1916,9 @@ class SettingsWindow(QDialog):
         self.silence_db.setRange(-80, -20)
         self.silence_db.setSuffix(" dB")
         self.silence_db.setToolTip(t(
-            "Speech also has to rise {margin} dB above the recording's own noise "
+            "Speech also has to rise clearly above the recording's own noise "
             "floor, so this absolute floor rarely needs touching. Lower it if quiet "
-            "speech gets dropped; raise it if noise still gets through.",
-            margin=10,
-        ))
+            "speech gets dropped; raise it if noise still gets through."))
 
         self.filter_hallucinations = QCheckBox(t("Remove phrases invented during silence"))
         self.filter_hallucinations.setToolTip(
@@ -1925,12 +1981,21 @@ class SettingsWindow(QDialog):
             self.ui_language.addItem(t(label), code)
         form.addRow(t("Interface language"), self.ui_language)
 
+        self.start_at_login = QCheckBox(t("Start Dikte when I log in"))
+        form.addRow("", self.start_at_login)
+        # In a checkout that entry belongs to install.sh and install.ps1.
+        form.setRowVisible(self.start_at_login, integrate.packaged())
+        self._loaded_login = False
+
         self.start_in_tray = QCheckBox(t("Start in the tray when I log in"))
-        self.start_in_tray.setToolTip(
-            t("Only the start at login. Opening Dikte from the menu always "
-              "shows the window, and so does a first start that still needs "
-              "setting up.")
-        )
+        tooltip = t("Only the start at login. Opening Dikte from the menu always "
+                    "shows the window, and so does a first start that still "
+                    "needs setting up.")
+        if sys.platform == "darwin":
+            tooltip += " " + t("If Dikte is also listed under Open at Login in "
+                               "System Settings, remove it there: that entry "
+                               "always opens the window.")
+        self.start_in_tray.setToolTip(tooltip)
         form.addRow("", self.start_in_tray)
 
         self.history_limit = QSpinBox()
@@ -2052,6 +2117,7 @@ class SettingsWindow(QDialog):
         test = QPushButton(t("Test"))
         test.clicked.connect(lambda: self._test_preset(role))
         answer = QLabel("")
+        answer.setTextFormat(Qt.TextFormat.PlainText)  # a server's own words
         answer.setObjectName("muted")
         answer.setWordWrap(True)
         answer.hide()
@@ -2087,7 +2153,9 @@ class SettingsWindow(QDialog):
         self._share_preset_key(role)
         rows = self._preset_widgets[role]
         name = rows["preset"].currentData() or "other"
-        key = rows["key"].text().strip() or self.conf.api_key(cfg.PRESETS[name].key)
+        # Not the stored key for an emptied field: it belongs to the address
+        # it was saved with, and another may be typed here by now.
+        key = rows["key"].text().strip() or cfg.key_from_environment(cfg.PRESETS[name].key)
         base = rows["url"].text().strip()
         self.__dict__.setdefault("_preset_tested", {})[role] = name
         self._test_key(f"preset:{role}", lambda: key_check(name, key, base))
@@ -2169,7 +2237,9 @@ class SettingsWindow(QDialog):
         self._share_preset_key(role)
         rows = self._preset_widgets[role]
         name = rows["preset"].currentData()
-        key = rows["key"].text().strip() or self.conf.api_key(cfg.PRESETS[name].key)
+        # Not the stored key for an emptied field: it belongs to the address
+        # it was saved with, and another may be typed here by now.
+        key = rows["key"].text().strip() or cfg.key_from_environment(cfg.PRESETS[name].key)
         base = rows["url"].text().strip()
         button = self.refresh_transcribe_models if role == "transcribe" else rows["fetch"]
         button.setEnabled(False)
@@ -2195,7 +2265,7 @@ class SettingsWindow(QDialog):
             if role == "transcribe":
                 self._say_transcribe(t("Could not fetch the list: {error}", error=error))
             else:
-                QMessageBox.warning(self, t("Custom server"), error)
+                QMessageBox.warning(self, t("Custom server"), widgets.plain_tip(error))
             return
         combo = self._preset_model(role)
         current = combo.currentText()
@@ -2252,6 +2322,12 @@ class SettingsWindow(QDialog):
         self.transcribe_model_row = self._row(self.transcribe_model,
                                               self.refresh_transcribe_models)
         stt_form.addRow(t("Model"), self.transcribe_model_row)
+        self.mai_clean = QCheckBox(t("Use MAI Clean for dictation"))
+        self.mai_clean.setToolTip(t(
+            "Turn off model cleanup to use MAI alone."
+        ))
+        stt_form.addRow("", self.mai_clean)
+        self.transcribe_model.currentTextChanged.connect(self._sync_mai_clean)
         # OpenRouter only: which of its models a timestamped run asks for.
         self.file_model = QComboBox()
         self.file_model.setEditable(True)
@@ -2378,6 +2454,11 @@ class SettingsWindow(QDialog):
         self.refresh_models.clicked.connect(self._load_models)
         self.cleanup_model_row = self._row(self.cleanup_model, self.refresh_models)
         orr_form.addRow(t("Model"), self.cleanup_model_row)
+        # Let the model picker and its fetch button move below the label
+        # together when a long model ID would push the button off screen.
+        for form, picker in ((stt_form, self.transcribe_model), (orr_form, self.cleanup_model)):
+            form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+            picker.setMinimumWidth(128)
 
         # One row per provider rather than one box that means a different thing
         # in each: an OpenRouter id and a Claude alias do not belong in the same
@@ -3003,6 +3084,8 @@ class SettingsWindow(QDialog):
         self.minutes_list.setProperty("card", True)
 
         self.minutes_status = QLabel("")
+        # It says a title the model gave, or what a server answered.
+        self.minutes_status.setTextFormat(Qt.TextFormat.PlainText)
         self.minutes_status.setObjectName("muted")
         self.minutes_status.setWordWrap(True)
 
@@ -3075,7 +3158,7 @@ class SettingsWindow(QDialog):
         # zone says which one is chosen. The whole pane takes a drop, so the
         # zone itself needs no more height than its name and button.
         self.file_drop = widgets.DropZone(t("Drop an audio or video file here"), pick)
-        self.file_drop.setToolTip(t("Transcribe an existing audio or video file with the same models."))
+        self.file_drop.setToolTip(t("Saves text and any subtitles next to the original file."))
         self.file_drop.dropped.connect(self._use_file)
         self.file_drop.accept_drops(options)
         self.file_label = self.file_drop.title
@@ -3133,6 +3216,7 @@ class SettingsWindow(QDialog):
         layout.addLayout(run_row)
 
         self.file_status = QLabel("")
+        self.file_status.setTextFormat(Qt.TextFormat.PlainText)
         self.file_status.setObjectName("muted")
         self.file_status.setWordWrap(True)
         self.file_status.hide()
@@ -3520,6 +3604,7 @@ class SettingsWindow(QDialog):
         button = QPushButton(t("Test"))
         button.clicked.connect(tester)
         answer = QLabel("")
+        answer.setTextFormat(Qt.TextFormat.PlainText)  # a server's own words
         answer.setObjectName("muted")
         answer.setWordWrap(True)
         answer.hide()
@@ -3707,6 +3792,9 @@ class SettingsWindow(QDialog):
         self.mute_output.setChecked(conf["mute_output_while_recording"])
         self.keep_audio.setChecked(conf["keep_audio"])
         self.update_check.setChecked(conf["update_check"])
+        if integrate.packaged():
+            self._loaded_login = integrate.starts_at_login()
+            self.start_at_login.setChecked(self._loaded_login)
         self.start_in_tray.setChecked(conf["start_in_tray"])
         self._show_update(update.pending())
 
@@ -3724,6 +3812,7 @@ class SettingsWindow(QDialog):
         self._shown_provider = ""
         self._select_data(self.transcribe_provider, conf["transcribe_provider"])
         self._provider_changed()  # selecting index 0 fires no signal
+        self.mai_clean.setChecked(conf["openrouter_mai_clean"])
         self.file_model.setCurrentText(conf["openrouter_file_model"]
                                        or self.file_model_default)
         self.backup_model.setCurrentText(conf["openrouter_backup_model"]
@@ -3903,6 +3992,7 @@ class SettingsWindow(QDialog):
         if provider in self._models:
             self._models[provider] = self.transcribe_model.currentText().strip()
         conf["transcribe_provider"] = provider
+        conf["openrouter_mai_clean"] = self.mai_clean.isChecked()
         for name, who in cfg.TRANSCRIBERS.items():
             if name == "custom":
                 continue
@@ -4085,6 +4175,16 @@ class SettingsWindow(QDialog):
             cfg.trim_history(conf["history_limit"])
         except OSError as exc:
             print(f"dikte: could not trim the history ({exc})")
+        # Only a box the user moved: saving something else leaves the entry be.
+        login = self.start_at_login.isChecked()
+        if login != self._loaded_login:
+            try:
+                integrate.set_start_at_login(login)
+            except OSError as exc:
+                QMessageBox.warning(self, "Dikte",
+                                    t("Could not change starting at login: {error}",
+                                      error=exc))
+        # Also puts the box back to what the system actually says.
         self._load()
         self._saved_form = self._form_values()
         self._show_dirty()
@@ -4221,6 +4321,10 @@ class SettingsWindow(QDialog):
             label = self.local_whisper.machine_label
             label.setText(label.text() + "\n" + hint)
 
+    def _sync_mai_clean(self):
+        self.stt_form.setRowVisible(self.mai_clean, api.supports_mai_clean(
+            self.transcribe_provider.currentData(), self.transcribe_model.currentText().strip()))
+
     def _provider_changed(self):
         """Swap the model box over to the newly chosen provider's own model."""
         if self._shown_provider == "custom":
@@ -4233,6 +4337,7 @@ class SettingsWindow(QDialog):
         self.refresh_transcribe_models.setVisible(True)
         self.stt_form.setRowVisible(self.transcribe_custom_box, provider == "custom")
         self.stt_form.setRowVisible(self.transcribe_model_row, not local)
+        self._sync_mai_clean()
         self.stt_form.setRowVisible(self.file_model_row, provider == "openrouter")
         self.stt_form.setRowVisible(self.backup_model_row, provider == "openrouter")
         self.stt_form.setRowVisible(self.transcribe_status, False)
@@ -4591,18 +4696,18 @@ class SettingsWindow(QDialog):
     def _run_file(self):
         if not getattr(self, "file_path", "") or self.transcriber.busy:
             return
-        self.file_output.clear()
-        self.file_segments = []
-        self._set_srt(False)
+        # Keep the previous transcript and its timings until a replacement arrives.
+        self._file_source = self.file_path
         self.file_run.setEnabled(False)
         self.file_run.hide()
         self.file_stop.setEnabled(True)
         self.file_stop.show()
         self.transcriber.start(
-            self.file_path,
+            self._file_source,
             self.file_timestamps.isChecked(),
             self.file_cleanup.isChecked(),
             self.file_speakers.isChecked(),
+            autosave=True, wrap=self.file_wrap.isChecked(),
         )
 
     def _stop_file(self):
@@ -4618,10 +4723,13 @@ class SettingsWindow(QDialog):
             self._file_idle()
 
     def _on_file_finished(self, text, segments):
-        self.file_output.setPlainText(text)
-        self.file_segments = segments
-        self._set_srt(bool(segments))
-        self._file_say(t("Done: {chars} characters.", chars=len(text)))
+        if text.strip():
+            self.file_result_source = self._file_source
+            self.file_output.setPlainText(text)
+            self.file_segments = segments
+            self._set_srt(bool(segments))
+        else:
+            self._file_say(t("No speech detected"))
         self._file_idle()
 
     def _on_file_failed(self, error):
@@ -4650,9 +4758,10 @@ class SettingsWindow(QDialog):
     def _write_transcript(self, text, suffix, file_filter):
         if not text:
             return
-        base = os.path.splitext(os.path.basename(getattr(self, "file_path", "")))[0]
-        start = os.path.join(self.conf["file_last_dir"] or os.path.expanduser("~"),
-                             f"{base or 'transcript'}{suffix}")
+        source = self.file_result_source or self.file_path
+        base = os.path.splitext(os.path.basename(source))[0]
+        folder = os.path.dirname(source) or self.conf["file_last_dir"] or os.path.expanduser("~")
+        start = os.path.join(folder, f"{base or 'transcript'}{suffix}")
         path, _ = QFileDialog.getSaveFileName(
             self, t("Save transcript"), start, file_filter
         )
@@ -5020,6 +5129,7 @@ class SettingsWindow(QDialog):
         # Raw HTML in the model's text stays text; Markdown links still render.
         document.setMarkdown(text, QTextDocument.MarkdownFeature.MarkdownDialectGitHub
                              | QTextDocument.MarkdownFeature.MarkdownNoHTML)
+        _only_words(document)
         base = font.pointSizeF() if font.pointSizeF() > 0 else 10.0
         # Points from pixels at the 96 dpi the stylesheet's px assume.
         sizes = {1: 15.0, 2: 11.75, 3: max(base, 10.5)}
@@ -5150,7 +5260,7 @@ class SettingsWindow(QDialog):
             # The list says when and which profile in a few words.
             item.setData(widgets.META_ROLE, history_brief(row))
             # The full header, program and seconds and all, for whoever hovers.
-            item.setToolTip(header)
+            item.setToolTip(widgets.plain_tip(header))
             # A failure's row says what failed; why is on the line under it.
             item.setData(widgets.BODY_ROLE, history_title(row))
             item.setData(widgets.KIND_ROLE, history_kind(row))
@@ -5161,10 +5271,10 @@ class SettingsWindow(QDialog):
         self._sync_history_actions()
 
     def _filter_history(self, *_):
-        needle = self.history_search.text().strip().casefold()
+        needle = profiles.fold(self.history_search.text().strip())
         for index in range(self.history.count()):
             item = self.history.item(index)
-            hidden = bool(needle) and needle not in item.text().casefold()
+            hidden = bool(needle) and needle not in profiles.fold(item.text())
             item.setHidden(hidden)
             if hidden:
                 item.setSelected(False)

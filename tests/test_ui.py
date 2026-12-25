@@ -846,6 +846,27 @@ class Settings(DikteTest):
         self.assertEqual(conf["transcribe_model"], "gpt-4o-transcribe")
         self.assertEqual(conf["groq_transcribe_model"], "whisper-large-v3")
 
+    def test_mai_clean_follows_the_dictation_model_and_keeps_its_preference(self):
+        conf = self.config(transcribe_provider="openrouter",
+                           openrouter_transcribe_model="microsoft/mai-transcribe-2.5")
+        window = self.window(conf)
+        def visible():
+            return window.stt_form.isRowVisible(window.mai_clean)
+
+        self.assertTrue(visible())
+        self.assertFalse(window.mai_clean.isChecked())
+        window.mai_clean.setChecked(True)
+        window.transcribe_model.setCurrentText("openai/whisper-1")
+        self.assertFalse(visible())
+        window.transcribe_model.setCurrentText("microsoft/mai-transcribe-2")
+        self.assertTrue(visible())
+        window._select_data(window.transcribe_provider, "local")
+        self.assertFalse(visible())
+        window._select_data(window.transcribe_provider, "openrouter")
+        self.assertTrue(visible())
+        window._save()
+        self.assertTrue(self.window(cfg.Config()).mai_clean.isChecked())
+
     def test_the_file_model_is_saved_and_only_shown_for_openrouter(self):
         self.write_config({"transcribe_provider": "openrouter",
                            "openrouter_file_model": "openai/whisper-large-v3"})
@@ -906,6 +927,75 @@ class Settings(DikteTest):
         self.assertEqual(answer.text(), "✓ it works")
         self.assertTrue(button.isEnabled())
         self.assertEqual(window._testers["openai"][1].text(), "")
+
+    def test_a_stored_key_is_not_sent_to_an_address_typed_later(self):
+        window = self.window(self.config(cleanup_provider="custom", custom_api_key="for-the-old-one",
+                                         custom_base_url="https://old.invalid/v1"))
+        rows = window._preset_widgets["cleanup"]
+        rows["key"].setText("")
+        rows["url"].setText("https://new.invalid/v1")
+        for environment, sent in (({}, ""), ({"CUSTOM_API_KEY": "from-outside"}, "from-outside")):
+            with mock.patch.dict(os.environ, environment), \
+                    mock.patch.object(window, "_test_key") as test, \
+                    mock.patch.object(settings_ui, "key_check") as check:
+                window._test_preset("cleanup")
+                test.call_args.args[1]()
+            check.assert_called_once_with("other", sent, "https://new.invalid/v1")
+            with mock.patch.dict(os.environ, environment), \
+                    mock.patch.object(settings_ui.threading, "Thread") as thread, \
+                    mock.patch.object(settings_ui.api, "preset_models", return_value=[]) as models:
+                window._load_preset_models("cleanup")
+                thread.call_args.kwargs["target"]()
+            self.assertEqual(models.call_args.args, ("other", sent, "https://new.invalid/v1"))
+
+    def test_what_a_server_or_a_model_wrote_is_never_drawn_as_markup(self):
+        picture = '<img src="//host.invalid/share/x.png">'
+        window = self.window(self.config())
+        window._on_minutes_finished("20260731-090000", picture)
+        self.assertEqual(window.minutes_status.textFormat(), Qt.TextFormat.PlainText)
+        name = window._preset_widgets["cleanup"]["preset"].currentData()
+        with mock.patch.object(QMessageBox, "warning") as warning:
+            window._on_preset_models_loaded("cleanup", name, [], picture)
+        self.assertNotIn("<img", warning.call_args.args[2])
+        self.assertIn("&lt;img", warning.call_args.args[2])
+        notice = widgets.Notice("Saved.", picture)
+        file = widgets.FileName(picture)
+        for part in (notice, notice.label, file):
+            self.addCleanup(part.deleteLater)
+            self.assertNotIn("<img", part.toolTip())
+        self.assertEqual(widgets.plain_tip("a & b\nc"), "a & b\nc")
+        self.assertIn("&amp;lt;", widgets.plain_tip("a &lt; b"))
+        # Every line that can carry an answer, an error or a name.
+        lines = [window.update_status, window.file_status, window.local_whisper.program_label]
+        lines += [answer for _button, answer, *_rest in window._testers.values()]
+        for line in lines:
+            line = getattr(line, "line", line)
+            if isinstance(line, QLabel):
+                self.assertEqual(line.textFormat(), Qt.TextFormat.PlainText, line.objectName())
+
+    def test_minutes_show_the_words_of_a_picture_and_open_nothing(self):
+        window = self.window(self.config())
+        window._set_minutes_text(
+            "# Plan\n\nBefore ![a chart](file://host.invalid/share/x.png) after, "
+            "![][far] and [a page](https://example.com).\n\n* ![second](//host.invalid/y.png)\n\n"
+            "[far]: file://host.invalid/share/z.png\n", markdown=True)
+        shown = window.minutes_view.toHtml()
+        self.assertNotIn("<img", shown)
+        self.assertNotIn("host.invalid", shown)
+        self.assertIn("https://example.com", shown)
+        text = window.minutes_view.toPlainText()
+        self.assertIn("Before a chart after,", text)
+        window._set_minutes_text("A ![one](h/1.png)![one](h/1.png) b", markdown=True)
+        self.assertIn("A oneone b", window.minutes_view.toPlainText())
+        # The title of a link is a tooltip, and a tooltip is drawn as markup.
+        window._set_minutes_text(
+            "[Plan](https://example.com '<img src=\"//host.invalid/x.png\">')", markdown=True)
+        shown = window.minutes_view.toHtml()
+        self.assertIn("https://example.com", shown)
+        self.assertNotIn("title=", shown)
+        self.assertNotIn("host.invalid", shown)
+        self.assertIn("second", text)
+        self.assertNotIn("\ufffc", text)
 
     def test_the_preset_test_button_asks_the_preset_shown(self):
         window = self.window(self.config(cleanup_provider="custom",
@@ -2027,6 +2117,68 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class StartAtLogin(DikteTest):
+    """The one box whose truth is the system's login entry, not the config."""
+
+    def setUp(self):
+        super().setUp()
+        self.entry = False
+        for name in ("_load_transcribe_models", "_load_models",
+                     "_load_codex_models", "_load_agy_models",
+                     "_load_hosted_models", "_refresh_processing_devices"):
+            self.enterContext(mock.patch.object(settings_ui.SettingsWindow, name))
+        self.enterContext(mock.patch.object(settings_ui.LocalModelBox, "_fetch_models"))
+        self.enterContext(mock.patch.object(audio, "list_sources", return_value=[]))
+        self.enterContext(mock.patch.object(QMessageBox, "information"))
+        self.warning = self.patch_attr(QMessageBox, "warning", mock.Mock())
+        self.patch_attr(settings_ui.integrate, "starts_at_login", lambda: self.entry)
+        self.set = self.patch_attr(settings_ui.integrate, "set_start_at_login",
+                                   mock.Mock(side_effect=self._set))
+
+    def _set(self, on):
+        self.entry = on
+
+    def window(self, packaged=True):
+        self.patch_attr(settings_ui.integrate, "packaged", lambda: packaged)
+        window = settings_ui.SettingsWindow(cfg.Config())
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        return window
+
+    def test_a_checkout_has_no_box_and_never_writes(self):
+        window = self.window(packaged=False)
+        self.assertTrue(window.start_at_login.isHidden())
+        window._save()
+        self.set.assert_not_called()
+
+    def test_saving_something_else_leaves_the_entry_alone(self):
+        self.entry = True
+        window = self.window()
+        self.assertFalse(window.start_at_login.isHidden())
+        self.assertTrue(window.start_at_login.isChecked())
+        window.start_in_tray.setChecked(True)
+        window._save()
+        self.set.assert_not_called()
+
+    def test_a_moved_box_is_written_once(self):
+        window = self.window()
+        window.start_at_login.setChecked(True)
+        self.assertTrue(window.apply_button.isEnabled())
+        window._save()
+        window._save()
+        self.set.assert_called_once_with(True)
+
+    def test_a_refusal_is_said_and_the_rest_is_still_saved(self):
+        self.set.side_effect = PermissionError("denied")
+        window = self.window()
+        window.start_at_login.setChecked(True)
+        window.start_in_tray.setChecked(True)
+        window._save()
+        self.assertIn("denied", self.warning.call_args.args[2])
+        self.assertFalse(window.start_at_login.isChecked())
+        self.assertTrue(cfg.Config()["start_in_tray"])
+
+
 class LocalModels(DikteTest):
     """The download boxes, without a network and without either program."""
 
@@ -2265,6 +2417,8 @@ class LocalModels(DikteTest):
         mine.write_text("#!/bin/sh\n")
         mine.chmod(0o755)
         self.patch_attr(ggml.shutil, "which", lambda name: None)
+        # As on a machine there is a download for; on a Mac there is none.
+        self.patch_attr(ggml, "install_command", lambda program: "")
         box = self.window(self.config(local_binary=str(mine))).local_whisper
         self.assertIn("Using custom build:", box.program_label.text())
         self.assertIn(str(mine.resolve()), box.program_label.text())
@@ -3274,6 +3428,8 @@ class LocalModels(DikteTest):
         self.path("bin/whisper/installed.json").write_text(json.dumps(
             {"tag": "v1.9.3", "binary": str(binary)}))
         self.patch_attr(ggml.shutil, "which", lambda name: None)
+        # As on a machine there is a download for; on a Mac there is none.
+        self.patch_attr(ggml, "install_command", lambda program: "")
         box = self.window(cfg.Config()).local_whisper
         self.assertTrue(box.install_button.isVisibleTo(box))
         self.assertEqual(box.install_button.text(), t("Download again"))
@@ -3283,6 +3439,78 @@ class LocalModels(DikteTest):
         self.patch_attr(ggml.shutil, "which", lambda name: "/usr/bin/" + name)
         box = self.window(cfg.Config()).local_whisper
         self.assertFalse(box.install_button.isVisibleTo(box))
+
+    def test_a_mac_offers_the_command_where_there_is_no_download(self):
+        self.patch_attr(sys, "platform", "darwin")
+        path = ggml.whisper_model_path("ggml-small.bin")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"not really a model")
+        box = self.window(self.config(local_model="ggml-small.bin")).local_whisper
+        self.assertFalse(box.install_button.isVisibleTo(box))
+        self.assertTrue(box.command_button.isVisibleTo(box))
+        self.assertIn("brew install whisper.cpp", box.program_label.text())
+        self.assertNotIn("Download", box.status.text())
+        QApplication.clipboard().clear()
+        box.command_button.click()
+        self.assertEqual(QApplication.clipboard().text(), "brew install whisper.cpp")
+
+    def test_the_command_goes_once_the_program_is_found(self):
+        self.patch_attr(sys, "platform", "darwin")
+        box = self.window(cfg.Config()).local_whisper
+        self.assertTrue(box.command_button.isVisibleTo(box))
+        self.patch_attr(ggml, "_macos_homebrew_program",
+                        lambda program: "/opt/homebrew/opt/whisper.cpp/bin/whisper-server")
+        box.load("")
+        self.assertFalse(box.command_button.isVisibleTo(box))
+        self.assertFalse(box.install_button.isVisibleTo(box))
+        self.assertNotIn("brew install", box.program_label.text())
+
+    def test_the_command_goes_on_reopening_with_unsaved_edits_too(self):
+        self.patch_attr(sys, "platform", "darwin")
+        window = self.window(cfg.Config())
+        window.cleanup_enabled.toggle()
+        self.assertNotEqual(window._form_values(), window._saved_form)
+        edited = window._form_values()
+        self.patch_attr(ggml, "_macos_homebrew_program",
+                        lambda program: "/opt/homebrew/opt/whisper.cpp/bin/whisper-server")
+        window.refresh_configuration()
+        box = window.local_whisper
+        self.assertFalse(box.command_button.isVisibleTo(box))
+        self.assertNotIn("brew install", box.program_label.text())
+        self.assertEqual(window._form_values(), edited)
+
+    def test_a_custom_build_on_a_mac_offers_no_download_either(self):
+        self.patch_attr(sys, "platform", "darwin")
+        own = self.path("whisper-server")
+        own.write_text("#!/bin/sh\n", encoding="utf-8")
+        own.chmod(0o755)
+        box = self.window(self.config(local_binary=str(own))).local_whisper
+        self.assertIn("Using custom build", box.program_label.text())
+        self.assertFalse(box.install_button.isVisibleTo(box))
+        self.assertFalse(box.command_button.isVisibleTo(box))
+        self.assertTrue(box.automatic_button.isVisibleTo(box))
+
+    def test_a_broken_custom_path_on_a_mac_leads_to_the_copy_that_is_there(self):
+        self.patch_attr(sys, "platform", "darwin")
+        self.patch_attr(ggml, "_macos_homebrew_program",
+                        lambda program: "/opt/homebrew/opt/whisper.cpp/bin/whisper-server")
+        box = self.window(self.config(local_binary="/nowhere/server")).local_whisper
+        self.assertIn("/nowhere/server", box.program_label.text())
+        self.assertNotIn("brew install", box.program_label.text())
+        self.assertFalse(box.command_button.isVisibleTo(box))
+        self.assertFalse(box.install_button.isVisibleTo(box))
+        self.assertTrue(box.automatic_button.isVisibleTo(box))
+
+    def test_a_missing_program_with_a_download_keeps_its_button(self):
+        for platform, name in (("linux", "local_whisper"), ("win32", "local_whisper"),
+                               ("linux", "local_llm"), ("darwin", "local_llm")):
+            with self.subTest(platform=platform, box=name):
+                box = getattr(self.window(cfg.Config()), name)
+                with mock.patch.object(sys, "platform", platform):
+                    box._show_program()
+                self.assertTrue(box.install_button.isVisibleTo(box))
+                self.assertFalse(box.command_button.isVisibleTo(box))
+                self.assertEqual(box.program_label.text(), "Not installed.")
 
     def test_only_the_chosen_transcriber_is_on_screen(self):
         window = self.window(self.config(transcribe_provider="openai"))

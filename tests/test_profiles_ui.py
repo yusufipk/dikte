@@ -60,6 +60,16 @@ class Dictionary(DikteTest):
         editor.add_entry("İstanbul")
         self.assertFalse(editor.add_entry("istanbul"))
 
+    def test_the_search_reads_every_turkish_i_as_the_same_letter(self):
+        editor = self.editor(self.config())
+        editor.add_entry("İstanbul")
+        editor.add_entry("ışık", "IŞIK")
+        for typed in ("istanbul", "ISTANBUL", "İSTANBUL"):
+            editor.search.setText(typed)
+            self.assertEqual(editor.visible(), [0], typed)
+        editor.search.setText("işik")
+        self.assertEqual(editor.visible(), [1])
+
     def test_the_second_of_two_equal_terms_can_be_edited(self):
         editor = self.editor(self.config(transcribe_prompt="Dikte, dikte"))
         self.assertTrue(editor.edit_entry(1, "dikte", "DIKTE"))

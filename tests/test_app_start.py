@@ -746,5 +746,51 @@ class MuteWhileRecording(ADictationRecording, unittest.TestCase):
             self.addCleanup(patch.stop)
 
 
+class OlderMinutes(unittest.TestCase):
+    """The minutes of an older meeting, written up again from its own row."""
+
+    def target(self, state):
+        target = app.Dikte.__new__(app.Dikte)
+        target.meeting_state, target.meeting_base = state, "20260801-100000"
+        target.home_messages, self.answers = {app.MEETING: ""}, []
+        target._waiters = {app.MEETING: [self.answers.append]}
+        for name in ("_refresh_tray", "overlay", "tray", "home_window"):
+            setattr(target, name, mock.Mock())
+        return target
+
+    def test_they_leave_the_meeting_being_recorded_alone(self):
+        """Its state is what lets it be stopped, saved and ended at the limit."""
+        for state in (app.M_RECORDING, app.M_WORKING):
+            for end in (lambda t: t._on_meeting_finished("20260731-090000", "Planning"),
+                        lambda t: t._on_meeting_failed("20260731-090000", "no credit")):
+                target = self.target(state)
+                end(target)
+                self.assertEqual(target.meeting_state, state)
+                self.assertEqual((self.answers, target.home_messages), ([], {app.MEETING: ""}))
+                target.home_window.refresh_results.assert_called_once_with()
+
+    def test_their_progress_is_not_said_of_the_meeting_being_recorded(self):
+        for state in (app.M_RECORDING, app.M_WORKING):
+            target = self.target(state)
+            target.state, target.meeting_message = app.IDLE, ""
+            target._on_meeting_progress("20260731-090000", "Writing the minutes")
+            self.assertEqual(target.meeting_message, "")
+            target.tray.setToolTip.assert_not_called()
+            target._on_meeting_progress("20260801-100000", "Transcribing")
+            self.assertEqual(target.meeting_message, "Transcribing")
+
+    def test_the_meetings_own_end_frees_the_page_and_answers_who_waits(self):
+        target = self.target(app.M_WORKING)
+        target._on_meeting_failed("20260801-100000", "no credit")
+        self.assertEqual(target.meeting_state, app.M_IDLE)
+        self.assertEqual(self.answers, [
+            {"ok": False, "base": "20260801-100000", "error": "no credit"}])
+
+    def test_without_a_meeting_under_way_the_page_says_how_it_went(self):
+        target = self.target(app.M_IDLE)
+        target._on_meeting_failed("20260731-090000", "no credit")
+        self.assertEqual(target.home_messages[app.MEETING], "Failed: no credit")
+
+
 if __name__ == "__main__":
     unittest.main()
