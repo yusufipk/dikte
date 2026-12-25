@@ -9,12 +9,18 @@ import os
 _lang = "en"
 
 
+def _system_language():
+    from PyQt6.QtCore import QLocale
+    languages = QLocale.system().uiLanguages()
+    return languages[0] if languages else ""
+
+
 def resolve(code):
-    """'auto' -> language guessed from the locale environment."""
+    """'auto' -> the locale environment's language, or else the system's."""
     if code in ("tr", "en"):
         return code
     env = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES")
-           or os.environ.get("LANG") or "")
+           or os.environ.get("LANG") or _system_language())
     return "tr" if env.lower().startswith("tr") else "en"
 
 
