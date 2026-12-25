@@ -7,6 +7,7 @@ Nord, Dracula, Classic dark and Classic light.
 """
 
 import datetime
+import html
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
@@ -339,6 +340,18 @@ class GlyphLabel(QLabel):
         super().showEvent(event)
 
 
+def plain_tip(text):
+    """`text` for a tooltip or a message box, shown as it is typed. Qt draws
+    what looks like markup in them as markup, and a file name, a program's
+    title or a server's answer can look like it, down to a picture it would go
+    and fetch. Text without a tag in it is left alone."""
+    text = str(text or "")
+    if "<" not in text:
+        return text
+    return ("<qt><div style='white-space:pre-wrap'>" + html.escape(text)
+            + "</div></qt>")
+
+
 class GlyphButton(QToolButton):
     """An icon-only tool button whose glyph follows the theme. The words are
     its tooltip and its accessible name."""
@@ -444,8 +457,8 @@ class Notice(QFrame):
 
     def set(self, text, tooltip=""):
         self.label.setText(text)
-        self.setToolTip(tooltip)
-        self.label.setToolTip(tooltip)
+        for part in (self, self.label):
+            part.setToolTip(plain_tip(tooltip))
         self.setAccessibleName(text)
         self.setVisible(bool(text))
 
@@ -865,7 +878,7 @@ class Chip(QLabel):
 
     def set(self, text, tooltip=""):
         self.full = text
-        self.setToolTip(tooltip or text)
+        self.setToolTip(plain_tip(tooltip or text))
         self.setAccessibleName(text)
         self._render()
 
@@ -904,7 +917,7 @@ class ChipRow(QWidget):
             self.set_chips(list(spec[0]), spec[1])
 
     def set_chips(self, chips, tooltip=""):
-        self.setToolTip(tooltip)
+        self.setToolTip(plain_tip(tooltip))
         spec = (tuple(chips), tooltip)
         if spec == self._spec:
             return
@@ -924,7 +937,7 @@ class ChipRow(QWidget):
                 button = QToolButton()
                 button.setObjectName("chiplink")
                 button.setText(text)
-                button.setToolTip(tip or tooltip)
+                button.setToolTip(plain_tip(tip or tooltip))
                 button.setAccessibleName(text)
                 button.setCursor(Qt.CursorShape.PointingHandCursor)
                 button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -945,7 +958,7 @@ class ChipRow(QWidget):
             chip = Chip(text, tip or tooltip, max_width=self.max_width)
             chip.setObjectName("chiptext")
             row.addWidget(chip)
-            holder.setToolTip(tip or tooltip)
+            holder.setToolTip(plain_tip(tip or tooltip))
             self.layout_.addWidget(holder)
             self.chips.append(chip)
         self.layout_.addStretch(1)
@@ -1908,7 +1921,7 @@ class FileName(QLabel):
 
     def setText(self, text):
         self._full = text or ""
-        self.setToolTip(self._full)
+        self.setToolTip(plain_tip(self._full))
         self.setAccessibleName(self._full)
         self._render()
 

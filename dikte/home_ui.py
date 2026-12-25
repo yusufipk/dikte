@@ -1737,7 +1737,7 @@ class HomeWindow(QWidget):
             self.profile_chip.setText(words)
             self._chip_up = None
         self._place_profile_chip()
-        self.profile_chip.setToolTip(tip)
+        self.profile_chip.setToolTip(widgets.plain_tip(tip))
         self.profile_chip.setAccessibleName(t("Profile for the next dictation: {profile}",
                                               profile=words))
 
