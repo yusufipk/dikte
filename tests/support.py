@@ -73,6 +73,14 @@ class DikteTest(unittest.TestCase):
 
     def setUp(self):
         super().setUp()
+        # The UI tests drive Qt with processEvents alone, and that never runs
+        # the deleteLater queue: Qt holds a deferred delete for an event loop
+        # at least as deep as the one that queued it, and no test here enters
+        # one. Every closed window a test leaves to deleteLater would pile up
+        # alive, timers still running, until a signal lands in a half-dead
+        # widget and takes the process down. Registered first, so it runs
+        # after the deleteLater cleanups have queued their deletions.
+        self.addCleanup(self._delete_deferred)
         self.root = tempfile.mkdtemp(prefix="dikte-test-")
         self.addCleanup(shutil.rmtree, self.root, True)
 
@@ -130,6 +138,15 @@ class DikteTest(unittest.TestCase):
         self.patch_attr(urllib.request, "urlopen", _no_network)
         # A request that can be stopped builds its own opener instead.
         self.patch_attr(urllib.request, "build_opener", _no_network)
+
+    @staticmethod
+    def _delete_deferred():
+        """Run the deleteLater queue, where a test made Qt widgets at all."""
+        widgets = sys.modules.get("PyQt6.QtWidgets")
+        app = widgets.QApplication.instance() if widgets else None
+        if app is not None:
+            from PyQt6.QtCore import QEvent
+            app.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
 
     # ---- helpers ---------------------------------------------------------
 
