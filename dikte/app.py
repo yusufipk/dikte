@@ -1591,7 +1591,9 @@ class Dikte:
             return
         self.overlay.show_done(t("Meeting recorded, writing it up…"), 4000)
 
-    def _on_meeting_progress(self, _base, message):
+    def _on_meeting_progress(self, base, message):
+        if self.meeting_state != M_IDLE and base != self.meeting_base:
+            return  # an older meeting's (see _minutes_over)
         self.meeting_message = message
         if self.state == IDLE and self.meeting_state == M_WORKING:
             self.tray.setToolTip(message)

@@ -585,8 +585,8 @@ class SetupDialog(QDialog):
 
     def _sync(self, *_):
         if self.route == "cloud":
-            key = self.key.text().strip()
-            known = bool(key or self._environment_key())
+            key = self.key.text().strip() or self._environment_key()
+            known = bool(key)
             # A key the service has just turned down would only fail again.
             self.go.setEnabled(known and (self.provider(), key) not in self._refused)
             self.test.setEnabled(not self._testing and known)
