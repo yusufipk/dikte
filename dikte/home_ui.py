@@ -716,6 +716,8 @@ class HomeWindow(QWidget):
         self._voice_since, self._voice_heard = None, False
         # Whether a running dictation leaves Latest text no room (_fit_latest).
         self._crowded = False
+        # Whether its card takes the height the page has left (_share_height).
+        self._card_fills = False
         self._meeting_was = "idle"
         self.setObjectName("home")
         self.setWindowTitle("Dikte")
@@ -859,6 +861,14 @@ class HomeWindow(QWidget):
         """A result card with the padding every card uses (widgets.card)."""
         return widgets.card(*items)
 
+    def _source_button(self):
+        button = _button(t("Change microphone"), self._change_microphone, "accent")
+        button.setToolTip(t("Opens Recording and pasting. The next recording uses the "
+                            "microphone chosen there."))
+        widgets.roomy(button)
+        button.hide()
+        return button
+
     def _capture_page(self):
         self.capture_status = _label("", "heading")
         # The level of what the microphone hears, under the clock, while it
@@ -969,6 +979,11 @@ class HomeWindow(QWidget):
         # Over the button, in the room the state has while something records:
         # neither the button nor the shortcut under it moves when one comes.
         self._capture_top.addWidget(self.capture_error, 2, 0, Qt.AlignmentFlag.AlignBottom)
+        # In the meter's place while no sound arrives: a meter that shows none
+        # says less than the way to another microphone.
+        self.capture_source = self._source_button()
+        self._capture_top.addWidget(self.capture_source, 2, 0, Qt.AlignmentFlag.AlignBottom
+                                    | Qt.AlignmentFlag.AlignHCenter)
         # A key the desktop does not have yet is installed from here
         # (_show_hint).
         self.setup_shortcut = _button("", self._set_up_shortcut, "accent")
@@ -1019,7 +1034,8 @@ class HomeWindow(QWidget):
         self.setup_button = self.setup_tiles[0]
 
         top = QHBoxLayout()
-        top.addWidget(_label(t("Latest text"), "section"))
+        self.latest_head = _label(t("Latest text"), "section")
+        top.addWidget(self.latest_head)
         top.addStretch(1)
         # A dictation that finished while the box held edits: said here, in
         # the title row, and shown only when asked for (_set_result).
@@ -1081,7 +1097,16 @@ class HomeWindow(QWidget):
         # As tall as its rows in every window: wide, it stands on the bottom
         # edge of the Recent column and the capture area gets the rest
         # (_share_height).
+        # Or, in one column, down to the bottom of the page, with what is left
+        # between the text and its actions.
         self.latest_card = self._card(top, self.latest_text, self.latest_warning, actions)
+        self.latest_card.layout().insertStretch(self.latest_card.layout().count() - 1, 1)
+        # That tall before the first text, it says so the way every other
+        # empty card does (_fit_latest).
+        self.latest_empty = widgets.EmptyState(
+            "doc", t("Your first transcript will appear here."), framed=False)
+        self.latest_empty.hide()
+        self.latest_card.layout().addWidget(self.latest_empty, 1000)
         # Only now: the card setting the box's margin is a change of text too.
         self.latest_text.textChanged.connect(self._latest_edited)
         widgets.roomy(self.copy_button, self.open_button, self.revert_button, self.original_button)
@@ -1215,7 +1240,11 @@ class HomeWindow(QWidget):
         middle.addWidget(sides_box, 1)
         middle.addStretch(0)
         live.addLayout(middle)
-        self.meeting_silence = _label("", "warning", True)
+        self.meeting_silence = widgets.Notice()
+        self.meeting_source = self.meeting_silence.add_action(
+            _button(t("Change source"), self._change_source, "link"))
+        self.meeting_source.setToolTip(t("Opens the meeting settings. The next recording uses "
+                                         "the source chosen there."))
         # Under the button, with its line kept while it says nothing: the
         # button must not move when a side falls silent.
         policy = self.meeting_silence.sizePolicy()
@@ -1224,7 +1253,12 @@ class HomeWindow(QWidget):
         self.meeting_silence.hide()
         live.addSpacing(10)
         live.addWidget(self.meeting_cancel, 0, Qt.AlignmentFlag.AlignHCenter)
-        live.addWidget(self.meeting_silence)
+        self.meeting_silence.setMaximumWidth(sides_box.maximumWidth())
+        quiet = QHBoxLayout()
+        quiet.addStretch(0)
+        quiet.addWidget(self.meeting_silence, 1)
+        quiet.addStretch(0)
+        live.addLayout(quiet)
         live.addStretch(1)
         # It shares the reader with the minutes: its height must not become
         # the reader's minimum, or the list above loses its rows while
@@ -1255,6 +1289,7 @@ class HomeWindow(QWidget):
         actions = self.settings.minutes_actions
         actions.insertWidget(actions.indexOf(self.settings.minutes_copy) + 1, self.minutes_open)
         self.settings.minutes_shown.connect(self._sync_minutes_open)
+        self.settings.minutes_split.arranged = lambda _wide: self._sync_minutes_open()
         self._sync_minutes_open()
         # With no meeting yet, the empty card has the button.
         self.settings.minutes_empty.button.clicked.connect(self._meeting)
@@ -1301,8 +1336,18 @@ class HomeWindow(QWidget):
             button.setMinimumWidth(widgets.PRIMARY_MIN)
         # Under the conversation, which grows downwards: the newest reply and
         # what to do next are at one end, and the buttons keep their place.
+        # The meter, or while no sound arrives the way to another microphone,
+        # in one place of one height: the buttons under it do not move.
+        self.ask_source = self._source_button()
+        self.ask_level = QWidget()
+        self.ask_level.setFixedSize(320, max(26, self.ask_source.sizeHint().height()))
+        level = QVBoxLayout(self.ask_level)
+        level.setContentsMargins(0, 0, 0, 0)
+        level.addWidget(self.ask_meter, 0, Qt.AlignmentFlag.AlignCenter)
+        level.addWidget(self.ask_source, 0, Qt.AlignmentFlag.AlignCenter)
+        self.ask_level.hide()
         header = self.ask_header = widgets.StateHeader(
-            self.ask_status, [self.ask_meter],
+            self.ask_status, [self.ask_level],
             [self.ask_pause, self.ask_action, self.ask_cancel, self.ask_new], mark=self.ask_dot)
         self.ask_error = widgets.StatusLine()
         self.ask_thread = ChatThread()
@@ -1549,7 +1594,8 @@ class HomeWindow(QWidget):
         thing to do while the one picked still waits for its minutes."""
         copy = self.settings.minutes_copy
         self.minutes_open.setEnabled(copy.isEnabled())
-        self.minutes_open.setVisible(not copy.isHidden())
+        # Beside the list the reader is as large as that window.
+        self.minutes_open.setVisible(not copy.isHidden() and not self.settings.minutes_split.wide)
         widgets.set_role(self.meeting_button,
                          "" if self.settings.minutes_waiting() else "primary")
 
@@ -1700,11 +1746,17 @@ class HomeWindow(QWidget):
         """Who gets the height the page does not need. Beside the Recent
         column the capture area does, centred in it, and the Latest text card
         ends where that column does. In one column it is left under the page,
-        except at first run and in a wide window with nothing dictated yet,
-        where the page sits a little above the middle."""
-        above, between, under = ((1, 1, 0) if beside
-                                 else (2, 0, 3) if single or getattr(self, "_first_run", False)
-                                 else (0, 0, 1))
+        except at first run, where the question stands in the middle, and in
+        a wide window with nothing dictated yet, where the page sits a little
+        above it. Everywhere else the card takes all of it and ends where the
+        cards of the other tabs do; the share under the page is for a card
+        that has made way."""
+        first_run = getattr(self, "_first_run", False)
+        above, between, under = ((1, 1, 0) if beside else (1, 0, 1) if first_run
+                                 else (2, 0, 3) if single else (0, 0, 1))
+        self._card_fills = not (beside or single or first_run)
+        self._dictation_layout.setStretchFactor(self.latest_card,
+                                                1000 if self._card_fills else 0)
         self._chip_corner.setVisible(beside)
         layout = self._dictation_layout
         for index, share in ((1, above), (layout.count() - 3, between),
@@ -1937,7 +1989,8 @@ class HomeWindow(QWidget):
             slot.setVisible(recording or busy)
         self.again_button.setEnabled(not app.recording)
         self.stop_button.setEnabled(not getattr(app, "stopping", False))
-        self.capture_meter.setVisible(recording)
+        self.capture_meter.setVisible(recording and not deaf)
+        self.capture_source.setVisible(recording and deaf)
         # Paused: the meter holds still in the paused colour, as the corner
         # indicator does, rather than looking like a live red capture.
         self.capture_meter.set_role("warn" if recording and app.paused else "rec")
@@ -2027,6 +2080,15 @@ class HomeWindow(QWidget):
             label.style().unpolish(label)
             label.style().polish(label)
 
+    @staticmethod
+    def _shape(button, live):
+        """The button that ends a recording, in the shape of the pills that
+        pause it and throw it away."""
+        if bool(button.property("live")) != live:
+            button.setProperty("live", live)
+            button.style().unpolish(button)
+            button.style().polish(button)
+
     def _keys(self):
         """The dictation shortcut as the keys printed on a keyboard."""
         return [part for part in self._shortcut_words().split(" + ") if part]
@@ -2093,6 +2155,11 @@ class HomeWindow(QWidget):
         window a long one scrolls in its box before the page has to."""
         try:
             editor = self.latest_text
+            empty = self._card_fills and not (self._shown_result or {}).get("text")
+            if self.latest_empty.isHidden() == empty:
+                self.latest_empty.setVisible(empty)
+                self.latest_head.setVisible(not empty)
+                editor.setVisible(not empty)
             text = editor.toPlainText() or editor.placeholderText()
             room = editor.viewport().width() - 2 * editor.document().documentMargin()
             metrics = editor.fontMetrics()
@@ -2116,15 +2183,17 @@ class HomeWindow(QWidget):
                 # Under the shortcut line, whether the card is there or not.
                 line = self._capture_line
                 top = line.mapTo(self._dictation_page, QPoint(0, line.height())).y() + PAGE_GAP
-                around = self.latest_card.sizeHint().height() - editor.height()
+                around = (self.latest_card.minimumSizeHint().height() if empty
+                          else self.latest_card.sizeHint().height() - editor.height())
                 room = area.viewport().height() - top - around - MARGIN
                 # A running dictation comes first: the card is whole or gone.
                 crowded = (self.controller.state in ("recording", "busy")
-                           and room < 2 * metrics.lineSpacing() + chrome)
+                           and room < (0 if empty else 2 * metrics.lineSpacing() + chrome))
                 if crowded != self._crowded:
                     self._crowded = crowded
                     self.latest_card.setVisible(not crowded)
-                cap = max(2 * metrics.lineSpacing() + chrome, min(room, 360))
+                cap = max(2 * metrics.lineSpacing() + chrome,
+                          room if self._card_fills else min(room, 360))
             # Whole lines: a cut one would look like the end of the text.
             cap = int((cap - chrome) // metrics.lineSpacing()) * metrics.lineSpacing() + chrome
             editor.setFixedHeight(int(max(metrics.lineSpacing() + chrome,
@@ -2185,7 +2254,10 @@ class HomeWindow(QWidget):
             if place == "over" and shown:
                 height += ends + gap
             notice = self.capture_error.notice.minimumSizeHint().height()
-            height = max(height, beside + gap + notice + NOTICE_GAP)
+            source = self.capture_source.sizeHint().height()
+            height = max(height, beside + gap + notice + NOTICE_GAP,
+                         height - self.capture_meter.height() - STATE_GAP + LINE_GAP
+                         + gap + source + NOTICE_GAP)
             if self._capture_strip.minimumHeight() != height:
                 self._capture_strip.setMinimumHeight(height)
             # The card under it was measured before the strip had this height.
@@ -2413,8 +2485,8 @@ class HomeWindow(QWidget):
         self.meeting_hint.setVisible(needs and not (recording or working or empty))
         self.meeting_progress.setVisible(working)
         silent = self._silent_sources() if recording else ""
-        self.meeting_silence.setText(silent)
-        self.meeting_silence.setVisible(bool(silent))
+        self.meeting_silence.set(silent)
+        self._shape(self.meeting_button, recording)
         self.meeting_button.setText(t("Stop and write up") if recording else t("Record a meeting") if ready else t("Set up transcription"))
         self.meeting_button.setToolTip(
             "" if recording else t("The minutes being written have to finish first.")
@@ -2437,11 +2509,14 @@ class HomeWindow(QWidget):
             message = ""
         self._say(self.meeting_error, message, failed=t("The meeting failed. {reason}"))
 
-    def _silent_sources(self):
+    def _quiet_sides(self):
         now = time.monotonic()
-        quiet = {key for key, when in self._heard_at.items() if now - when >= SILENT_SECONDS}
+        return {key for key, when in self._heard_at.items() if now - when >= SILENT_SECONDS}
+
+    def _silent_sources(self):
+        quiet = self._quiet_sides()
         if quiet == {"mine", "theirs"}:
-            return t("No sound from either side. Check the sources in Settings.")
+            return t("No sound from either side.")
         if "mine" in quiet:
             return t("No sound from the microphone.")
         if "theirs" in quiet:
@@ -2484,14 +2559,16 @@ class HomeWindow(QWidget):
                   self._change_assistant, "risk" if free else "whole"),
                  ("keyboard", shortcut or t("Assign shortcut"),
                   t("Shortcut: {shortcut}", shortcut=shortcut) if shortcut
-                  else t("No shortcut yet. Opens the Shortcuts settings."), self._assign_shortcut)]
-        if self._ask_wide:
-            # Room for who answers, too.
-            model = assistant_model(conf) or t("Model not selected")
-            who = assistant.display_name(conf)
-            name = widgets.model_label(model)
-            chips.insert(0, ("sparkle", name if name.startswith(who) else widgets.meta_line(who, name),
-                             widgets.meta_line(who, model), self._change_assistant))
+                  else t("No shortcut yet. Opens the Shortcuts settings."),
+                  self._assign_shortcut, "spare")]
+        # Who answers comes first, at every width; a small window leaves the
+        # shortcut out for it.
+        model = assistant_model(conf) or t("Model not selected")
+        who = assistant.display_name(conf)
+        name = widgets.model_label(model)
+        chips.insert(0, ("sparkle", name if small or name.startswith(who)
+                         else widgets.meta_line(who, name),
+                         widgets.meta_line(who, model), self._change_assistant))
         if provider in ("claude", "codex", "agy"):
             directory = assistant.working_dir(conf)
             # The folder's own name; the way to it is in the tooltip.
@@ -2520,9 +2597,12 @@ class HomeWindow(QWidget):
         self._warn(self.ask_status, recording and deaf)
         self.ask_dot.setVisible(recording and not app.paused)
         self._announce(self.ask_status, words)
-        self.ask_meter.setVisible(recording)
+        self.ask_level.setVisible(recording)
+        self.ask_meter.setVisible(recording and not deaf)
+        self.ask_source.setVisible(recording and deaf)
         self.ask_meter.set_role("warn" if recording and app.paused else "ask")
         available = self._assistant_available()
+        self._shape(self.ask_button, recording)
         self.ask_button.setText(t("Stop and send") if recording else t("Set up transcription") if not ready else t("Ask by voice") if available else t("Set up assistant"))
         self.ask_button.setEnabled(recording or (state == "idle" and not app.recording))
         self.ask_action.setCurrentWidget(self.ask_stop if busy else self.ask_button)
@@ -2557,7 +2637,7 @@ class HomeWindow(QWidget):
     def _chip_room(self):
         """How long the words on one chip of the assistant's row may be; the
         row cuts them shorter where there is less room than for all."""
-        return 260 if self._ask_wide else 190 if self.width() >= 600 else 78
+        return 260 if self._ask_wide else 190 if self.width() >= 600 else 96
 
     def _ask_stage(self, stage):
         """A stage of a request as a sentence: who is doing it where that is
@@ -2597,6 +2677,15 @@ class HomeWindow(QWidget):
 
     def _assign_shortcut(self):
         self._open_setup("shortcuts")
+
+    def _change_microphone(self):
+        self.settings.show_source("recording")
+        self.controller.open_settings()
+
+    def _change_source(self):
+        """The source of a meeting that brings nothing, or the first of two."""
+        self.settings.show_source("meeting", other="mine" not in self._quiet_sides())
+        self.controller.open_settings()
 
     def _change_assistant(self):
         self._open_setup("assistant")

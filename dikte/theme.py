@@ -281,6 +281,8 @@ QMenu::item { padding: 7px 14px 7px 10px; border-radius: 6px; }
 QMenu::item:selected { background: @border; }
 QMenu::item:disabled { color: @disabled_text; background: transparent; }
 QMenu::icon { padding-left: 8px; }
+QMenu::indicator { width: 16px; height: 16px; margin-left: 8px; }
+QMenu::indicator:checked { image: url("__ICONS__/tick@icon_suffix.svg"); }
 QMenu::separator { height: 1px; background: @border; margin: 4px 6px; }
 QToolTip { background: @surface; color: @text; border: 1px solid @accent; }
 QListWidget#nav {
@@ -397,10 +399,12 @@ QToolButton#pillDanger::menu-button {
 }
 QToolButton#pillDanger::menu-button:hover { background: @danger_tint; }
 QToolButton#pillDanger::menu-arrow { image: none; width: 0; height: 0; }
-/* In a row with ordinary buttons they have their shape. */
+/* In a row with ordinary buttons they have their height. */
 QPushButton#pill[plain="true"], QPushButton#pillDanger[plain="true"] {
-    border-radius: 7px; padding: 6px 10px; min-height: 18px;
+    border-radius: 16px; padding: 6px 10px; min-height: 18px;
 }
+/* What ends a recording has the shape of the buttons around it. */
+QPushButton#primary[live="true"] { border-radius: 16px; }
 QPushButton#pill:hover { background: @hover; }
 QPushButton#pillDanger:hover, QToolButton#pillDanger:hover { background: @danger_tint; }
 QPushButton#pill:focus { border: 2px solid @accent; }
@@ -472,8 +476,9 @@ def stylesheet(name=DEFAULT, body=None):
     """The stylesheet for theme `name`, its type scale built on `body` (the
     point size of the text it is applied to)."""
     colors = palette(name)
-    # The arrows and the tick are files, drawn in each theme's muted and
-    # accent_text colours; Nord's have no suffix.
+    # The arrows, the check of a box and the tick of a menu are files, drawn
+    # in each theme's muted, accent_text and text colours; Nord's have no
+    # suffix.
     suffix = f"-{name}" if name in PALETTES and name != "nord" else ""
     result = _sizes(_STYLE, body).replace("@icon_suffix", suffix)
     result = result.replace("@link_line", LINK_LINE.get(name, "none"))

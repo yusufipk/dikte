@@ -263,10 +263,16 @@ class DictionaryEditor(QWidget):
         for label, value in self.FILTERS:
             self.filter.addItem(t(label), value)
         self.filter.currentIndexChanged.connect(self._show)
-        # One way in, as on the profile list: a plus beside the search. Each
-        # row edits and deletes itself; the one action over all of them waits
+        # In a small window the search keeps room for a word, and the filter
+        # shows its choice shortened.
+        self.search.setMinimumWidth(150)
+        self.filter.setMinimumWidth(100)
+        self.filter.view().setMinimumWidth(self.filter.sizeHint().width())
+        widgets.ElidedCombo(self.filter)
+        # One way in, in the words it has before the first one too. Each row
+        # edits and deletes itself; the one action over all of them waits
         # under More.
-        self.add_button = widgets.GlyphButton("plus", t("Add…"))
+        self.add_button = widgets.GlyphAction("plus", t("Add a word"))
         self.add_button.clicked.connect(self._add)
         more = self.more_button = widgets.GlyphButton("more", t("More"))
         more.setObjectName("more")
@@ -277,7 +283,7 @@ class DictionaryEditor(QWidget):
         more.setMenu(menu)
         self.toolbar = QWidget()
         top = QHBoxLayout(self.toolbar)
-        top.setContentsMargins(*inset)
+        top.setContentsMargins(self.INSET, 6, self.INSET, 0)
         top.setSpacing(6)
         top.addWidget(self.search, 1)
         top.addWidget(self.filter)
@@ -293,6 +299,7 @@ class DictionaryEditor(QWidget):
         self.list = widgets.row_list(QListWidget(), lines=1, actions=(
             ("edit", t("Edit…"), self._edit_row),
             ("trash", t("Delete"), self._delete_row)), badges=False, inline=True)
+        self.list.itemDelegate().resting = True
         self.max_rows = self.MAX_ROWS
         self.list.setProperty("card", False)  # the box around it is the one frame
         self.list.setAccessibleName(t("Dictionary"))
@@ -1376,6 +1383,11 @@ class ProfilesEditor(QWidget):
             if (self.list.minimumHeight(), self.list.maximumHeight()) != (least, whole):
                 self.list.setMinimumHeight(least)
                 self.list.setMaximumHeight(whole)
+            # One width, so that the two fields end at one x as well.
+            reads = (self.find_button, self.read_site_button)
+            width = max(button.sizeHint().width() for button in reads)
+            for button in reads:
+                button.setMinimumWidth(width)
             self._fit_names(self.apps)
             self._fit_names(self.sites)
         except RuntimeError:

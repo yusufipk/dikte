@@ -3,6 +3,7 @@
 import datetime
 import itertools
 import os
+import time
 from types import SimpleNamespace
 from unittest import mock
 
@@ -928,6 +929,27 @@ class Setup(HomeFixture):
         self.assertFalse(stored["cleanup_enabled"])
         self.assertEqual(done, [True])
 
+    def test_without_a_key_its_field_leads_to_where_one_is_made(self):
+        from dikte import setup_ui
+        self.conf["openai_api_key"] = ""
+        self.settings._discard_changes()
+        with mock.patch.dict("os.environ", {"PATH": os.environ.get("PATH", "")}, clear=True):
+            dialog = setup_ui.SetupDialog(self.settings, "cloud")
+            self.addCleanup(dialog.deleteLater)
+            dialog.service.setCurrentIndex(dialog.service.findData("openai"))
+            dialog.key.clear()
+            dialog._sync()
+            self.assertTrue(dialog.test.isHidden())
+            self.assertFalse(dialog.get_key.isHidden())
+            dialog.key.setText("sk-test")
+            self.assertFalse(dialog.test.isHidden())
+            self.assertTrue(dialog.get_key.isHidden())
+            dialog.key.clear()
+            with mock.patch.object(dialog, "_environment_key", return_value="sk-env"):
+                dialog._sync()
+            self.assertFalse(dialog.test.isHidden())
+            self.assertTrue(dialog.test.isEnabled())
+
     def test_a_key_that_cleans_up_too_turns_cleanup_on_with_it(self):
         from dikte import setup_ui
         dialog = setup_ui.SetupDialog(self.settings, "cloud")
@@ -1484,6 +1506,21 @@ class FirstRun(HomeFixture):
         self.assertAlmostEqual(main.geometry().center().x(),
                                main.parentWidget().rect().center().x(), delta=1)
 
+    def test_the_question_stands_in_the_middle(self):
+        for size in ((640, 700), (1440, 900)):
+            with self.subTest(size=size):
+                self.window.resize(*size)
+                self.window.refresh()
+                self.settle(8)
+                page = self.window._dictation_page
+                shown = [item.widget() for item in map(
+                    self.window._dictation_layout.itemAt,
+                    range(self.window._dictation_layout.count()))
+                    if item.widget() and item.widget().isVisible()]
+                top = min(widget.geometry().top() for widget in shown)
+                bottom = max(widget.geometry().bottom() for widget in shown)
+                self.assertAlmostEqual(top, page.height() - bottom, delta=30)
+
     def test_the_invitation_says_what_the_key_waits_for(self):
         for state, words, offered in (
                 ("live", "in any program and start talking.", False),
@@ -1582,6 +1619,17 @@ class EmptyLists(HomeFixture):
 
 
 class Minutes(HomeFixture):
+    def test_the_way_to_a_window_is_there_while_the_reader_is_small(self):
+        self.save_meeting()
+        self.window.show_mode("meeting")
+        for width, offered in ((640, True), (1440, False), (640, True)):
+            with self.subTest(width=width):
+                self.window.resize(width, 800)
+                self.settle(8)
+                self.settings.minutes_list.setCurrentRow(0)
+                self.settle()
+                self.assertEqual(self.window.minutes_open.isHidden(), not offered)
+
     def open(self):
         self.save_meeting()
         self.window.show_mode("meeting")
@@ -1697,7 +1745,8 @@ class Minutes(HomeFixture):
         self.assertFalse(self.window.meeting_hint.isVisible())
         # Where the minutes will be, over the bar; the title goes on counting.
         self.assertRegex(self.window.meeting_stage.text(), r"\d s$")
-        self.assertEqual(self.window.meeting_status.text(), "1 meeting")
+        # As many as the list shows, the one being written included.
+        self.assertEqual(self.window.meeting_status.text(), "2 meetings")
         self.settings.minutes_list.setCurrentRow(1)
         self.window.refresh()
         self.assertRegex(self.window.meeting_status.text(), r"\d s$")
@@ -1826,6 +1875,31 @@ class Minutes(HomeFixture):
         self.controller.discarded_meeting = lambda: False
         window.refresh()
         self.assertFalse(window.meeting_error.isVisible())
+
+
+class LatestCard(HomeFixture):
+    """In one column the card ends where the cards of the other tabs do."""
+
+    def bottom_gap(self):
+        card = self.window.latest_card
+        return self.window.height() - card.mapTo(self.window, card.rect().bottomLeft()).y() - 1
+
+    def test_the_card_goes_down_to_the_margin_and_is_never_blank(self):
+        window = self.window
+        for size in ((640, 580), (720, 900)):
+            with self.subTest(size=size):
+                window._set_result({}, {})
+                window.resize(*size)
+                self.settle(8)
+                self.assertTrue(window.latest_empty.isVisible())
+                self.assertFalse(window.latest_text.isVisible())
+                empty = self.bottom_gap()
+                window._set_result({"text": "Words.", "ts": "2026-11-08 10:00:00"}, {})
+                self.settle(8)
+                self.assertFalse(window.latest_empty.isVisible())
+                self.assertTrue(window.latest_text.isVisible())
+                self.assertEqual(self.bottom_gap(), empty)
+                self.assertLessEqual(empty, home_ui.MARGIN + 2)
 
 
 class CaptureStrip(HomeFixture):
@@ -2124,8 +2198,8 @@ class AssistantLayout(HomeFixture):
             self.window.resize(440, 580)
             self.settle()
             self.window.refresh()
-            chip = self.window.ask_scope.chips[0]
-            self.assertEqual(self.window.ask_scope._spec[0][0][0], glyph)
+            chip = self.window.ask_scope.chips[1]
+            self.assertEqual(self.window.ask_scope._spec[0][1][0], glyph)
             self.assertEqual(chip.full, words)
             self.assertEqual(chip.text(), words)  # nothing cut off
             self.assertEqual(chip.property("risk"), glyph == "warning")
@@ -2166,12 +2240,13 @@ class AssistantLayout(HomeFixture):
         self.conf["assistant_provider"] = "claude"
         window.show_mode("ask")
         window.refresh()
-        narrow = len(window.ask_scope.chips)
+        # Who answers comes first at every width, with the same parts after it.
+        narrow = [chip.toolTip() for chip in window.ask_scope.chips]
+        self.assertIn("Claude", narrow[0])
         window.resize(1440, 800)
         self.settle()
         chips = window.ask_scope.chips
-        # Wide, the model as well.
-        self.assertEqual(len(chips), narrow + 1)
+        self.assertEqual([chip.toolTip() for chip in chips], narrow)
         self.assertIn("Claude", chips[0].text())
         for chip, page in zip(chips, ("assistant", "assistant", "shortcuts", "assistant")):
             self.settings.show_page("general")
@@ -2340,16 +2415,25 @@ class RoomInTheWindow(HomeFixture):
         folder.mkdir(parents=True, exist_ok=True)
         self.conf["assistant_dir"] = str(folder)
         self.window.show_mode("ask")
-        self.window.resize(820, 640)
+        self.window.resize(1440, 800)
         self.window.refresh()
         self.settle()
-        for chip in self.window.ask_scope.chips:
-            self.assertEqual(chip.text(), chip.full)
         row = self.window.ask_scope
-        permission, _shortcut, last = row.chips
-        row.resize(row.width() - 240, row.height())
-        self.assertEqual(permission.text(), permission.full)
+        row.setMaximumWidth(2000)  # its page stops it before that
+        row.resize(2000, row.height())
+        for chip in row.chips:
+            self.assertEqual(chip.text(), chip.full)
+        _model, permission, shortcut, last = row.chips
+        whole = sum(chip.sizeHint().width() + widgets.CHIP_GAP for chip in row.chips)
+        row.resize(whole - 60, row.height())
+        self.assertFalse(shortcut.isHidden())
         self.assertNotEqual(last.text(), last.full)
+        self.assertEqual(permission.text(), permission.full)
+        # Then the shortcut goes: the page its chip opens has a tab of its own.
+        row.resize(420, row.height())
+        self.assertTrue(shortcut.isHidden())
+        self.assertFalse(last.isHidden())
+        self.assertEqual(permission.text(), permission.full)
 
     def test_a_meeting_shows_a_steady_dot_while_it_records(self):
         self.window.show_mode("meeting")
@@ -2393,6 +2477,63 @@ class SilentMicrophone(HomeFixture):
                 setattr(self.controller, kind, "idle")
                 self.controller.recording = False
                 self.window.refresh()
+
+    def test_silence_puts_the_way_to_another_microphone_in_the_meters_place(self):
+        window, settings = self.window, self.settings
+        for width in (640, 1440):
+            for kind, mode, meter, source, button in (
+                    ("state", "dictation", window.capture_meter, window.capture_source,
+                     window.capture_button),
+                    ("ask_state", "ask", window.ask_meter, window.ask_source, window.ask_button)):
+                with self.subTest(mode=mode, width=width):
+                    window.resize(width, 700)
+                    window.show_mode(mode)
+                    self.controller.overlay = self.controller.ask_overlay = SimpleNamespace(
+                        levels=[0.5] * 30, levels2=())
+                    setattr(self.controller, kind, "recording")
+                    self.controller.recording = True
+                    window.refresh()
+                    self.settle()
+                    self.assertTrue(meter.isVisible())
+                    self.assertFalse(source.isVisible())
+                    place = button.mapTo(window, QPoint(0, 0))
+                    self.record(kind, [0.0] * 30)
+                    self.settle()
+                    self.assertFalse(meter.isVisible())
+                    self.assertTrue(source.isVisible())
+                    self.assertEqual(button.mapTo(window, QPoint(0, 0)), place)
+                    self.controller.open_settings.reset_mock()
+                    with mock.patch.object(settings.mic, "setFocus") as focus:
+                        source.click()
+                    self.assertEqual(settings.current_page(), "recording")
+                    focus.assert_called_once()
+                    self.controller.open_settings.assert_called_once_with()
+                    setattr(self.controller, kind, "idle")
+                    self.controller.recording = False
+                    window.refresh()
+                    self.assertFalse(source.isVisible())
+
+    def test_a_silent_side_of_a_meeting_leads_to_its_own_source(self):
+        window, settings = self.window, self.settings
+        self.controller.overlay = SimpleNamespace(levels=[0.5] * 22, levels2=[0.5] * 22)
+        window.show_mode("meeting")
+        self.controller.meeting_state = "recording"
+        window.refresh()
+        window._feed_meters()
+        self.assertEqual(window.meeting_silence.text(), "")
+        now = time.monotonic()
+        for quiet, box in ((("mine",), settings.meeting_mic),
+                           (("theirs",), settings.meeting_system),
+                           (("mine", "theirs"), settings.meeting_mic)):
+            with self.subTest(quiet=quiet):
+                window._heard_at = {side: now - 60 if side in quiet else now
+                                    for side in ("mine", "theirs")}
+                window.refresh()
+                self.assertTrue(window.meeting_silence.text())
+                with mock.patch.object(box, "setFocus") as focus:
+                    window.meeting_source.click()
+                self.assertEqual(settings.current_page(), "meeting")
+                focus.assert_called_once()
 
     def test_the_next_recording_starts_out_as_heard(self):
         self.record("state", [0.0] * 30)
@@ -2495,6 +2636,41 @@ class FilePage(HomeFixture):
         self.assertFalse(pane.isVisible())
 
 
+    def test_a_run_is_read_before_the_button_that_stops_it(self):
+        settings = self.settings
+        self.window.show_mode("file")
+        settings._use_file("/tmp/talk.m4a")
+        with mock.patch.object(settings.transcriber, "start"):
+            settings._run_file()
+        settings._on_file_progress("Transcribing chunk 2/5…")
+        settings._on_file_step(1, 5)
+        for width in (460, 720, 1440):
+            with self.subTest(width=width):
+                self.window.resize(width, 700)
+                self.settle(10)
+                bar, stop = settings.file_progress, settings.file_stop
+                self.assertTrue(bar.isVisible())
+                self.assertGreater(stop.mapTo(self.window, QPoint(0, 0)).x(),
+                                   bar.mapTo(self.window, QPoint(bar.width(), 0)).x())
+                # On one line: the run does not push the card taller.
+                self.assertLess(abs(settings.file_status.mapTo(self.window, QPoint(0, 0)).y()
+                                    - stop.mapTo(self.window, QPoint(0, 0)).y()), stop.height())
+        self.assertEqual(settings.file_status.objectName(), "muted")
+        settings._on_file_failed("No answer for 60 s.")
+        self.assertEqual(settings.file_status.objectName(), "danger")
+        settings._file_say("")
+        self.assertEqual(settings.file_status.objectName(), "muted")
+
+    def test_subtitle_lines_are_broken_only_where_there_are_times(self):
+        settings = self.settings
+        for ticked in (True, False):
+            self.conf["file_timestamps"] = ticked
+            settings._load()
+            self.assertEqual(settings.file_wrap.isEnabled(), ticked)
+        settings.file_timestamps.setChecked(True)
+        self.assertTrue(settings.file_wrap.isEnabled())
+
+
 class RefusedKey(HomeFixture):
     def test_a_refused_key_is_not_saved_until_something_changes(self):
         from dikte import setup_ui
@@ -2569,6 +2745,8 @@ class Contrast(DikteTest):
             with self.subTest(theme=name):
                 selected = widgets.mix(colors["surface"], colors["accent"], 0.14)
                 self.assertGreaterEqual(self.ratio(colors["text"], selected), 4.5)
+                tag = widgets.mix(colors["surface"], colors["accent"], widgets.PICKED_TAG)
+                self.assertGreaterEqual(self.ratio(colors["text"], tag), 4.5)
                 self.assertGreaterEqual(self.ratio(colors["accent_text"], colors["accent"]), 4.5)
                 self.assertGreaterEqual(self.ratio(colors["muted"], colors["surface"]), 4.5)
                 for fill in ("tint", "warn_tint", "danger_tint"):

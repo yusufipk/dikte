@@ -75,6 +75,8 @@ GROUP_GAP = 14
 PRIMARY_MIN = 140
 # How wide the vertical scroll bar is (theme: QScrollBar:vertical).
 SCROLL_BAR = 14
+# How much accent a row's tag has while its row is the selected one.
+PICKED_TAG = 0.36
 # The margin inside every dialog.
 DIALOG_PAD = 20
 
@@ -1544,13 +1546,15 @@ class Chip(QLabel):
 class ChipButton(QToolButton):
     """A chip that opens the settings it names: an arrow at its right end
     tells it from one that only says something. `role` "whole" is one whose
-    words are never cut, and "risk" one that is a warning as well."""
+    words are never cut, "risk" one that is a warning as well, and "spare" one
+    that a row too short for all of them leaves out."""
 
     ARROW = 12
 
     def __init__(self, name, text, role="", parent=None):
         super().__init__(parent)
         self.full, self.role = text, role
+        self.kept = role in ("whole", "risk")
         self.setObjectName("chiplink")
         self.setProperty("opens", True)
         self.setProperty("risk", role == "risk")
@@ -1594,8 +1598,9 @@ class ChipRow(QWidget):
     the row's own tooltip holds the details. A fact is plain muted text; one
     with a callback is a small button with an edge that opens where it is
     chosen: a status and an action must not look alike. Where the row is too
-    narrow for all of them the last button loses its end first, then the one
-    before it, and one with a role (ChipButton) never does."""
+    narrow for all of them the last button loses its end first; a "spare" one
+    goes where that is not enough, and then the ones before it lose theirs.
+    One that is "whole" or a "risk" (ChipButton) never does."""
 
     # The least of a button's words that still says something.
     LEAST = 24
@@ -1631,7 +1636,7 @@ class ChipRow(QWidget):
         buttons = [chip for chip in self.chips if isinstance(chip, ChipButton)]
         if not buttons:
             return
-        rooms = {chip: chip.words() if chip.role else min(chip.words(), self.max_width)
+        rooms = {chip: chip.words() if chip.kept else min(chip.words(), self.max_width)
                  for chip in buttons}
         margins = self.layout_.contentsMargins()
         over = -(self.width() - margins.left() - margins.right())
@@ -1639,11 +1644,20 @@ class ChipRow(QWidget):
             chip.cut_to(room)
             over += chip.sizeHint().width() + CHIP_GAP
         over -= CHIP_GAP
+        give = {chip: 0 if chip.kept else max(0, room - self.LEAST)
+                for chip, room in rooms.items()}
+        for number, chip in enumerate(buttons):
+            if chip.role == "spare":
+                gone = over > sum(give[later] for later in buttons[number + 1:])
+                chip.setHidden(gone)
+                if gone:
+                    over -= chip.sizeHint().width() + CHIP_GAP
+                    give[chip] = 0
         for chip in reversed(buttons):
             if over <= 0:
                 break
-            if not chip.role:
-                less = min(over, max(0, rooms[chip] - self.LEAST))
+            if give[chip]:
+                less = min(over, give[chip])
                 chip.cut_to(rooms[chip] - less)
                 over -= less
 
@@ -2087,6 +2101,9 @@ class RowDelegate(QStyledItemDelegate):
         self.badges = badges
         self.inline = inline
         self.low = low
+        # Whether every row shows its actions, muted, and not only the one
+        # under the pointer: for a list that says nothing else about them.
+        self.resting = False
         # What a search looks for: marked wherever a row says it.
         self.needle = ""
         if self.slots:
@@ -2292,11 +2309,12 @@ class RowDelegate(QStyledItemDelegate):
                                glyph_pixmap("check", colors["accent"], mark))
         if flash:
             self._paint_flash(painter, rect, flash, option, colors, selected)
-        elif acting:
+        elif acting or self.resting:
             actions = self.actions_for(index)
             for spot, (name, _tip, _callback) in zip(self.action_rects(rect, actions), actions):
                 icon = 16
-                tone = (colors["danger"] if name == "trash"
+                tone = (colors["muted"] if not acting
+                        else colors["danger"] if name == "trash"
                         else colors["accent"] if name == "check"
                         else colors["text"] if selected else colors["muted"])
                 painter.drawPixmap(QRect(spot.center().x() - icon // 2 + 1,
@@ -2307,7 +2325,8 @@ class RowDelegate(QStyledItemDelegate):
         width = self._text_width(rect.width(), index, bool(flash))
         meta_metrics, body_metrics = QFontMetrics(meta), QFontMetrics(body)
         if self.inline:
-            self._paint_inline(painter, index, rect, left, body, meta, colors, acting, selected)
+            self._paint_inline(painter, index, rect, left, body, meta, colors,
+                               acting or self.resting, selected)
             painter.restore()
             return
         lines = self._body_lines(index.data(BODY_ROLE) or "", body_metrics,
@@ -2339,10 +2358,6 @@ class RowDelegate(QStyledItemDelegate):
             width -= (self._pill_size(option.font, flash)[0] if flash else
                       len(self.actions_for(index)) * (self.ACTION + 4)) + 4
         if isinstance(said, list):
-            if not acting and self.slots:
-                # One line whatever its width, so it may use the actions'
-                # place while they are not there.
-                width += len(self.actions_for(index)) * (self.ACTION + 4)
             said = fitting(said, meta_metrics, width)
         said = meta_metrics.elidedText(said, Qt.TextElideMode.ElideRight, width)
         place = QRect(left, y + 3, width, meta_metrics.height())
@@ -2400,13 +2415,18 @@ class RowDelegate(QStyledItemDelegate):
             wide, tall = metrics.horizontalAdvance(tag) + 14, metrics.height() + 2
             pill = QRectF(right - wide, rect.center().y() - tall / 2 + 0.5, wide, tall)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(colors["tint"]))
+            # A step over the selected row's own wash.
+            painter.setBrush(QColor(mix(colors["surface"], colors["accent"], PICKED_TAG)
+                                    if selected else colors["tint"]))
             painter.drawRoundedRect(pill, tall / 2, tall / 2)
             painter.setFont(font)
             painter.setPen(QColor(colors["text"]))
             painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, tag)
             right = int(pill.left()) - 10
         extra = index.data(META_ROLE) or ""
+        if isinstance(extra, list) and not acting:
+            # What a row lists does not change when it is picked.
+            right -= self._trailing(index)
         # By the list's own width: a scroll bar must not move the column away
         # from the heading over it.
         column = left + int((self.view.width() - 2 * (self.PAD_H + 2)) * self.COLUMN)

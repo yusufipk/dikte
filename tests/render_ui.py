@@ -254,6 +254,7 @@ def home_screens(app):
     home._voice_since = time.monotonic() - 9
     home._feed_meters()
     yield "dictation-silent", home, HOME
+    yield "dictation-silent-narrow", home, NARROW
     app.indicator.levels = wave(0.4)
     home._feed_meters()
     controller.paused = True
@@ -305,6 +306,10 @@ def home_screens(app):
     settings._on_file_progress(t("Transcribing chunk {index}/{count}…", index=2, count=5))
     settings._on_file_step(1, 5)
     yield "file-busy", home, HOME
+    yield "file-busy-narrow", home, NARROW
+    settings._on_file_failed(t("No answer for {seconds} s.", seconds=60))
+    yield "file-failed", home, HOME
+    yield "file-failed-narrow", home, NARROW
     settings._on_file_progress(t("Saved: {path}", path="podcast-bölüm-12.txt, podcast-bölüm-12.srt"))
     settings._on_file_finished(samples.FILE_TRANSCRIPT, [(0.0, 5.0, "")])
     yield "file", home, (620, 640)
@@ -326,6 +331,12 @@ def home_screens(app):
     home._feed_meters()
     yield "meeting-recording", home, HOME
     yield "meeting-recording-wide", home, DESKTOP
+    home._heard_at["mine"] = time.monotonic() - 9
+    app.indicator.levels = [0.0] * overlay.BARS
+    home._feed_meters()
+    yield "meeting-silent", home, HOME
+    yield "meeting-silent-narrow", home, NARROW
+    app.indicator.levels = wave(0.4)
     controller.meeting_state, controller.recording = "working", False
     controller.meeting_message = t("Writing the meeting up…")
     home._meeting_since = time.monotonic() - 12
@@ -407,6 +418,8 @@ def empty_screens(app):
     app.settings.shortcuts_changed.emit()
     app.settings.show_page("editing")
     yield "settings-editing-empty", app.settings, (940, None)
+    app.settings.show_page("api")
+    yield "settings-api-no-key", app.settings, SETTINGS
     app.settings.show_page("profiles")
     yield "settings-profiles-empty", app.settings, (940, None)
 
@@ -477,6 +490,10 @@ def settings_screens(app):
         yield "settings-shortcuts-install", settings, SETTINGS
     app.conf[pause.setting] = ""
     settings._discard_changes()
+    settings.show_page("editing")
+    settings.dictionary_editor.list.setCurrentRow(2)
+    yield "settings-editing-picked", settings, SETTINGS
+    settings.dictionary_editor.list.setCurrentRow(-1)
     settings.show_page("profiles")
     settings.profiles_editor.select(1)
     settings.resize(720, 640)

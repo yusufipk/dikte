@@ -31,6 +31,12 @@ class Dictionary(DikteTest):
         self.assertEqual(self.terms(editor), ["Paraşüt", "OpenFrame"])
         self.assertEqual(editor.list.count(), 2)
 
+    def test_the_ways_in_are_on_show(self):
+        editor = self.editor(self.config(transcribe_prompt="Paraşüt, OpenFrame"))
+        self.assertEqual(editor.add_button.text(), "Add a word")
+        # Each row shows that it can be edited, before the pointer finds it.
+        self.assertTrue(editor.list.itemDelegate().resting)
+
     def test_add_edit_delete(self):
         editor = self.editor(self.config())
         self.assertTrue(editor.add_entry("kube control", "kubectl"))
@@ -589,6 +595,35 @@ class ProfilesLayout(DikteTest):
             self.assertLess(column.indexOf(editor.split), column.indexOf(editor.matching))
             self.assertTrue(editor.split.isAncestorOf(editor.writing))
             self.assertTrue(editor.rules_disclosure.button.isHidden())
+
+    def test_a_row_lists_as_much_picked_as_not(self):
+        editor = self.editor(self.config(profiles=[
+            {"name": "Mail", "apps": ["thunderbird", "kmail", "evolution", "geary"]}]))
+        editor.resize(500, 700)
+        editor.show()
+        self.addCleanup(editor.hide)
+        rooms = []
+        for row in (0, 1):
+            editor.list.setCurrentRow(row)
+            for _ in range(5):
+                _app.processEvents()
+            with mock.patch.object(widgets, "fitting", side_effect=widgets.fitting) as fitting:
+                editor.list.grab()
+            rooms.append({call.args[2] for call in fitting.call_args_list})
+        self.assertTrue(rooms[0])
+        self.assertEqual(rooms[0], rooms[1])
+
+    def test_the_fields_for_programs_and_sites_end_together(self):
+        editor = self.editor(self.config(profiles=[{"name": "Mail"}]))
+        editor.resize(700, 700)
+        editor.show()
+        self.addCleanup(editor.hide)
+        for _ in range(5):
+            _app.processEvents()
+        self.assertEqual(editor.find_button.minimumWidth(),
+                         editor.read_site_button.minimumWidth())
+        self.assertGreaterEqual(editor.find_button.minimumWidth(), max(
+            editor.find_button.sizeHint().width(), editor.read_site_button.sizeHint().width()))
 
     def test_side_by_side_the_list_lines_up_with_the_editor(self):
         editor = self.editor(self.config(profiles=[{"name": "Mail"}]))

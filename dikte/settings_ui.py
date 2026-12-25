@@ -48,6 +48,7 @@ from . import widgets
 from . import worker
 from .filetranscribe import FileTranscriber
 from .i18n import t
+from .setup_ui import KEY_PAGES
 from . import theme
 
 UI_LANGUAGES = [("Automatic (system)", "auto"), ("Turkish", "tr"), ("English", "en")]
@@ -1448,6 +1449,7 @@ class SettingsWindow(QDialog):
         self._preset_widgets = {}
         self._key_fields = {}
         self._testers = {}
+        self._key_links = {}
         self._testing = set()
         self._shown_provider = ""
         # What _save compares against to know a rebuild is due.
@@ -2343,7 +2345,7 @@ class SettingsWindow(QDialog):
         key_column = QVBoxLayout(key_holder)
         key_column.setContentsMargins(0, 0, 0, 0)
         key_column.setSpacing(4)
-        key_column.addWidget(self._row(key, test))
+        key_column.addWidget(self._row(key, self._test_or_get(f"preset:{role}", test)))
         key_column.addWidget(answer)
         self._testers[f"preset:{role}"] = (test, answer)
         url = QLineEdit()
@@ -2820,6 +2822,13 @@ class SettingsWindow(QDialog):
         if field is not None:
             field.setFocus(Qt.FocusReason.OtherFocusReason)
 
+    def show_source(self, page, other=False):
+        """The box the microphone of a dictation is chosen in, or the one of a
+        meeting (`other`: what the far end is recorded from)."""
+        box = (self.mic if page == "recording"
+               else self.meeting_system if other else self.meeting_mic)
+        self._go_to(page, box, field=box)
+
     def show_minutes_model(self):
         """What a meeting that failed for its account is sent to: the key it
         was refused with, or where the model is chosen. Returns the page."""
@@ -3228,10 +3237,10 @@ class SettingsWindow(QDialog):
         self.meeting_system.addItem(t("This computer's sound output"), "")
         for name, desc in audio.list_monitors():
             self.meeting_system.addItem(desc, name)
-        sources_form.addRow(t("The other participants"), self.meeting_system)
-
+        # What belongs to this box stands under it.
+        notes = []
         if audio.sound() is audio.COREAUDIO:
-            sources_form.addRow("", _with_info(
+            notes.append(_with_info(
                 _note(t("Needs BlackHole or Loopback on macOS.")),
                 t("macOS does not offer what the speakers are playing as something "
                   "to record. Install BlackHole or Loopback, send the meeting's "
@@ -3241,17 +3250,19 @@ class SettingsWindow(QDialog):
             # captures what the speakers are playing, and there is no driver to
             # install that would put an entry in the list above. Left unsaid,
             # the box is simply empty and the Record button fails at the press.
-            sources_form.addRow("", widgets.Notice(
+            notes.append(widgets.Notice(
                 t("Meetings cannot be recorded on this system."),
                 t("This system offers nothing that records what the speakers are "
                   "playing, so a meeting cannot be recorded on it. Dictation and "
                   "transcribing a file are unaffected.")))
 
-        sources_form.addRow("", _with_info(
+        notes.append(_with_info(
             _note(t("Wear headphones if you can.")),
             t("Through speakers your microphone hears the other side as well, "
               "and although a line that lands on both channels at once is "
               "dropped again, the repair is never as clean as not needing it.")))
+        sources_form.addRow(t("The other participants"),
+                            widgets.under(self.meeting_system, *notes))
 
         self.meeting_language = QComboBox()
         self.meeting_language.addItem(t("Same as dictation"), "")
@@ -3288,9 +3299,9 @@ class SettingsWindow(QDialog):
             "only when the conversation itself makes clear who was speaking."
         )
         self.meeting_participants.setToolTip(people_tip)
-        people_form.addRow(t("Expected"), self.meeting_participants)
-        people_form.addRow("", _with_info(
-            _note(t("Names help the spelling and the minutes.")), people_tip))
+        people_form.addRow(t("Expected"), widgets.under(
+            self.meeting_participants,
+            _with_info(_note(t("Names help the spelling and the minutes.")), people_tip)))
 
         people.inside.setStretch(0, 1)
         people.inside.setStretch(1, 0)
@@ -3592,8 +3603,12 @@ class SettingsWindow(QDialog):
         )
         choices.addWidget(self.file_wrap)
 
-        # Transcribe and Stop take turns in one place: only the one that can
-        # be pressed is there.
+        # Subtitles are made from the times, so without them there is no line
+        # to break; a transcript that has its own can still be saved as some.
+        self.file_timestamps.toggled.connect(self._sync_file_wrap)
+
+        # Transcribe and Stop take turns: only the one that can be pressed is
+        # there.
         self.file_run = QPushButton(t("Transcribe"))
         self.file_run.setObjectName("primary")
         self.file_run.clicked.connect(self._run_file)
@@ -3606,18 +3621,28 @@ class SettingsWindow(QDialog):
         self.file_stop.setMinimumWidth(widgets.PRIMARY_MIN)
         run_row = QHBoxLayout()
         run_row.setContentsMargins(0, 6, 0, 0)
-        run_row.setSpacing(widgets.BUTTON_GAP)
-        run_row.addWidget(self.file_run)
-        run_row.addWidget(self.file_stop)
-        run_row.addStretch(1)
-        layout.addLayout(run_row)
-
+        run_row.setSpacing(widgets.GROUP_GAP)
         self.file_status = QLabel("")
         self.file_status.setTextFormat(Qt.TextFormat.PlainText)
         self.file_status.setObjectName("muted")
         self.file_status.setWordWrap(True)
         self.file_status.hide()
-        layout.addWidget(self.file_status)
+        self.file_progress = QProgressBar()
+        self.file_progress.setTextVisible(False)
+        self.file_progress.setFixedHeight(6)
+        self.file_progress.setAccessibleName(t("Progress"))
+        self.file_progress.hide()
+        # How a run goes on is read before the button that stops it.
+        going = QVBoxLayout()
+        going.setSpacing(6)
+        going.addStretch(1)
+        going.addWidget(self.file_status)
+        going.addWidget(self.file_progress)
+        going.addStretch(1)
+        run_row.addWidget(self.file_run, 0, Qt.AlignmentFlag.AlignVCenter)
+        run_row.addLayout(going, 1)
+        run_row.addWidget(self.file_stop, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addLayout(run_row)
         # Where the finished text went, and the way there.
         self.file_saved = widgets.Notice(tone="success")
         self.file_folder = ""
@@ -3629,12 +3654,6 @@ class SettingsWindow(QDialog):
             QUrl.fromLocalFile(self.file_folder)))
         self.file_saved.add_action(open_folder)
         layout.addWidget(self.file_saved)
-        self.file_progress = QProgressBar()
-        self.file_progress.setTextVisible(False)
-        self.file_progress.setFixedHeight(6)
-        self.file_progress.setAccessibleName(t("Progress"))
-        self.file_progress.hide()
-        layout.addWidget(self.file_progress)
 
         self.file_output = QPlainTextEdit()
         self.file_output.document().setDocumentMargin(0)
@@ -3708,6 +3727,10 @@ class SettingsWindow(QDialog):
         widgets.stand_high(self.file_column, not shown)
         self._hold_file_card()
 
+    def _sync_file_wrap(self, *_):
+        self.file_wrap.setEnabled(self.file_timestamps.isChecked()
+                                  or bool(getattr(self, "file_segments", None)))
+
     def _hold_file_card(self):
         """Until there is text the card stands where the one that asks for a
         file stood: it is shorter with a file in it, and its top edge would
@@ -3725,6 +3748,7 @@ class SettingsWindow(QDialog):
 
     def _set_srt(self, available):
         """Offer the subtitles only when the transcript has times to give them."""
+        self._sync_file_wrap()
         self.file_save_srt.setEnabled(available)
         self.file_save_srt.setVisible(available)
 
@@ -4078,7 +4102,7 @@ class SettingsWindow(QDialog):
         column.setSpacing(4)
         if above is not None:
             column.addWidget(above)
-        column.addWidget(self._row(field, button))
+        column.addWidget(self._row(field, self._test_or_get(provider, button)))
         column.addWidget(answer)
         home = QWidget()
         row = QHBoxLayout(home)
@@ -4101,6 +4125,34 @@ class SettingsWindow(QDialog):
         self._key_homes[provider] = (home, slot)
         self._sync_test(provider)
         return field
+
+    def _test_or_get(self, provider, test):
+        """The place after a key field: Test, or while there is no key to try,
+        the way to the page the service hands its keys out on (_sync_test)."""
+        get = QPushButton(t("Get a key"))
+        get.setObjectName("link")
+        get.setCursor(Qt.CursorShape.PointingHandCursor)
+        get.setAutoDefault(False)
+        get.setToolTip(t("Opens the service's key page in your browser."))
+        get.clicked.connect(lambda: QDesktopServices.openUrl(
+            QUrl(KEY_PAGES[self._key_service(provider)])))
+        get.hide()
+        self._key_links[provider] = get
+        slot = QWidget()
+        turns = QHBoxLayout(slot)
+        turns.setContentsMargins(0, 0, 0, 0)
+        for button in (test, get):
+            button.setProperty("trailing", True)
+            turns.addWidget(button)
+        slot.setProperty("turns", True)
+        return slot
+
+    def _key_service(self, provider):
+        """The service a key belongs to: `provider`, or the preset shown."""
+        if provider.startswith("preset:"):
+            rows = self._preset_widgets[provider.split(":", 1)[1]]
+            return rows["preset"].currentData() or "other"
+        return provider
 
     @staticmethod
     def _mark_key(field):
@@ -4437,6 +4489,7 @@ class SettingsWindow(QDialog):
         if not timed:
             with QSignalBlocker(self.file_timestamps):
                 self.file_timestamps.setChecked(False)
+        self._sync_file_wrap()
         if not hasattr(self, "file_path"):
             self.file_path = ""
         self._sync_file_actions()
@@ -5072,15 +5125,18 @@ class SettingsWindow(QDialog):
             return
         if provider.startswith("preset:"):
             rows = self._preset_widgets[provider.split(":", 1)[1]]
-            name = rows["preset"].currentData() or "other"
+            name = self._key_service(provider)
             field = rows["key"]
             # A server of your own may well do without one.
             free, setting = name == "other", cfg.PRESETS[name].key
         else:
             field, free = self._key_fields[provider], False
             setting = cfg.TRANSCRIBERS[provider].key
-        self._testers[provider][0].setEnabled(provider not in self._testing and bool(
-            free or field.text().strip() or cfg.key_from_environment(setting)))
+        key = bool(free or field.text().strip() or cfg.key_from_environment(setting))
+        self._testers[provider][0].setEnabled(provider not in self._testing and key)
+        get = not key and self._key_service(provider) in KEY_PAGES
+        self._testers[provider][0].setHidden(get)
+        self._key_links[provider].setVisible(get)
 
     def _test_key(self, provider, ask):
         """Run `ask` off the interface thread and write its answer under the key.
@@ -5158,9 +5214,10 @@ class SettingsWindow(QDialog):
 
     # ---- audio file ------------------------------------------------------
 
-    def _file_say(self, text):
+    def _file_say(self, text, failed=False):
         """The file tab's status line, taking no room while it is empty."""
         self.file_saved.set("")
+        widgets.set_role(self.file_status, "danger" if failed else "muted")
         self.file_status.setText(text)
         self.file_status.setVisible(bool(text))
 
@@ -5268,7 +5325,7 @@ class SettingsWindow(QDialog):
         self._file_idle()
 
     def _on_file_failed(self, error):
-        self._file_say(t("Failed: {error}", error=error))
+        self._file_say(t("Failed: {error}", error=error), failed=True)
         self._file_idle()
 
     def _file_idle(self):
@@ -5312,7 +5369,7 @@ class SettingsWindow(QDialog):
             self._file_kept(kept, t("Saved: {path}", path=path), beside=bool(source)
                             and os.path.realpath(kept) == os.path.realpath(os.path.dirname(source)))
         except OSError as exc:
-            self._file_say(t("Failed: {error}", error=exc))
+            self._file_say(t("Failed: {error}", error=exc), failed=True)
 
     # ---- shortcuts -------------------------------------------------------
 
@@ -5748,9 +5805,8 @@ class SettingsWindow(QDialog):
                 and self.minutes_reader.currentWidget() is self.minutes_live_panel)
 
     def minutes_count(self):
-        """How many meetings the list holds, the pinned row not counted."""
-        pinned = getattr(self, "_live_item", None) is not None
-        return self.minutes_list.count() - int(pinned)
+        """How many meetings the list shows, the one going on included."""
+        return self.minutes_list.count()
 
     def sync_minutes_work(self):
         """Whether a meeting is being written up, wherever that was asked

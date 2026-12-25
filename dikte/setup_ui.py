@@ -146,8 +146,7 @@ class SetupDialog(QDialog):
         get_key.setToolTip(t("Opens the service's key page in your browser."))
         get_key.clicked.connect(self._get_key)
         grid.addWidget(QLabel(t("Service")), 0, 0)
-        grid.addWidget(self.service, 0, 1)
-        grid.addWidget(get_key, 0, 2)
+        grid.addWidget(self.service, 0, 1, 1, 2)
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
         self.key.setPlaceholderText(t("Paste your key"))
@@ -158,7 +157,14 @@ class SetupDialog(QDialog):
         self.test.clicked.connect(self._test)
         grid.addWidget(QLabel(t("Key")), 1, 0)
         grid.addWidget(self.key, 1, 1)
+        # Test, or while there is no key to try, where to get one.
+        self.get_key = get_key
         grid.addWidget(self.test, 1, 2)
+        grid.addWidget(get_key, 1, 2)
+        for button in (self.test, get_key):
+            policy = button.sizePolicy()
+            policy.setRetainSizeWhenHidden(True)
+            button.setSizePolicy(policy)
         self.answer = widgets.StatusLine()
         grid.addWidget(self.answer, 2, 1, 1, 2)
         column.addLayout(grid)
@@ -563,8 +569,10 @@ class SetupDialog(QDialog):
             key = self.key.text().strip()
             # A key the service has just turned down would only fail again.
             self.go.setEnabled(bool(key) and (self.provider(), key) not in self._refused)
-            self.test.setEnabled(not self._testing
-                                 and bool(key or self._environment_key()))
+            known = bool(key or self._environment_key())
+            self.test.setEnabled(not self._testing and known)
+            self.test.setVisible(known)
+            self.get_key.setHidden(known)
         else:
             busy = self.box._downloading or not self.box.install_button.isEnabled()
             self.go.setEnabled(not busy)

@@ -4036,6 +4036,18 @@ class Round6(Settings):
             window._sync_test("openai")
             self.assertTrue(button.isEnabled())
 
+    def test_the_place_of_the_test_leads_to_a_key_while_there_is_none(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("OPENAI_API_KEY", None)
+            window = self.window(self.config(openai_api_key=""))
+            test, get = window._testers["openai"][0], window._key_links["openai"]
+            self.assertEqual((test.isHidden(), get.isHidden()), (True, False))
+            with mock.patch.object(settings_ui.QDesktopServices, "openUrl") as opened:
+                get.click()
+            self.assertEqual(opened.call_args[0][0].toString(), settings_ui.KEY_PAGES["openai"])
+            window._key_fields["openai"].setText("typed")
+            self.assertEqual((test.isHidden(), get.isHidden()), (False, True))
+
     def test_an_assistant_without_limits_says_so_only_while_chosen(self):
         window = self.window(self.config())
         for box in (window.assistant_permission, window.assistant_codex_sandbox):
@@ -4091,7 +4103,7 @@ class ThemeIcons(DikteTest):
         for name in theme.PALETTES:
             colors, sheet = theme.palette(name), theme.stylesheet(name, 10)
             for icon, role in (("chevron-down", "muted"), ("chevron-up", "muted"),
-                               ("check", "accent_text")):
+                               ("check", "accent_text"), ("tick", "text")):
                 with self.subTest(theme=name, icon=icon):
                     path = re.search(rf'url\("([^"]*/{icon}[^"/]*\.svg)"\)', sheet).group(1)
                     with open(path, encoding="utf-8") as file:

@@ -1267,7 +1267,6 @@ TR = {
     " (program unknown)": " (program bilinmiyor)",
     "Dictionary entry": "Sözlük kaydı",
     "Search": "Ara",
-    "Add…": "Ekle…",
     "Edit…": "Düzenle…",
     "Added": "Ekleyen",
     "Auto": "Otomatik",
@@ -1556,8 +1555,13 @@ TR = {
     "Copy this reply": "Bu yanıtı kopyala",
     "{when} meeting": "{when} toplantısı",
     "New conversation": "Yeni sohbete geç",
-    "No sound from either side. Check the sources in Settings.":
-        "İki taraftan da ses gelmiyor. Kaynakları Ayarlar'dan kontrol et.",
+    "No sound from either side.": "İki taraftan da ses gelmiyor.",
+    "Change source": "Kaynağı değiştir",
+    "Opens the meeting settings. The next recording uses the source chosen there.":
+        "Toplantı ayarlarını açar. Orada seçilen kaynak bir sonraki kayıtta kullanılır.",
+    "Change microphone": "Mikrofonu değiştir",
+    "Opens Recording and pasting. The next recording uses the microphone chosen there.":
+        "Kayıt ve yapıştırma sayfasını açar. Orada seçilen mikrofon bir sonraki kayıtta kullanılır.",
     "No sound from the microphone.": "Mikrofondan ses gelmiyor.",
     "No system audio yet. Is the other side playing?":
         "Henüz sistem sesi yok. Karşı taraf duyuluyor mu?",
