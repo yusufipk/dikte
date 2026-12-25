@@ -320,6 +320,7 @@ class SetupDialog(QDialog):
         top = QHBoxLayout()
         top.setSpacing(8)
         self.model_name = QLabel()
+        self.model_name.setTextFormat(Qt.TextFormat.PlainText)
         self.model_name.setObjectName("tiletitle")
         top.addWidget(self.model_name)
         self.recommended = QLabel(t("Recommended"))

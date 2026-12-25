@@ -317,6 +317,7 @@ class WrappedLabel(QLabel):
 
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setWordWrap(True)
 
     def setText(self, text):
@@ -1121,7 +1122,8 @@ class LocalModelBox(QGroupBox):
         if not name or not ggml.have_model(self._model_path(name)):
             return
         if QMessageBox.question(self, t("Delete model"),
-                                t("Delete {name} from this machine?", name=name)) \
+                                widgets.plain_tip(
+                                    t("Delete {name} from this machine?", name=name))) \
                 != QMessageBox.StandardButton.Yes:
             return
         try:
@@ -1360,10 +1362,11 @@ class FailedMeeting(QWidget):
         column.addStretch(widgets.IN_CARD[1])
 
 
-def _drop_pictures(document):
-    """Leave the words of a picture in the minutes and take the picture out.
-    Showing one opens the address it has, on a network share as well, and a
-    model can be talked into writing any address."""
+def _only_words(document):
+    """Leave the words of a picture in the minutes and take the picture out,
+    and the titles of links with it. Showing a picture opens the address it
+    has, on a network share as well, a title is drawn as markup when the
+    pointer rests on its link, and a model can be talked into writing both."""
     pictures, block = [], document.begin()
     while block.isValid():
         part = block.begin()
@@ -1371,7 +1374,8 @@ def _drop_pictures(document):
             piece = part.fragment()
             if piece.charFormat().isImageFormat():
                 words = piece.charFormat().stringProperty(QTextFormat.Property.ImageAltText)
-                pictures.append((piece.position(), piece.length(), words))
+                # The same picture twice in a row is one piece, two long.
+                pictures.append((piece.position(), piece.length(), words * piece.length()))
             part += 1
         block = block.next()
     cursor = QTextCursor(document)
@@ -1379,6 +1383,10 @@ def _drop_pictures(document):
         cursor.setPosition(start)
         cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
         cursor.insertText(words, QTextCharFormat())
+    untitled = QTextCharFormat()
+    untitled.setToolTip("")
+    cursor.select(QTextCursor.SelectionType.Document)
+    cursor.mergeCharFormat(untitled)
 
 
 class SettingsWindow(QDialog):
@@ -6194,7 +6202,7 @@ class SettingsWindow(QDialog):
         # Raw HTML in the model's text stays text; Markdown links still render.
         document.setMarkdown(text, QTextDocument.MarkdownFeature.MarkdownDialectGitHub
                              | QTextDocument.MarkdownFeature.MarkdownNoHTML)
-        _drop_pictures(document)
+        _only_words(document)
         base = font.pointSizeF() if font.pointSizeF() > 0 else 10.0
         # Points from pixels at the 96 dpi the stylesheet's px assume.
         sizes = {1: base + 5, 2: base + 2, 3: base + 0.5}
