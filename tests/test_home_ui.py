@@ -2417,6 +2417,10 @@ class Contrast(DikteTest):
                 self.assertGreaterEqual(self.ratio(colors["muted"], colors["surface"]), 4.5)
                 for fill in ("tint", "warn_tint", "danger_tint"):
                     self.assertGreaterEqual(self.ratio(colors["text"], colors[fill]), 4.5)
+                # The permission chip of an assistant without limits, and the
+                # button of a paused recording.
+                self.assertGreaterEqual(self.ratio(colors["warn"], colors["warn_tint"]), 4.5)
+                self.assertGreaterEqual(self.ratio(colors["on_warn"], colors["warn_fill"]), 4.5)
                 for sound in ("rec", "ask", "them"):
                     for under in ("base", "surface"):
                         self.assertGreaterEqual(self.ratio(colors[sound], colors[under]), 3)

@@ -29,7 +29,7 @@ PALETTES = {
 }
 
 
-WARN = {"nord": "#EBCB8B", "dark": "#E8C170", "light": "#9A6700", "dracula": "#F1FA8C"}
+WARN = {"nord": "#EBCB8B", "dark": "#E8C170", "light": "#8F5F00", "dracula": "#F1FA8C"}
 
 # A paused recording's button: the amber of WARN as a surface. The light theme's
 # is dark enough for text, and filled it would be a brown.
