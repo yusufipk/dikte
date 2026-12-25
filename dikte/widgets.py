@@ -9,7 +9,7 @@ Nord, Dracula, Classic dark and Classic light.
 import datetime
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen,
                          QPixmap, QTextOption)
 from PyQt6.QtWidgets import (
@@ -339,6 +339,51 @@ class GlyphLabel(QLabel):
         super().showEvent(event)
 
 
+class Spotlight(QWidget):
+    """A ring around `target` for a moment, to show which setting on a full
+    page a link has led to. `page` is what the target lies on, however deep."""
+
+    TICK_MS, TICKS = 100, 15
+
+    def __init__(self, target, page):
+        super().__init__(page)
+        self.target = target
+        self._left = self.TICKS
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._timer = QTimer(self)
+        self._timer.setInterval(self.TICK_MS)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+        self._place()
+        self.show()
+        self.raise_()
+
+    def _tick(self):
+        self._left -= 1
+        if self._left <= 0:
+            self.end()
+        else:
+            # The page may only be laid out once it is on screen, and it can
+            # be resized at any time.
+            self._place()
+
+    def _place(self):
+        size = self.target.size().boundedTo(self.target.sizeHint())
+        corner = self.target.mapTo(self.parentWidget(), QPoint(0, 0))
+        self.setGeometry(QRect(corner, size).adjusted(-7, -5, 7, 5))
+
+    def end(self):
+        self._timer.stop()
+        self.hide()
+        self.deleteLater()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(colors_for(self)["accent"]), 2))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 7, 7)
+
+
 class GlyphButton(QToolButton):
     """An icon-only tool button whose glyph follows the theme. The words are
     its tooltip and its accessible name."""
@@ -514,9 +559,11 @@ class FlowLayout(QLayout):
     out, so a large font or a long translation wraps a row of buttons rather
     than cutting their labels short."""
 
-    def __init__(self, parent=None, spacing=6, align_right=False):
+    def __init__(self, parent=None, spacing=6, align_right=False, centred=False):
         super().__init__(parent)
         self._items = []
+        # Items of different heights share their middle rather than their top.
+        self.centred = centred
         self._gap = spacing
         # Result actions sit at the right end of their card, in every card.
         self.align_right = align_right
@@ -590,7 +637,8 @@ class FlowLayout(QLayout):
             x = area.x() + (max(0, area.width() - used) if self.align_right else 0)
             if move:
                 for item, size in line:
-                    item.setGeometry(QRect(x, y, size.width(), size.height()))
+                    down = (height - size.height()) // 2 if self.centred else 0
+                    item.setGeometry(QRect(x, y + down, size.width(), size.height()))
                     x += size.width() + self._gap
             y += height + (self._gap if index < len(lines) - 1 else 0)
         return y - rect.y() + margins.bottom()

@@ -14,7 +14,7 @@ import unittest
 from typing import ClassVar
 from unittest import mock
 
-from PyQt6.QtCore import QPoint, QPointF, QRect, Qt
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PyQt6.QtGui import QHideEvent, QShowEvent, QWheelEvent
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QLabel,
                              QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
@@ -27,6 +27,7 @@ from dikte import ggml
 from dikte import hardware
 from dikte import hotkey
 from dikte import hub
+from dikte import i18n
 from dikte import ipc
 from dikte import overlay as overlay_module
 from dikte import paste
@@ -63,6 +64,7 @@ CHANGED = {
     "overlay_corner": "top-right",
     "overlay_screen": "DP-1",
     "overlay_follows_pointer": True,
+    "overlay_lengths": True,
     "max_seconds": 120,
     "skip_silent": False,
     "silence_db": -42.0,
@@ -252,6 +254,197 @@ class Settings(DikteTest):
         conf = cfg.Config()
         conf["selection_assist"] = True
         self.assertTrue(self.window(conf)._shortcut_rows["assist"][0].isEnabled())
+
+    def test_the_lengths_are_no_setting_where_a_click_takes_the_focus(self):
+        for offered in (True, False):
+            with self.subTest(offered=offered), mock.patch.object(
+                    overlay_module, "can_offer_lengths", return_value=offered):
+                window = self.window(self.config(overlay_lengths=True))
+                self.assertEqual(window.overlay_lengths.parentWidget().isHidden(), not offered)
+                window.overlay_lengths.setChecked(False)
+                self.assertEqual(window.profiles_editor.indicator_link.isHidden(), not offered)
+
+    def test_the_text_lengths_say_when_nothing_would_use_them(self):
+        window = self.window(cfg.Config())
+        row, link = window.lengths_row, window.lengths_link
+
+        def unused(window):
+            """Says that cleanup is off, with the way to it, or else what they
+            are and how long one lasts."""
+            says = window.lengths_note.text() == "Cleanup is off, so the choices do not appear."
+            self.assertEqual(says, not window.lengths_link.isHidden())
+            self.assertFalse(window.lengths_row.isHidden())
+            if not says:
+                self.assertIn("blocks clicks", window.lengths_note.text())
+            self.assertEqual(says, not window.lengths_warning.isHidden())
+            return says
+
+        self.assertFalse(window.overlay_lengths.isChecked())
+        self.assertTrue(row.isHidden())
+        self.assertIn("Short, Normal and Full", window.overlay_lengths.toolTip())
+        window.cleanup_enabled.setChecked(False)
+        self.assertTrue(row.isHidden())   # nobody asked for them
+        window.overlay_lengths.setChecked(True)
+        self.assertTrue(unused(window))
+        link.click()
+        self.assertEqual(window.current_page(), "api")
+        target = window.profiles_editor.target
+        target.setCurrentIndex(target.findData("de"))
+        self.assertFalse(unused(window))
+        window.profiles_editor.translation.setChecked(False)
+        self.assertTrue(unused(window))
+        window.cleanup_enabled.setChecked(True)
+        self.assertFalse(unused(window))
+        window.overlay_lengths.setChecked(False)
+        self.assertTrue(row.isHidden())
+        conf = self.config(overlay_lengths=True, cleanup_enabled=False)
+        self.assertTrue(unused(self.window(conf)))
+        # A translating profile counts only where something can pick it.
+        for rules, by_hand, picked in (({}, "", False), ({}, "English", True),
+                                       ({"apps": ["slack"]}, "", True),
+                                       ({"apps": ["slack"]}, "Plain", False)):
+            with self.subTest(rules=rules, by_hand=by_hand), \
+                    mock.patch.object(settings_ui.profiles_ui.ProfilesEditor,
+                                      "matching_available", return_value=True):
+                conf = self.config(
+                    overlay_lengths=True, cleanup_enabled=False, profile_override=by_hand,
+                    profiles=[{"name": "English", "translate_to": "en", **rules},
+                              {"name": "Plain"}])
+                self.assertEqual(unused(self.window(conf)), not picked)
+
+    def test_the_profiles_page_leads_to_the_text_lengths(self):
+        self.addCleanup(i18n.set_language, i18n.language())
+        for language in ("en", "tr"):
+            i18n.set_language(language)
+            window = self.window(self.config(ui_language=language))
+            link = window.profiles_editor.indicator_link
+            box = window.profiles_editor.style_boxes["brevity"]
+            window.show_page("profiles")
+            window.show()
+            for width, beside in ((720, True), (520, False)):
+                with self.subTest(language=language, width=width):
+                    window.resize(width, 760)
+                    for _ in range(3):
+                        _app.processEvents()
+                    place = QRect(link.mapTo(window, QPoint(0, 0)), link.size())
+                    other = QRect(box.mapTo(window, QPoint(0, 0)), box.size())
+                    self.assertFalse(place.intersects(other))
+                    self.assertEqual(place.left() > other.right(), beside)
+                    if beside:
+                        self.assertLessEqual(abs(place.center().y() - other.center().y()), 1)
+                    self.assertGreaterEqual(link.width(), link.sizeHint().width())
+                    view = window.profiles_editor.editor_scroll.viewport()
+                    self.assertLessEqual(link.mapTo(view, QPoint(link.width(), 0)).x(),
+                                         view.width())
+            link.click()
+            self.assertEqual(window.current_page(), "general")
+            self.assertIs(window.focusWidget(), window.overlay_lengths)
+            # Ringed for a moment, to be found among the others.
+            _app.processEvents()
+            ring, = window.findChildren(widgets.Spotlight)
+            ring._tick()
+            self.assertTrue(ring.isVisible())
+            box = window.overlay_lengths
+            place = QRect(box.mapTo(ring.parentWidget(), QPoint(0, 0)), box.sizeHint())
+            self.assertTrue(ring.geometry().contains(place))
+            ring.grab()
+            window._go_enable_cleanup()
+            self.assertFalse(ring.isVisible())
+            _app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            ring, = window.findChildren(widgets.Spotlight)
+            self.assertIs(ring.target, window.cleanup_enabled)
+            for _ in range(ring.TICKS):
+                ring._tick()
+            self.assertFalse(ring.isVisible())
+            window._go_to("general", window.overlay_lengths)
+            # It leads to the setting and does not change it.
+            self.assertFalse(window.overlay_lengths.isChecked())
+            # Nothing left to lead to once that is on.
+            self.assertFalse(link.isHidden())
+            window.overlay_lengths.setChecked(True)
+            self.assertTrue(link.isHidden())
+            window.close()
+
+    def test_the_line_under_the_text_lengths_takes_its_own_room(self):
+        """The page grows by it, whether it comes while the page is on screen
+        or before that, and the rows above it are not pressed together."""
+        for shown in (True, False):
+            with self.subTest(shown=shown):
+                window = self.window(cfg.Config())
+                window.show_page("general")
+                window.resize(720, 760)
+                window.show()
+                _app.processEvents()
+                page = window.tabs.currentWidget().widget()
+                before = page.height(), window.follow_pointer.mapTo(page, QPoint(0, 0)).y()
+                if not shown:
+                    window.show_page("api")
+                    _app.processEvents()
+                    window.hide()
+                    window.show_page("general")
+                window.overlay_lengths.setChecked(True)
+                window.show()
+                for _ in range(5):
+                    _app.processEvents()
+                self.assertEqual(window.follow_pointer.mapTo(page, QPoint(0, 0)).y(), before[1])
+                self.assertGreaterEqual(page.height(), before[0] + window.lengths_row.height())
+                height = page.height()
+                window.cleanup_enabled.setChecked(False)
+                for _ in range(5):
+                    _app.processEvents()
+                self.assertEqual(page.height(), height)   # the link makes it no taller
+                window.close()
+
+    def test_the_text_lengths_fit_the_smallest_window(self):
+        """The page does not scroll sideways, so what runs over is lost."""
+        self.addCleanup(i18n.set_language, i18n.language())
+        for language in ("en", "tr"):
+            for cleanup in (True, False):
+                with self.subTest(language=language, cleanup=cleanup):
+                    i18n.set_language(language)
+                    window = self.window(self.config(
+                        ui_language=language, overlay_lengths=True, cleanup_enabled=cleanup))
+                    window.show_page("general")
+                    window.resize(520, 700)
+                    window.show()
+                    _app.processEvents()
+                    view = window.tabs.currentWidget().viewport()
+                    shown = [window.overlay_lengths, window.lengths_note]
+                    if not cleanup:
+                        shown.append(window.lengths_link)
+                    for widget in shown:
+                        end = widget.mapTo(view, QPoint(widget.width(), 0)).x()
+                        self.assertLessEqual(end, view.width())
+                    self.assertGreaterEqual(window.overlay_lengths.width(),
+                                            window.overlay_lengths.sizeHint().width())
+                    window.close()
+
+    def test_the_footer_buttons_keep_their_words(self):
+        """The remark beside them gives way, whole, and not their labels."""
+        self.addCleanup(i18n.set_language, i18n.language())
+        for language, width, fits in (("tr", 720, True), ("tr", 520, False),
+                                      ("en", 720, True), ("en", 520, False)):
+            with self.subTest(language=language, width=width):
+                i18n.set_language(language)
+                window = self.window(self.config(ui_language=language))
+                window.resize(width, 700)
+                window.show()
+                window.overlay_lengths.setChecked(True)
+                if not fits:
+                    # Too long with any font a machine may have.
+                    window.dirty_label.setText(window.dirty_label.text() * 3)
+                _app.processEvents()
+                for button in (window.apply_button, window.discard_button):
+                    self.assertGreaterEqual(button.width(), button.sizeHint().width())
+                label = window.dirty_label
+                self.assertTrue(label.text())
+                picture = label.grab().toImage()
+                blank = picture.pixelColor(0, 0)
+                drawn = any(picture.pixelColor(x, y) != blank
+                            for x in range(picture.width())
+                            for y in range(picture.height()))
+                self.assertEqual(drawn, fits)
+                window.close()
 
     def test_a_selection_key_can_be_removed_with_the_feature_off(self):
         window = self.window(cfg.Config())

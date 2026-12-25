@@ -289,6 +289,32 @@ TR = {
     "Move it when the active screen changes":
         "Etkin ekran değiştiğinde göstergeyi de taşı",
     "Indicator corner": "Gösterge köşesi",
+    "Pick the text length on the indicator while speaking":
+        "Konuşurken metin uzunluğunu göstergeden seç",
+    "The choices are {short}, {normal} and {long}. The profile keeps its own setting.":
+        "Seçenekler {short}, {normal} ve {long}. Profilin kendi ayarı değişmez.",
+    "A pick lasts for that dictation; the indicator blocks clicks while recording.":
+        "Seçim yalnızca o dikteyi etkiler; kayıt sürerken göstergenin arkasına tıklanamaz.",
+    "Go to the indicator setting": "Gösterge ayarına git",
+    "The length can also be picked on the indicator for a single dictation; the setting is in General.":
+        "Uzunluk tek bir dikte için göstergeden de seçilebilir; ayarı Genel sayfasındadır.",
+    "Cleanup is off, so the choices do not appear.":
+        "Temizleme kapalı, seçenekler görünmez.",
+    "Go to Models": "Modeller'e git",
+    "Text length": "Metin uzunluğu",
+    "Normal": "Normal",
+    "Full": "Tam",
+    "Cleaning up, {length}…": "{length} temizleniyor…",
+    "Cleaning up ({profile}), {length}…": "{length} temizleniyor ({profile})…",
+    "Translating into {language}, {length}…": "{length} {language} diline çevriliyor…",
+    "keeping it short": "Kısaltılarak",
+    "keeping a normal length": "Normal uzunlukta",
+    "keeping the full wording": "Tam uzunlukta",
+    "Says the same in fewer words.": "Aynı şeyi daha az sözcükle yazar.",
+    "Leaves the length as it comes out.": "Uzunluğa karışmaz.",
+    "Drops filler and repetition.": "Dolgu sözcüklerini ve tekrarları atar.",
+    "Drops filler only and does not shorten your phrasing.":
+        "Yalnızca dolgu sözcüklerini atar, ifadeni kısaltmaz.",
     "bottom-left": "sol-alt",
     "bottom-right": "sağ-alt",
     "top-left": "sol-üst",
@@ -884,6 +910,8 @@ TR = {
         "yapılıyorsa atlanır, çünkü onun araç kullanması engellenemiyor.",
     "Recording": "Kayıt",
     "Opening the microphone…": "Mikrofon açılıyor…",
+    "Mic opening…": "Mikrofon açılıyor…",
+    "Opening…": "Açılıyor…",
     " min": " dk",
     "Longest meeting": "En uzun toplantı",
     "Cleanup skipped, Antigravity cannot be kept from using tools.":
@@ -1306,7 +1334,6 @@ TR = {
     "Formality": "Resmiyet",
     "Sentences": "Cümleler",
     "Punctuation": "Noktalama",
-    "Brevity": "Kısalık",
     "Casual": "Samimi",
     "Neutral": "Nötr",
     "Formal": "Resmi",
@@ -1314,8 +1341,6 @@ TR = {
     "Longer": "Daha uzun",
     "Light": "Hafif",
     "Expressive": "Duygulu",
-    "Concise": "Öz",
-    "Keep the full phrasing": "İfadeyi tam koru",
     "No preference": "Tercih yok",
     "e.g. Write numbers as digits": "örn. Sayıları rakamla yaz",
     "Also": "Ayrıca",

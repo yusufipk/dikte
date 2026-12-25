@@ -588,6 +588,10 @@ DEFAULTS = {
     # Off, so that an indicator stays where it appeared unless it is asked to
     # keep up with the pointer. Nothing to say when a screen is named above.
     "overlay_follows_pointer": False,
+    # Short, normal and long on the indicator while a dictation is recorded.
+    # Off, because an indicator with something to click takes the clicks that
+    # otherwise reach the window under it.
+    "overlay_lengths": False,
     "keep_audio": False,
     "history_limit": 200,
     # A look at the releases page once a day, and nothing more than a look:
@@ -714,6 +718,7 @@ def _replace_with_retry(tmp, target):
 # rather than reaching code that would trip over it.
 _SHAPES = {
     "openrouter_mai_clean": bool,
+    "overlay_lengths": bool,
     "dictionary_learning": bool,
     "profile_style": bool,
     "profile_by_app": bool,
@@ -983,7 +988,8 @@ class Config:
                with cleanup switched off, the translate-only prompt
             2. the glossary, from the personal dictionary
             3. the profile's writing style (not with cleanup off: there is no
-               rewrite for it to shape)
+               rewrite for it to shape; a length picked on the indicator for
+               this dictation still counts)
             4. the translation rule
             5. the timestamp and speaker rules, which only files and meetings
                ask for
@@ -1023,6 +1029,9 @@ class Config:
             prompt += profiles.style_section(profile, turkish)
             prompt += profiles.translation_section(profile, turkish,
                                                    overrides=not built_in)
+        elif translate_only:
+            prompt += profiles.style_section(
+                profiles.picked_length(profile), turkish)
         if with_timestamps:
             prompt += TIMESTAMP_RULE_TR if turkish else TIMESTAMP_RULE_EN
         if with_speakers:

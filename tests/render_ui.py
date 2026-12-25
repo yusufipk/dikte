@@ -15,12 +15,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from PyQt6.QtCore import QCoreApplication, QEvent, QT_VERSION_STR, Qt
-from PyQt6.QtGui import QFontInfo
-from PyQt6.QtWidgets import QApplication, QLineEdit, QScrollArea
+from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QT_VERSION_STR, Qt
+from PyQt6.QtGui import QFontInfo, QHelpEvent
+from PyQt6.QtWidgets import QApplication, QLabel, QLineEdit, QScrollArea, QWidget
 
 from tests.test_ui import Settings
-from dikte import config as cfg, i18n, overlay, settings_ui, theme
+from dikte import config as cfg, i18n, overlay, profiles, settings_ui, theme, worker
 from dikte.home_ui import HomeWindow
 
 SAMPLE = "Bir sonraki sürüm için kayıt kontrollerini tamamlayalım. Ayarları gözden geçirip uygulamayı üç platformda da deneyelim."
@@ -30,6 +30,26 @@ CASES = (
     ("settings-general", 720, 760),
     ("settings-api", 720, 760), ("settings-assistant", 720, 760),
     ("settings-shortcuts", 720, 640), ("overlay", 220, 48),
+    # The text lengths on the indicator: as each one, before the profile is
+    # known, under the pointer, paused, opening, squeezed on a narrow screen,
+    # just stopped, halfway through drawing in to its right corner, and gone
+    # again while the text is being worked on. The tooltip of the first length
+    # above a bar in a bottom corner, and of the last below one in a top corner.
+    # Once in English, whose words are the longer ones.
+    ("overlay-short", 0, 0), ("overlay-normal", 0, 0), ("overlay-long", 0, 0),
+    ("overlay-unknown", 0, 0), ("overlay-hover", 0, 0), ("overlay-paused", 0, 0),
+    ("overlay-opening", 0, 0), ("overlay-narrow", 0, 0), ("overlay-busy", 0, 0),
+    ("overlay-stopped", 0, 0), ("overlay-cleaning", 0, 0), ("overlay-tooltip", 0, 0),
+    ("overlay-tooltip-top", 0, 0),
+    ("overlay-shrinking", 0, 0), ("overlay-english", 0, 0),
+    ("settings-general-lengths", 720, 760), ("settings-general-lengths-wide", 1500, 1000),
+    ("settings-general-lengths-unused", 720, 760),
+    ("settings-general-lengths-unused-wide", 1500, 1000), ("settings-profiles", 720, 760),
+    # The smallest window: the link to the lengths goes under their box.
+    ("settings-profiles-narrow", 520, 760), ("settings-general-lengths-narrow", 520, 760),
+    ("settings-profiles-focus", 720, 760),
+    # Just led there by the link on the profiles page.
+    ("settings-general-arrived", 720, 760),
 )
 
 
@@ -63,6 +83,78 @@ def capture(widget, path, width, height):
     widget.hide()
     print(f"Captured {path.name}: {result['logical_size']}, {font.family()}", flush=True)
     return result
+
+
+def sample_screen(indicator, width):
+    """A screen of a known size: the offscreen one is too narrow for the whole
+    bar at 2x, and the bar gives way to the screen it is on."""
+    screen = mock.Mock()
+    screen.name.return_value = "sample"
+    screen.availableGeometry.return_value = QRect(0, 0, width, 1080)
+    return mock.patch.object(indicator, "_screen", return_value=screen)
+
+
+def show_lengths(indicator, case, conf):
+    """A dictation's indicator with the text lengths on it, as `case` says."""
+    indicator.dismiss()
+    indicator.corner = {"overlay-shrinking": "bottom-right",
+                        "overlay-tooltip-top": "top-right"}.get(case, "bottom-left")
+    indicator.offer_lengths({"overlay-short": "short", "overlay-long": "long",
+                             "overlay-unknown": ""}.get(case, "normal"))
+    with sample_screen(indicator, 320 if case == "overlay-narrow" else 1920):
+        indicator.show_recording()
+        indicator._anim.stop()
+        if case == "overlay-opening":
+            indicator._still_opening()
+        else:
+            indicator.push_level(0.2)
+        indicator.set_seconds(12)
+        indicator.levels = [0.15, 0.3, 0.7, 0.4] * (overlay.BARS // 4) + [0.2] * (overlay.BARS % 4)
+        indicator.set_paused(case == "overlay-paused")
+        if case == "overlay-hover":
+            indicator._hover("long")
+        if case in ("overlay-stopped", "overlay-shrinking", "overlay-busy", "overlay-cleaning"):
+            line = worker.Pipeline._cleanup_stage(
+                profiles.with_length(profiles.choose(conf), "short"))
+            if case == "overlay-cleaning":
+                indicator.expect(line)
+            indicator.show_busy(i18n.t("Transcribing…"))
+            indicator._anim.stop()
+            if case == "overlay-stopped":
+                # Not to run out before the picture is taken.
+                indicator._letting_go.start(60000)
+            else:
+                indicator._letting_go.stop()
+                indicator._let_go()
+                # Held at a third of the way for the picture, or taken to its end.
+                indicator._drawing_in.pause()
+                indicator._drawing_in.setCurrentTime(
+                    overlay.DRAW_IN_MS // (3 if case == "overlay-shrinking" else 1))
+            if case == "overlay-cleaning":
+                indicator.show_busy(line)
+                indicator._anim.stop()
+
+
+def with_tooltip(indicator, index):
+    """The bar and the tooltip of one length, a window of its own, together as
+    they lie on the screen."""
+    key, _word, box = indicator._length_boxes()[index]
+    point = QPoint(round(box.center().x()), 24)
+    indicator._hover(key)
+    with sample_screen(indicator, 1920):
+        QApplication.sendEvent(indicator, QHelpEvent(
+            QEvent.Type.ToolTip, point, indicator.mapToGlobal(point)))
+    tip = indicator._tip
+    area = indicator.geometry().united(tip.geometry()).adjusted(-12, -12, 12, 12)
+    desk = QWidget()
+    desk.setStyleSheet("background: #808080")
+    desk.resize(area.size())
+    for window in (indicator, tip):
+        picture = QLabel(desk)
+        picture.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        picture.setPixmap(window.grab())
+        picture.setGeometry(window.geometry().translated(-area.topLeft()))
+    return desk
 
 
 def capture_theme(name, output):
@@ -108,8 +200,25 @@ def capture_theme(name, output):
         harness.addCleanup(indicator.close)
         images = []
         for case, width, height in CASES:
-            if case.startswith("settings-"):
-                settings.show_page(case.removeprefix("settings-"))
+            i18n.set_language("en" if case == "overlay-english" else "tr")
+            if case.startswith("settings-general-lengths"):
+                settings.show_page("general")
+                settings.overlay_lengths.setChecked(True)
+                settings.cleanup_enabled.setChecked(not "unused" in case)
+                widget = settings
+            elif case.startswith("settings-"):
+                settings.overlay_lengths.setChecked(False)
+                settings.cleanup_enabled.setChecked(True)
+                settings.show_page(case.removeprefix("settings-").removesuffix("-narrow")
+                                   .removesuffix("-focus").removesuffix("-arrived"))
+                if case.endswith("-arrived"):
+                    settings._go_to("general", settings.overlay_lengths)
+                if case.endswith("-focus"):
+                    # A window off the screen is never made the active one.
+                    settings.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+                    settings.show()
+                    settings.profiles_editor.indicator_link.setFocus()
+                    QApplication.setActiveWindow(settings)
                 widget = settings
             elif case == "overlay":
                 indicator.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
@@ -119,6 +228,11 @@ def capture_theme(name, output):
                 indicator.levels = [0.15, 0.3, 0.7, 0.4] * (overlay.BARS // 4) + [0.2] * (overlay.BARS % 4)
                 widget = indicator
                 width, height = indicator.width(), indicator.height()
+            elif case.startswith("overlay-"):
+                show_lengths(indicator, case, conf)
+                widget = (with_tooltip(indicator, -1 if case.endswith("top") else 0)
+                          if "tooltip" in case else indicator)
+                width, height = widget.width(), widget.height()
             else:
                 home.show_mode("dictation" if case == "dictation-wide" else case)
                 widget = home

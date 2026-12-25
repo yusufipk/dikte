@@ -65,7 +65,7 @@ from .i18n import t  # noqa: E402
 from .meeting import MeetingPipeline  # noqa: E402
 from . import answer_window  # noqa: E402
 from .answer_window import AnswerWindow  # noqa: E402
-from .overlay import LIVE, Overlay, active_screen  # noqa: E402
+from .overlay import LIVE, Overlay, active_screen, can_offer_lengths  # noqa: E402
 from .settings_ui import SettingsWindow  # noqa: E402
 from .home_ui import HomeWindow  # noqa: E402
 from .worker import Pipeline  # noqa: E402
@@ -145,6 +145,7 @@ class _ProfileLookup:
         # the dictation has already gone ahead under that answer.
         self._lock = threading.Lock()
         self._settled = False
+        self.length = ""   # picked on the indicator; see pick()
         try:
             detect = profiles.wants_detection(conf)
         except Exception:
@@ -175,6 +176,17 @@ class _ProfileLookup:
             program, title = frontapp.program_name(self._front), ""
         self._choose(program, title=title)
 
+    def pick(self, length):
+        """The length picked on the indicator, for this recording alone. Kept
+        here because this is what goes with the job however it ends."""
+        with self._lock:
+            self.length = length
+
+    def peek(self):
+        """The Choice as it stands, or None while it is still being looked up."""
+        with self._lock:
+            return profiles.with_length(self._choice, self.length)
+
     def result(self):
         looked = self._thread is not None
         if looked:
@@ -197,7 +209,7 @@ class _ProfileLookup:
             if self._choice is None:
                 self._choice = fallback
             self._settled = True
-            return self._choice
+            return profiles.with_length(self._choice, self.length)
 
 
 # How long `record --seconds` waits past its seconds for a microphone that
@@ -205,6 +217,10 @@ class _ProfileLookup:
 MIC_OPEN_GRACE = 5.0
 
 class Dikte:
+    # Whether the indicator is still waiting for the profile lookup to say
+    # which length this recording starts at. See _offer_lengths.
+    _lengths_pending = False
+
     def __init__(self, app):
         self.app = app
         self.conf = cfg.Config()
@@ -287,6 +303,7 @@ class Dikte:
                                    screen_name=self.conf["overlay_screen"],
                                    follow_pointer=self.conf["overlay_follows_pointer"],
                                theme_name=self.conf["theme"])
+        self.overlay.length_picked.connect(self._on_length_picked)
         self.recorder = audio.Recorder()
         self.cues = cues.AudioCues()
         self.pipeline = Pipeline(self.conf)
@@ -942,6 +959,7 @@ class Dikte:
             self.profile_before = self._the_profile(self.front_before)
         else:
             self.front_before, self.profile_before = again
+        self._offer_lengths()
         self.overlay.show_recording()
         self._begin_recording(DICTATION)
         # A recorder that could not start has already said so, synchronously,
@@ -951,6 +969,48 @@ class Dikte:
         if not self.recorder.active:
             return
         self._set_state(RECORDING)
+
+    def _offer_lengths(self):
+        """Tell the indicator which lengths to offer for this dictation.
+
+        Nothing while the setting is off, where a click would take the focus,
+        or when no model is going to rewrite the text. While the profile is still being looked up none is marked
+        unless one was picked, and _tick asks again. Never at the cost of the
+        recording: what goes wrong here only leaves the lengths out.
+        """
+        offer, tidied, self._lengths_pending = None, True, False
+        try:
+            if self.conf["overlay_lengths"] and can_offer_lengths():
+                choice = self.profile_before.peek()
+                tidying = bool(self.conf["cleanup_enabled"])
+                tidied = tidying and not self.conf["cleanup_prompt"].strip()
+                if choice is None:
+                    if tidying:
+                        offer = self.profile_before.length
+                    self._lengths_pending = True
+                elif tidying or choice.translate_to:
+                    offer = profiles.length_of(choice, tidying)
+            self.overlay.offer_lengths(offer, tidied)
+        except Exception as exc:
+            print(f"dikte: could not offer the text lengths: {exc}", file=sys.stderr)
+            self.overlay.length = None   # nor the ones of the recording before
+
+    def _expect_cleanup(self):
+        """Tell an indicator that is about to draw in which line comes after
+        the transcription. It only decides a width, so nothing that goes wrong
+        here may reach the recording being stopped."""
+        try:
+            choice = self.profile_before.peek() if self.conf["overlay_lengths"] else None
+            if choice is not None and choice.length:
+                self.overlay.expect(Pipeline._cleanup_stage(choice))
+        except Exception as exc:
+            print(f"dikte: could not size the indicator ahead: {exc}", file=sys.stderr)
+
+    def _on_length_picked(self, length):
+        """A click on the indicator. The lookup is None once the recording has
+        been handed on, and a click that late changes nothing."""
+        if self.profile_before is not None:
+            self.profile_before.pick(length)
 
     def start_ask(self):
         if self.ask_state != IDLE or self.recording:
@@ -1181,6 +1241,7 @@ class Dikte:
         self.ticker.stop()
         self._clear_pause()
         self._set_state(BUSY)
+        self._expect_cleanup()
         self.overlay.show_busy(t("Waiting for the one before it…")
                                if self._transcripts_pending
                                else t("Transcribing…"))
@@ -1351,6 +1412,8 @@ class Dikte:
     def _tick(self):
         seconds = self._recorded_seconds()
         self._recording_overlay().set_seconds(seconds)
+        if self._lengths_pending and self.state == RECORDING:
+            self._offer_lengths()
         if seconds >= self.conf["max_seconds"]:
             (self.stop_ask if self.recorder_owner == ASK else self.stop)()
 
