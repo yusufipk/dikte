@@ -21,6 +21,7 @@ NOTE_HEIGHT = 18   # a line under a recording that says what came with it
 NOTE_LINES = 2     # how many of them a note may take before it is elided
 MIN_WIDTH = 210
 MAX_WIDTH = 460
+BUSY_WIDTH = 540   # for a progress line that names two picks and a language
 MARGIN = 28
 LEAST_MARGIN = 8   # on a screen too narrow for the lengths and the whole of it
 GAP = 10        # between two indicators sharing a corner
@@ -742,7 +743,8 @@ class Overlay(QWidget):
             extra = 76 + (18 if self._can_dismiss else 0)
             words = max(metrics.horizontalAdvance(self.message),
                         metrics.horizontalAdvance(self._next_line))
-            width = max(MIN_WIDTH, min(MAX_WIDTH, words + extra))
+            most = BUSY_WIDTH if self.state == "busy" else MAX_WIDTH
+            width = max(MIN_WIDTH, min(most, words + extra))
         if self.choosing:
             self._measure_choices()
             self._bare = width + LENGTH_GAP + self._lengths_width() + LENGTH_EDGE

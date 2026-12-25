@@ -11,7 +11,7 @@ from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PyQt6.QtGui import QHelpEvent, QMouseEvent
 from PyQt6.QtWidgets import QApplication
 
-from dikte import api, app, config as cfg, i18n, overlay, profiles, profiles_ui, theme, worker
+from dikte import api, app, config as cfg, i18n, overlay, profiles, profiles_ui, settings_ui, theme, worker
 from tests.support import DikteTest, make_wav, speech
 from tests.test_worker import ChainBase
 
@@ -1053,6 +1053,67 @@ class Recording(DikteTest):
                 self.assertEqual(profiles.named_profiles(target.conf)[0]["style"],
                                  {"brevity": "complete" if picked else "concise"})
                 self.assertEqual(profiles.default_profile(target.conf)["style"], {})
+
+    def slow(self, gate, **chat):
+        """A dictation under a profile that is not found out before `gate`."""
+        self.addCleanup(gate.set)
+        target = self.dikte(profiles=[{"id": "aa", "name": "Chat", "apps": ["slack"], **chat}])
+        self.enterContext(mock.patch.object(
+            app.frontapp, "program_name", side_effect=lambda _f: gate.wait(5) and "slack"))
+        target.start()
+        return target
+
+    def test_a_pick_is_kept_though_the_recording_ended_before_the_profile_was_known(self):
+        gate = threading.Event()
+        target = self.slow(gate)
+        click_length(target.overlay, "short")
+        target.stop()
+        later = []
+        with mock.patch.object(app.QTimer, "singleShot",
+                               side_effect=lambda _ms, fn: later.append(fn)):
+            target._on_recorded("speech.wav", 5.0, [])
+            later.pop()()   # still not known
+            lookup = target.pipeline.run.call_args.kwargs["profile"]
+            gate.set()
+            lookup._thread.join(5)
+            later.pop()()
+        self.assertEqual(later, [])
+        self.assertEqual(profiles.named_profiles(cfg.Config())[0]["style"], {"brevity": "concise"})
+
+    def test_a_click_taken_back_before_the_profile_is_known_is_no_pick(self):
+        gate = threading.Event()
+        target = self.slow(gate, style={"formality": "casual"})
+        click_length(target.overlay, "formal")
+        click_length(target.overlay, "formal")
+        gate.set()
+        target.profile_before._thread.join(5)
+        target._tick()
+        self.assertEqual(target.overlay.formality, "casual")
+        self.assertEqual(profiles.named_profiles(target.conf)[0]["style"], {"formality": "casual"})
+        target.stop()
+        self.assertEqual(self.job(target).style, {"formality": "casual"})
+
+    def test_a_click_writes_only_what_it_picked(self):
+        target = self.dikte()
+        target.start()
+        click_length(target.overlay, "formal")
+        target.conf["profile_default"] = {"style": {"formality": "casual"}}   # in Settings
+        click_length(target.overlay, "short")
+        self.assertEqual(profiles.default_profile(target.conf)["style"],
+                         {"formality": "casual", "brevity": "concise"})
+
+    def test_an_open_settings_window_hears_of_a_pick(self):
+        target = self.dikte()
+        target.settings_window = mock.Mock(spec=settings_ui.SettingsWindow)
+        target.start()
+        click_length(target.overlay, "short")
+        target.settings_window.adopt_picks.assert_called_once_with("", {"brevity": "concise"})
+        self.assertEqual(profiles.default_profile(cfg.Config())["style"], {"brevity": "concise"})
+        # It has to, even when the file could not be written: the config has it.
+        with mock.patch.object(target.conf, "save", side_effect=OSError("full")), \
+                contextlib.redirect_stderr(io.StringIO()):
+            click_length(target.overlay, "formal")
+        target.settings_window.adopt_picks.assert_called_with("", {"formality": "formal"})
 
     def test_trouble_with_the_lengths_never_costs_the_recording(self):
         target = self.dikte()

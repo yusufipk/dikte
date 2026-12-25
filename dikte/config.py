@@ -589,7 +589,8 @@ DEFAULTS = {
     # Off, so that an indicator stays where it appeared unless it is asked to
     # keep up with the pointer. Nothing to say when a screen is named above.
     "overlay_follows_pointer": False,
-    # Short, normal and long on the indicator while a dictation is recorded.
+    # The text lengths and the formality on the indicator while a dictation is
+    # recorded. What is picked there goes into the profile.
     # Off, the indicator lets every click through to the window under it.
     "overlay_lengths": True,
     "keep_audio": False,

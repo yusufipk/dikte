@@ -1635,9 +1635,11 @@ class SettingsWindow(QDialog):
         """What was picked on the indicator has been written into a profile;
         see ProfilesEditor.adopt_picks(). Kept to that, as this comes in the
         middle of a recording: reloading the form asks a lot of the system."""
-        self.profiles_editor.adopt_picks(ident, style, self._saved_form[-1])
-        for key in ("profile_default", "profiles"):
-            self._loaded_config[key] = self.conf[key]
+        self.profiles_editor.adopt_picks(ident, style, self._saved_form[-1],
+                                         bool(self.conf["style_learning"]))
+        # The pick and nothing else: whatever is different in the config since
+        # the form was filled has to stay different, or saving would undo it.
+        profiles.keep(self._loaded_config, ident, style)
         self._show_dirty()
 
     def refresh_sources(self):

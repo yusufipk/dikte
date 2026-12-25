@@ -364,9 +364,34 @@ class Settings(DikteTest):
                          ({"brevity": "concise"}, "Write numbers as digits"))
         self.assertEqual(chat["style"], {"formality": "casual"})
         # And one taken off again on the page goes.
+        self.pick(window, "", formality="formal")
         editor.style_boxes["brevity"].setCurrentIndex(0)
         window._save(quiet=True)
-        self.assertEqual(profiles.default_profile(cfg.Config())["style"], {})
+        self.assertEqual(profiles.default_profile(cfg.Config())["style"], {"formality": "formal"})
+
+    def test_a_pick_does_not_make_a_save_undo_what_came_from_outside(self):
+        window = self.window(self.config(profile_default={"style": {"sentences": "short"}}))
+        window.max_seconds.setValue(window.max_seconds.value() + 1)   # so nothing is reloaded
+        window.conf["profiles"] = [{"id": "bb", "name": "Mail"}]      # dikte config set
+        window.refresh_configuration()
+        self.pick(window, "", brevity="concise")
+        window._save(quiet=True)
+        stored = cfg.Config()
+        self.assertEqual([p["name"] for p in profiles.named_profiles(stored)], ["Mail"])
+        self.assertEqual(profiles.default_profile(stored)["style"],
+                         {"sentences": "short", "brevity": "concise"})
+
+    def test_a_learned_preference_goes_with_the_pick_that_replaces_it(self):
+        window = self.window(self.config(style_learning=True, profile_default={
+            "learned": {"brevity": "concise"}}))
+        editor = window.profiles_editor
+        editor.select(0)
+        self.assertFalse(editor.learned.isHidden())
+        editor.style_learning.setChecked(False)   # not saved yet
+        self.pick(window, "", brevity="")
+        self.assertTrue(editor.learned.isHidden())
+        window._save(quiet=True)
+        self.assertEqual(profiles.default_profile(cfg.Config())["learned"], {})
 
     def test_the_profiles_page_leads_to_the_text_lengths(self):
         self.addCleanup(i18n.set_language, i18n.language())
