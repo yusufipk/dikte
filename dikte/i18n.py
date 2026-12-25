@@ -539,12 +539,12 @@ TR = {
     "combination also reaches the focused application.":
         "Anında çalışır, oturum yenilemek gerekmez. Tek farkı: tuş kombinasyonu "
         "odaktaki uygulamaya da iletilir.",
-    "KWin only reads shortcut settings at startup. After 'Install' the shortcut "
-    "shows up under System Settings → Shortcuts, but it will not fire until you "
-    "log out and back in. Until then, use the built-in listener.":
-        "KWin, kısayol ayarlarını yalnızca açılışta okur. 'Kur' dedikten sonra kısayol "
-        "Sistem Ayarları → Kısayollar altında görünür ama oturumu yeniden açana kadar "
-        "tetiklenmez. O zamana kadar yerleşik dinleyiciyi kullanabilirsin.",
+    "If KDE cannot take a shortcut while it is running, the message after "
+    "'Install' says so and the shortcut waits for your next login. Until then, "
+    "use the built-in listener.":
+        "KDE çalışırken bir kısayolu alamazsa 'Kur' dedikten sonra çıkan mesaj bunu "
+        "söyler ve kısayol bir sonraki oturum açılışını bekler. O zamana kadar "
+        "yerleşik dinleyiciyi kullanabilirsin.",
     "The shortcut starts working as soon as it is installed.":
         "Kısayol kurulur kurulmaz çalışmaya başlar.",
     "Dikte asks macOS for these combinations itself, while it is running. "
@@ -572,12 +572,26 @@ TR = {
     "Shortcut conflict": "Kısayol çakışması",
     "{shortcut} is also used by:\n\n{list}\n\nInstall anyway?":
         "{shortcut} şu girdilerde de kullanılıyor:\n\n{list}\n\nYine de kurulsun mu?",
-    "Shortcut saved: {shortcut}\nKWin only reads this file at startup, so it "
-    "will not fire until you log out and back in. To use it right away, turn on "
-    "the built-in listener.":
+    "Shortcut saved: {shortcut}\nKWin only reads this file at startup, so "
+    "{shortcut} will not fire until you log out and back in. To use it right "
+    "away, turn on the built-in listener.":
         "Kısayol kaydedildi: {shortcut}\nKWin bu dosyayı yalnızca açılışta okuduğu için "
-        "oturumu yeniden açana kadar tetiklenmez. Hemen kullanmak istersen "
+        "{shortcut} oturumu yeniden açana kadar tetiklenmez. Hemen kullanmak istersen "
         "yerleşik dinleyiciyi aç.",
+    "Until you log out and back in, {shortcut} still looks for Dikte in its "
+    "previous location.":
+        "Oturumu yeniden açana kadar {shortcut}, Dikte'yi eski konumunda arar.",
+    "KDE would not give Dikte {shortcut}; it is already used by: {holder}. "
+    "Free it in System Settings → Shortcuts or pick another combination, then "
+    "install it again.":
+        "KDE, {shortcut} kısayolunu Dikte'ye vermedi; bu tuşları kullanan: {holder}. "
+        "Sistem Ayarları → Kısayollar'dan boşa çıkar ya da başka bir kombinasyon "
+        "seç, sonra yeniden kur.",
+    "{shortcut} is also used by: {holder}. If that opens instead of Dikte, "
+    "free it in System Settings → Shortcuts.":
+        "{shortcut} kısayolunu kullanan başka bir girdi var: {holder}. Dikte "
+        "yerine o açılırsa Sistem Ayarları → Kısayollar'dan boşa çıkar.",
+    "another shortcut": "başka bir kısayol",
     "Could not write the desktop file: {error}": "Desktop dosyası yazılamadı: {error}",
     "Could not write kglobalshortcutsrc: {error}": "kglobalshortcutsrc yazılamadı: {error}",
     "Could not parse the shortcut: {shortcut}": "Kısayol çözümlenemedi: {shortcut}",
@@ -1496,8 +1510,8 @@ TR = {
         "{desktop} kısayolu henüz etkin değilken işe yarar. Oturumu yeniden "
         "başlatmadan hemen çalışır. Tek fark, tuş kombinasyonu odaktaki "
         "uygulamaya da ulaşır.",
-    "Installed shortcuts start working after you log in again.":
-        "Kurulan kısayollar yeniden oturum açınca çalışmaya başlar.",
+    "Installed shortcuts normally work right away.":
+        "Kurulan kısayollar normalde hemen çalışır.",
     "Dikte holds these combinations while it runs.": "Dikte bu kombinasyonları çalıştığı sürece tutar.",
     "Dikte listens for these combinations while it runs.": "Dikte bu kombinasyonları çalıştığı sürece dinler.",
     "Desktop command": "Masaüstü komutu",

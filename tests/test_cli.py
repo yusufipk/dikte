@@ -493,6 +493,43 @@ class ShortcutStatus(DikteTest):
         self.assertEqual(answer["shortcuts"]["toggle"]["configured"],
                          cfg.Config()["shortcut"])
 
+    def test_a_refused_key_is_an_error_and_is_not_stored(self):
+        before = cfg.Config()["shortcut"]
+        refused = {"action": [[hotkey.CANCEL_DESKTOP_ID, "_launch", "Discard", "Discard"]],
+                   "isGlobalShortcutAvailable": [False], "shortcut": [[]]}
+        with mock.patch.object(hotkey, "backend", return_value=hotkey.KDE), \
+                mock.patch.object(hotkey, "APPLICATIONS_DIR", self.path("applications")), \
+                mock.patch.object(hotkey, "SHORTCUTS_FILE", self.path("rc")), \
+                mock.patch.object(hotkey, "_kglobalaccel_call",
+                                  lambda method, _args: (True, refused[method])):
+            code, _, err = self.run_cmd(cli.cmd_shortcut, shortcut="install",
+                                        which="toggle", combo="Meta+X",
+                                        force=True, json=False)
+        self.assertEqual(code, 1)
+        self.assertIn("already used by: Discard", err)
+        self.assertEqual(cfg.Config()["shortcut"], before)
+
+    def test_force_is_offered_only_where_it_can_help(self):
+        rc = self.path("rc")
+        rc.write_text("[kwin]\nOverview=Meta+W,Meta+W,Toggle Overview\n", encoding="utf-8")
+        holder = ["kwin", "Overview", "KWin", "Toggle Overview"]
+        for action, free, said, unsaid in (
+                (holder, False, "KWin → Toggle Overview", "--force"),
+                ([], True, "--force", "would not give")):
+            answers = {"action": [action], "isGlobalShortcutAvailable": [free],
+                       "shortcut": [[]]}
+            with mock.patch.object(hotkey, "backend", return_value=hotkey.KDE), \
+                    mock.patch.object(hotkey, "APPLICATIONS_DIR", self.path("applications")), \
+                    mock.patch.object(hotkey, "SHORTCUTS_FILE", rc), \
+                    mock.patch.object(hotkey, "_kglobalaccel_call",
+                                      lambda method, _args, said=answers: (True, said[method])):
+                code, _, err = self.run_cmd(cli.cmd_shortcut, shortcut="install",
+                                            which="toggle", combo="Meta+W",
+                                            force=False, json=False)
+            self.assertEqual(code, 1)
+            self.assertIn(said, err)
+            self.assertNotIn(unsaid, err)
+
 
 class Providers(DikteTest):
     """The terminal reaches every provider the settings window does."""
