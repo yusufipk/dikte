@@ -11,14 +11,17 @@ a server of their own on the loopback interface.
 
 import base64
 import contextlib
+import http.client
 import http.server
 import io
 import json
 import os
+import ssl
 import threading
 import time
 import unittest
 import wave
+from unittest import mock
 
 from dikte import api
 from dikte import ggml
@@ -140,6 +143,40 @@ class Retryable(unittest.TestCase):
             with self.assertRaises(api.ApiError) as caught:
                 api._request("https://example.test", b"{}", {})
         self.assertTrue(caught.exception.retryable)
+
+
+class TlsContext(unittest.TestCase):
+    """The one context the requests share, which must be no weaker than the
+    one urllib makes for each of them."""
+
+    def setUp(self):
+        patcher = mock.patch.object(api, "_tls", (0.0, None))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_it_checks_the_certificate_and_the_name_on_it(self):
+        ours = api._tls_context()
+        theirs = http.client.HTTPSConnection("example.test")._context
+        self.assertEqual(ours.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(ours.check_hostname)
+        for name in ("verify_mode", "check_hostname", "verify_flags", "options",
+                     "minimum_version", "maximum_version", "post_handshake_auth"):
+            with self.subTest(name=name):
+                self.assertEqual(getattr(ours, name), getattr(theirs, name))
+        self.assertEqual(ours.cert_store_stats(), theirs.cert_store_stats())
+
+    def test_two_requests_share_it_and_nothing_else(self):
+        first, second = (api._TrackedHTTPS(api._Sockets()) for _ in range(2))
+        self.assertIs(first._context, second._context)
+        self.assertIsNot(first._connect("example.test"), second._connect("example.test"))
+
+    def test_the_certificates_are_read_again_after_a_while(self):
+        with mock.patch.object(api.time, "monotonic", return_value=1000.0) as clock:
+            first = api._tls_context()
+            clock.return_value += api.TLS_CONTEXT_SECONDS
+            self.assertIs(api._tls_context(), first)
+            clock.return_value += 1
+            self.assertIsNot(api._tls_context(), first)
 
 
 class ExtractError(unittest.TestCase):

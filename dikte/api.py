@@ -34,6 +34,7 @@ import os
 import re
 import secrets
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -380,9 +381,35 @@ class _TrackedHTTP(urllib.request.HTTPHandler):
         return conn
 
 
+# How long one TLS context serves before the machine's certificates are read
+# again, so that a certificate added or withdrawn reaches a running Dikte.
+TLS_CONTEXT_SECONDS = 600
+_tls = (0.0, None)   # when it was made, and the context
+
+
+def _tls_context():
+    """The context urllib would make for a request, kept for the next one.
+
+    Making one parses every certificate the machine trusts, which takes longer
+    than anything else done here before a request leaves, and a dictation sends
+    two. Only the settings are shared: each request still opens a connection
+    of its own and checks who answers it.
+    """
+    global _tls
+    made, context = _tls
+    if context is None or time.monotonic() - made > TLS_CONTEXT_SECONDS:
+        context = ssl.create_default_context()
+        # The two things http.client adds to a context it makes itself.
+        context.set_alpn_protocols(["http/1.1"])
+        if context.post_handshake_auth is not None:
+            context.post_handshake_auth = True
+        _tls = (time.monotonic(), context)
+    return context
+
+
 class _TrackedHTTPS(urllib.request.HTTPSHandler):
     def __init__(self, sockets):
-        super().__init__()
+        super().__init__(context=_tls_context())
         self._sockets = sockets
 
     def https_open(self, req):
