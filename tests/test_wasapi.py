@@ -341,6 +341,10 @@ class Devices(DikteTest):
         `call(output)` is the sample an output plays. Returns the speaker
         channel, and leaves what the user was told in `self.warnings`.
         """
+        if sys.platform == "darwin":
+            # WASAPI is Windows only, and the hosted Macs wake threads too late
+            # and too unevenly for a test in real time.
+            self.skipTest("needs threads that wake on time")
         self.warnings = []
         begin = time.perf_counter()
         clock = SimpleNamespace(perf_counter=lambda: (time.perf_counter() - begin) * speed)
