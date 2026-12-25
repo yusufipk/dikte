@@ -429,6 +429,17 @@ def _wanted_assets(program):
     return (f"bin-ubuntu-{arch}.tar.gz",)
 
 
+def install_command(program):
+    """What to type where there is no download to press a button for, or "".
+
+    whisper.cpp on a Mac is the only one: Homebrew has the server that the
+    release does not. llama.cpp attaches a macOS build to its releases.
+    """
+    if sys.platform == "darwin" and program is WHISPER:
+        return "brew install whisper.cpp"
+    return ""
+
+
 def _managed_whisper(program, tag=""):
     """Whether this machine is one Dikte publishes its own whisper-server for.
 
@@ -883,7 +894,7 @@ def install_program(program, tag="", on_progress=None, should_stop=None,
     if item is None:
         # Homebrew's whisper.cpp formula provides the macOS server. Dikte
         # discovers its stable opt path even when the app starts outside a shell.
-        if sys.platform == "darwin" and program is WHISPER:
+        if install_command(program):
             raise LocalError(t(
                 "No macOS server download is available here. Install it with "
                 "`brew install whisper.cpp`, then reopen Settings. Dikte detects "
@@ -2024,6 +2035,14 @@ class Server:
 def _whisper_args(settings):
     binary = program_path(WHISPER, settings["binary"])
     if not binary:
+        command = install_command(WHISPER)
+        if command and settings["binary"]:
+            # The path in the settings wins over whatever gets installed.
+            raise LocalError(t("Custom program unavailable: {path}",
+                               path=settings["binary"]))
+        if command:
+            raise LocalError(t("whisper.cpp is not installed. Install it with: "
+                               "{command}", command=command))
         raise LocalError(t("whisper.cpp is not installed. Settings → API and "
                            "models → Download."))
     model = whisper_model_path(settings["model"])

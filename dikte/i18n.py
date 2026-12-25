@@ -982,6 +982,10 @@ TR = {
     "be used.":
         "İşlemciye yüklendi: ekran kartı açık, ama kullanılamadı.",
     "Not installed.": "Kurulu değil.",
+    "Install it with: {command}": "Şununla kur: {command}",
+    "Copy command": "Komutu kopyala",
+    "Run the command in Terminal, then reopen Settings.":
+        "Komutu Terminal'de çalıştır, sonra Ayarlar'ı yeniden aç.",
     "Installed on the system: {path}": "Sistemde kurulu: {path}",
     "Using custom build: {path}": "Özel derleme kullanılıyor: {path}",
     "Download again": "Yeniden indir",
@@ -1105,6 +1109,8 @@ TR = {
         "kopya, bu ne derse desin işlemcide çalışır.",
     "whisper.cpp is not installed. Settings → API and models → Download.":
         "whisper.cpp kurulu değil. Ayarlar → API ve modeller → İndir.",
+    "whisper.cpp is not installed. Install it with: {command}":
+        "whisper.cpp kurulu değil. Şununla kur: {command}",
     "llama.cpp is not installed. Settings → API and models → Download.":
         "llama.cpp kurulu değil. Ayarlar → API ve modeller → İndir.",
     "No whisper model has been downloaded yet. Settings → API and models → "
@@ -1530,6 +1536,7 @@ TR = {
         "Kayıt saklandı; seçip Tekrar dene'ye bas.",
     "Nothing from this publisher runs here. Choose another one.":
         "Bu yayıncının hiçbir modeli burada çalışmıyor. Başka birini seç.",
+    "The program above is missing.": "Yukarıdaki program yok.",
     "The program above is missing. Download it first.":
         "Yukarıdaki program yok. Önce onu indir.",
     "Not available from this publisher. Pick another model.":

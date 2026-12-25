@@ -2,10 +2,11 @@
 
 import itertools
 import os
+import sys
 from types import SimpleNamespace
 from unittest import mock
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QFont
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QMessageBox, QPushButton
@@ -946,6 +947,24 @@ class LocalSetup(HomeFixture):
         dialog = self.dialog()
         self.assertEqual(dialog.privacy.text(), "Nothing leaves this computer.")
         self.assertTrue(dialog.cleanup_keep.isHidden())
+
+    def test_a_mac_without_the_engine_is_given_the_command(self):
+        from dikte import ggml
+        self.patch_attr(sys, "platform", "darwin")
+        dialog = self.dialog()
+        self.assertIn("brew install whisper.cpp", dialog.local_status.text())
+        self.assertEqual(dialog.go.text(), "Copy command")
+        with mock.patch.object(dialog.box, "_install_program") as install:
+            dialog.go.click()
+        install.assert_not_called()
+        self.assertEqual(QApplication.clipboard().text(), "brew install whisper.cpp")
+        # Installed in the terminal, and back to this window.
+        self.patch_attr(ggml, "_macos_homebrew_program",
+                        lambda program: "/opt/homebrew/opt/whisper.cpp/bin/whisper-server")
+        with mock.patch.object(dialog, "isActiveWindow", return_value=True):
+            QApplication.sendEvent(dialog, QEvent(QEvent.Type.ActivationChange))
+        self.assertEqual(dialog.local_status.text(), "")
+        self.assertEqual(dialog.go.text(), "Download and use")
 
     def test_the_expert_box_is_folded_away(self):
         dialog = self.dialog()
