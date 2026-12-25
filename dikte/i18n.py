@@ -315,12 +315,12 @@ TR = {
     "Indicator corner": "Gösterge köşesi",
     "Pick the length and formality on the indicator while speaking":
         "Konuşurken uzunluğu ve resmiyeti göstergeden seç",
-    "{short}, {normal} or {long}, and {casual}, {neutral} or {formal}.":
-        "{short}, {normal} ya da {long}; {casual}, {neutral} ya da {formal}.",
-    "The profile remembers a pick; the indicator blocks clicks while recording.":
-        "Seçimi profil hatırlar; kayıt sürerken göstergenin arkasına tıklanamaz.",
-    "A pick lasts for that dictation; the indicator blocks clicks while recording.":
-        "Seçim yalnızca o dikteyi etkiler; kayıt sürerken göstergenin arkasına tıklanamaz.",
+    "{short}, {normal} or {long}, and {casual}, {neutral} or {formal}. "
+    "While recording, the window behind the indicator cannot be clicked.":
+        "{short}, {normal} ya da {long}; {casual}, {neutral} ya da {formal}. "
+        "Kayıt sürerken göstergenin arkasındaki pencereye tıklanamaz.",
+    "Your pick is saved to the profile.": "Seçimin profile kaydedilir.",
+    "A pick lasts for that dictation only.": "Seçimin yalnızca o dikte için geçerlidir.",
     "Go to the indicator setting": "Gösterge ayarına git",
     "The length and the formality can also be picked on the indicator while speaking; the setting is in General.":
         "Uzunluk ve resmiyet konuşurken göstergeden de seçilebilir; ayarı Genel sayfasındadır.",
@@ -340,9 +340,9 @@ TR = {
     "in a neutral tone": "Nötr bir dille",
     "in a formal tone": "Resmi bir dille",
     "Relaxed, like a message to a colleague.": "Rahat, iş arkadaşına mesaj yazar gibi.",
-    "Neither chatty nor stiff.": "Ne laubali ne resmi.",
+    "Neither chatty nor stiff.": "Ne samimi ne resmi.",
     "Like a professional email.": "Profesyonel bir e-posta gibi.",
-    "Click again to keep your own tone.": "Kendi üslubunda kalması için yeniden tıkla.",
+    "Click again to keep your own tone.": "Kendi üslubunu korumak için yeniden tıkla.",
     "Says the same in fewer words.": "Aynı şeyi daha az sözcükle yazar.",
     "Leaves the length as it comes out.": "Uzunluğa karışmaz.",
     "Drops filler and repetition.": "Dolgu sözcüklerini ve tekrarları atar.",

@@ -280,13 +280,14 @@ class Settings(DikteTest):
             self.assertEqual(says, not window.lengths_link.isHidden())
             self.assertFalse(window.lengths_row.isHidden())
             if not says:
-                self.assertIn("blocks clicks", window.lengths_note.text())
+                self.assertIn("pick", window.lengths_note.text())
             return says
 
         self.assertFalse(window.overlay_lengths.isChecked())
         self.assertTrue(row.isHidden())
         self.assertEqual(window.overlay_lengths.toolTip(),
-                         "Short, Normal or Full, and Casual, Neutral or Formal.")
+                         "Short, Normal or Full, and Casual, Neutral or Formal. While "
+                         "recording, the window behind the indicator cannot be clicked.")
         window.cleanup_enabled.setChecked(False)
         self.assertTrue(row.isHidden())   # nobody asked for them
         window.overlay_lengths.setChecked(True)
@@ -320,12 +321,12 @@ class Settings(DikteTest):
     def test_the_line_under_the_lengths_says_how_long_a_pick_lasts(self):
         window = self.window(self.config(profile_default={"translate_to": "de"}))
         note = window.lengths_note.text
-        self.assertIn("The profile remembers a pick", note())
+        self.assertEqual(note(), "Your pick is saved to the profile.")
         window.profiles_editor.use_style.setChecked(False)
-        self.assertIn("A pick lasts for that dictation", note())
+        self.assertEqual(note(), "A pick lasts for that dictation only.")
         window.profiles_editor.use_style.setChecked(True)
         window.cleanup_enabled.setChecked(False)   # still there for the translation
-        self.assertIn("A pick lasts for that dictation", note())
+        self.assertEqual(note(), "A pick lasts for that dictation only.")
 
     def pick(self, window, ident, **style):
         """What the application does with a pick while Settings is open."""

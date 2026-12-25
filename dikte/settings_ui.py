@@ -2118,7 +2118,8 @@ class SettingsWindow(QDialog):
         self.overlay_lengths = QCheckBox(
             t("Pick the length and formality on the indicator while speaking"))
         self.overlay_lengths.setToolTip(t(
-            "{short}, {normal} or {long}, and {casual}, {neutral} or {formal}.",
+            "{short}, {normal} or {long}, and {casual}, {neutral} or {formal}. "
+            "While recording, the window behind the indicator cannot be clicked.",
             **{key: t(name) for key, name in (*profiles.LENGTH_NAMES.items(),
                                               *profiles.FORMALITY_NAMES.items())}))
         # Said while it is on: how far a choice reaches and what it costs or,
@@ -2157,9 +2158,8 @@ class SettingsWindow(QDialog):
         # A profile keeps a pick only where its own style is applied.
         kept = self.cleanup_enabled.isChecked() and self.profiles_editor.use_style.isChecked()
         note = (t("Cleanup is off, so the choices do not appear.") if not used
-                else t("The profile remembers a pick; the indicator blocks clicks while recording.")
-                if kept else
-                t("A pick lasts for that dictation; the indicator blocks clicks while recording."))
+                else t("Your pick is saved to the profile.") if kept
+                else t("A pick lasts for that dictation only."))
         self.lengths_note.setText(note)
         # No wider than its words, so that the link follows them.
         self.lengths_note.setMaximumWidth(

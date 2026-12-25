@@ -315,6 +315,9 @@ class Bar(DikteTest):
         click(widget, widget._formality_boxes()[0][2].left() - overlay.STYLE_GAP / 2 + 1)
         click(widget, widget.width() - 1)
         self.assertEqual(self.toned, ["casual", "formal"])
+        # Which picks and never takes away: only the marked word itself does.
+        click(widget, widget.width() - 1)
+        self.assertEqual((self.toned, widget.formality), (["casual", "formal"], "formal"))
 
     def test_the_formality_is_one_of_three_or_none(self):
         widget = self.bar("normal")
@@ -329,6 +332,26 @@ class Bar(DikteTest):
         self.assertEqual(widget.accessibleDescription(),
                          "Text length: Normal, Formality: Neutral")
         self.assertEqual(widget.state, "recording")
+
+    def test_a_formality_clicked_off_looks_off_under_the_pointer(self):
+        def word(widget):
+            box = widget._formality_boxes()[1][2].toRect()
+            return widget.grab(box).toImage()
+
+        widget = self.bar("normal")
+        widget.show_recording()
+        widget._anim.stop()
+        plain = word(widget)
+        widget._hover("neutral")
+        lit = word(widget)
+        self.assertNotEqual(lit, plain)
+        click_length(widget, "neutral")
+        click_length(widget, "neutral")
+        self.assertEqual(word(widget), plain)
+        # The pointer coming back to it lights it as any other.
+        widget._hover("formal")
+        widget._hover("neutral")
+        self.assertEqual(word(widget), lit)
 
     def test_a_double_click_does_not_take_it_off_again(self):
         def twice(key):

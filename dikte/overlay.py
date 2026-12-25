@@ -55,7 +55,7 @@ LENGTH_INSET = 2     # from the end of a length to its mark
 LENGTH_WIDTH = 36    # the least a length takes, however short its word
 LENGTH_GAP = 6       # from the recording's part of the bar to the control
 LENGTH_EDGE = 8      # from the control to the end of the bar
-STYLE_GAP = 8        # between the lengths and the formality
+STYLE_GAP = 12       # between the lengths and the formality
 RIBBON = 162         # what the recording takes beside them: 14 bars and the clock
 LEAST_RIBBON = 130   # and what it keeps of that on a narrow screen: seven bars
 BAR_STEP = 4.8       # the closest two of the ribbon's bars may stand beside them
@@ -239,6 +239,7 @@ class Overlay(QWidget):
         self._clicks_size = None   # and the area X11 was given then; see _take_clicks
         self._margin = MARGIN     # to the edges of the screen; see _reposition
         self._hovered = ""        # the choice under the pointer
+        self._cleared = ""        # one just clicked off, plain until the pointer leaves it
         self._tip = None          # a LengthTip, once one was asked for
         self._next_line = ""      # see expect()
         # (key, word, its width, its box's) for each choice, as last measured.
@@ -424,15 +425,23 @@ class Overlay(QWidget):
             # On the press, not the release: the hand is back on its work
             # sooner, and a wrong length is put right by another click.
             self._hide_tip()
-            self._pick(self._choice_at(event.position().x()))
+            self._pick(event.position().x())
         event.accept()
 
-    def _pick(self, key):
-        if key in profiles.FORMALITY_NAMES:
+    def _pick(self, x):
+        key = self._choice_at(x)
+        if key and key == self.formality:
             # The marked one goes off again: having none is a choice too, and
-            # it has no word of its own on the bar.
-            self.formality = "" if key == self.formality else key
-            picked, value = self.formality_picked, self.formality
+            # it has no word of its own on the bar. Only on the word itself,
+            # as a click beside it picks and must not take away.
+            box = next(box for name, _word, box in self._formality_boxes() if name == key)
+            if not box.left() <= x < box.right():
+                return
+            self.formality, self._cleared = "", key
+            picked, value = self.formality_picked, ""
+        elif key in profiles.FORMALITY_NAMES:
+            self.formality, self._cleared = key, ""
+            picked, value = self.formality_picked, key
         elif key and key != self.length:
             self.length = key
             picked, value = self.length_picked, key
@@ -588,6 +597,7 @@ class Overlay(QWidget):
         if self.dismissable or key == self._hovered:
             return
         self._hovered = key
+        self._cleared = ""
         self._hide_tip()
         if key:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1202,7 +1212,8 @@ class Overlay(QWidget):
         inset = LENGTH_INSET if roomy else 1
         held = "_held" if self._held and not self._hovered else ""
         for key, word, box in boxes:
-            marked, hovered = key == chosen, key == self._hovered
+            marked = key == chosen
+            hovered = key == self._hovered and key != self._cleared
             pill = box.adjusted(inset, 3, -inset, -3)
             if marked or hovered:
                 painter.setPen(Qt.PenStyle.NoPen)
