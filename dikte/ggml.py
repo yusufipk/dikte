@@ -306,7 +306,7 @@ def download(item, target, on_progress=None, should_stop=None, require_hash=True
     digest = hashlib.sha256()
     done = 0
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with hub.open_url(request, timeout=60, should_stop=should_stop) as response:
             total = int(response.headers.get("Content-Length") or item.size or 0)
             # Windows refuses to delete a file that is open, so nothing is
             # unlinked until the handle is closed again.
@@ -357,6 +357,9 @@ def download(item, target, on_progress=None, should_stop=None, require_hash=True
                                "open by the running server. Stop it and try "
                                "again.", name=item.name)) from exc
         return True
+    except hub.Stopped:
+        part.unlink(missing_ok=True)
+        return False
     except urllib.error.HTTPError as exc:
         part.unlink(missing_ok=True)
         exc.close()   # it holds the response body open until it is collected
@@ -427,6 +430,17 @@ def _wanted_assets(program):
     if program is LLAMA and _has_vulkan():
         return (f"bin-ubuntu-vulkan-{arch}.tar.gz", f"bin-ubuntu-{arch}.tar.gz")
     return (f"bin-ubuntu-{arch}.tar.gz",)
+
+
+def install_command(program):
+    """What to type where there is no download to press a button for, or "".
+
+    whisper.cpp on a Mac is the only one: Homebrew has the server that the
+    release does not. llama.cpp attaches a macOS build to its releases.
+    """
+    if sys.platform == "darwin" and program is WHISPER:
+        return "brew install whisper.cpp"
+    return ""
 
 
 def _managed_whisper(program, tag=""):
@@ -681,15 +695,20 @@ def managed_vulkan_in_use(binary):
         return False
 
 
-def managed_vulkan_devices(binary, devices=None):
-    """Vulkan cards in the managed whisper binary's actual -dev order."""
-    if not managed_vulkan_in_use(binary) or any(
+def _vulkan_order_known(binary):
+    """Whether the -dev order of this binary can be read at all."""
+    return managed_vulkan_in_use(binary) and not any(
         name in os.environ for name in (
             "GGML_VK_VISIBLE_DEVICES", "GGML_BACKEND_PATH",
             "LD_PRELOAD", "DYLD_LIBRARY_PATH",
             "DYLD_FALLBACK_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES",
         )
-    ):
+    )
+
+
+def managed_vulkan_devices(binary, devices=None):
+    """Vulkan cards in the managed whisper binary's actual -dev order."""
+    if not _vulkan_order_known(binary):
         # Do not rewrite the user's loader environment. Auto/CPU can still
         # use it, but its backend ordering is outside our mapping contract.
         return ()
@@ -712,7 +731,8 @@ def managed_vulkan_devices(binary, devices=None):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            timeout=2,
+            # Waking the sleeping card of a hybrid laptop takes 2 to 2.5 s.
+            timeout=5,
             # The managed bundle runs on Windows too, where a console program
             # started from a windowed one would flash a window of its own.
             creationflags=paths.NO_WINDOW,
@@ -738,6 +758,26 @@ def managed_vulkan_devices(binary, devices=None):
     return hardware.match_backend_devices(
         inventory, _vulkan_backend_names(log)
     )
+
+
+def _dedicated_card(binary):
+    """The card Automatic asks for, or None to leave the choice to whisper.cpp.
+
+    whisper.cpp takes device 0, which on a hybrid laptop is often the
+    integrated one. Only Linux lists its cards and only the managed Vulkan
+    build has a known -dev order, so everything else keeps that default. The
+    probe starts a process, so it is spared where it could change nothing.
+    """
+    if not _vulkan_order_known(binary):
+        return None
+    inventory = hardware.graphics_devices()
+    if not {True, False} <= {device.shared for device in inventory}:
+        return None
+    card = next((device for device in managed_vulkan_devices(binary, inventory)
+                 if device.shared is False), None)
+    # Device 0 is taken anyway. Naming it would only make the fallback load the
+    # model onto the same card a second time.
+    return card if card is not None and card.backend_index else None
 
 
 _HOMEBREW_PREFIXES = (pathlib.Path("/opt/homebrew"), pathlib.Path("/usr/local"))
@@ -883,7 +923,7 @@ def install_program(program, tag="", on_progress=None, should_stop=None,
     if item is None:
         # Homebrew's whisper.cpp formula provides the macOS server. Dikte
         # discovers its stable opt path even when the app starts outside a shell.
-        if sys.platform == "darwin" and program is WHISPER:
+        if install_command(program):
             raise LocalError(t(
                 "No macOS server download is available here. Install it with "
                 "`brew install whisper.cpp`, then reopen Settings. Dikte detects "
@@ -1331,6 +1371,15 @@ def _tail(path, lines=3):
     return " | ".join(found[-lines:])
 
 
+def _complain(message):
+    """Say it on stderr, which may be a terminal closed since. The recovery it
+    is about has to go on either way."""
+    try:
+        print(f"dikte: {message}", file=sys.stderr)
+    except (OSError, ValueError):
+        pass
+
+
 # --- what the server is running on ----------------------------------------
 
 # Both programs say where the model went, and neither is asked: it is printed
@@ -1572,6 +1621,10 @@ class Server:
         self._idle = 0.0
         self._used = 0.0
         self._busy = 0
+        # The settings on which the card Automatic picked could not load the
+        # model, or went down with it. Starts on the same settings leave the
+        # choice to whisper.cpp until they change or Dikte is restarted.
+        self._card_failed = None
 
     # ---- settings --------------------------------------------------------
 
@@ -1665,12 +1718,24 @@ class Server:
             ready = self._current_url()
             if ready:
                 return ready
+            with self._lock:
+                died = self._proc is not None and self._proc.poll() is not None
+                if died:
+                    # Nobody stopped it, it died. A full card can do that on
+                    # the first request, and the retry must not meet it again.
+                    self._card_failed = self._live
+                    last = _tail(self._log)
             # _stop_now rather than stop(): this thread already holds
             # _starting, and the public stop() waits for it.
             self._stop_now()
+            if died:
+                _complain(f"{self.program.name}: the server died: {last}")
             with self._lock:
                 settings, key = dict(self._settings), self._settings_key()
-            proc, port, log, accel = self._launch(settings)
+            wanted = settings
+            if settings.get("device") == "auto" and settings == self._card_failed:
+                wanted = dict(settings, device="default")
+            proc, port, log, accel = self._launch(wanted)
             with self._lock:
                 self._proc, self._port, self._log, self._key = proc, port, log, key
                 self._accel, self._live = accel, settings
@@ -1765,6 +1830,7 @@ class Server:
             model_index = args.index("-m") + 1
             args[model_index] = str(pathlib.Path(args[model_index]).resolve())
             context["cwd"] = str(pathlib.Path(args[0]).parent)
+        picked = settings.get("device") == "auto" and "-dev" in args
         last = ""
         for _ in range(3):
             port = _free_port()
@@ -1810,6 +1876,15 @@ class Server:
                 return proc, port, str(log), _read_accel(self.program, log)
             last = _tail(log)
             self._forget()
+            if picked:
+                # Its memory may be too small for the model or already taken.
+                # Remembered only once the default has worked, since a broken
+                # model file fails on every device.
+                _complain(f"{self.program.name}: the dedicated graphics card did not "
+                          f"take the model, trying the default device: {last}")
+                started = self._launch(dict(settings, device="default"))
+                self._card_failed = settings
+                return started
             # Losing the port between the probe and the bind is the one
             # failure another port fixes, and it has a shape rather than a
             # message: the child died at once without the port ever having
@@ -2024,6 +2099,14 @@ class Server:
 def _whisper_args(settings):
     binary = program_path(WHISPER, settings["binary"])
     if not binary:
+        command = install_command(WHISPER)
+        if command and settings["binary"]:
+            # The path in the settings wins over whatever gets installed.
+            raise LocalError(t("Custom program unavailable: {path}",
+                               path=settings["binary"]))
+        if command:
+            raise LocalError(t("whisper.cpp is not installed. Install it with: "
+                               "{command}", command=command))
         raise LocalError(t("whisper.cpp is not installed. Settings → API and "
                            "models → Download."))
     model = whisper_model_path(settings["model"])
@@ -2048,7 +2131,11 @@ def _whisper_args(settings):
     selection = settings.get("device", "auto")
     if not settings["gpu"] or selection == "cpu":
         args.append("-ng")
-    elif selection != "auto":
+    elif selection == "auto":
+        device = _dedicated_card(binary)
+        if device is not None:
+            args += ["-dev", str(device.backend_index)]
+    elif selection != "default":    # Server's own fallback: no -dev at all
         if isinstance(selection, int):
             raise LocalError(t(
                 "The saved processing device is invalid. Choose a device in Settings."
@@ -2089,6 +2176,10 @@ def _llm_args(settings):
     # All of them, or as many as fit: llama.cpp stops offloading when the card
     # is full rather than failing, and a build with no GPU backend ignores it.
     args += ["-ngl", "99" if settings["gpu"] else "0"]
+    if not settings["gpu"]:
+        # No layers is not the same as no card: a GPU build still opens it and
+        # keeps buffers there, which is memory the user asked to have back.
+        args += ["-dev", "none"]
     if int(settings["threads"]) > 0:
         args += ["-t", str(int(settings["threads"]))]
     return args

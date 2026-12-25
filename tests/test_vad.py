@@ -13,6 +13,12 @@ def levels(*, quiet=0.0005, loud=0.2, quiet_chunks=40, loud_chunks=20):
     return [quiet] * quiet_chunks + [loud] * loud_chunks
 
 
+def stretches(*parts):
+    """A recording built from (dBFS, seconds) stretches."""
+    return [10 ** (db / 20) for db, seconds in parts
+            for _ in range(round(seconds / CHUNK))]
+
+
 class ToDb(unittest.TestCase):
     def test_silence_does_not_take_the_logarithm_of_zero(self):
         self.assertEqual(vad.to_db(0.0), -120.0)
@@ -109,6 +115,58 @@ class IsSilent(unittest.TestCase):
         stats = vad.analyse(levels(), CHUNK)
         self.assertTrue(vad.is_silent(stats, silence_db=-1.0))
         self.assertTrue(vad.is_silent(stats, min_voiced_seconds=999.0))
+
+
+class LoudRecordings(unittest.TestCase):
+    """Where the floor is loud, or is the speech itself, 10 dB is out of reach."""
+
+    def silent(self, *parts, margin_db=10.0):
+        stats = vad.analyse(stretches(*parts), CHUNK, margin_db)
+        return vad.is_silent(stats, margin_db=margin_db)
+
+    def test_speech_over_a_loud_floor_is_sent(self):
+        parts = (-17.58, 6), (-15.0, 4), (-13.07, 5)
+        stats = vad.analyse(stretches(*parts), CHUNK)
+        self.assertAlmostEqual(stats["noise_db"], -17.58, places=2)
+        self.assertAlmostEqual(stats["speech_db"], -13.07, places=2)
+        self.assertFalse(vad.is_silent(stats))
+        self.assertFalse(self.silent((-18.97, 6), (-16.0, 4), (-13.07, 5)))
+
+    def test_speech_without_pauses_is_sent(self):
+        # No quiet chunk anywhere, so the 10th percentile is speech as well.
+        self.assertFalse(self.silent((-22.0, 2), (-18.0, 6), (-14.0, 4)))
+
+    def test_speech_over_music_is_sent(self):
+        self.assertFalse(self.silent((-24.0, 3), (-20.0, 4), (-16.0, 3)))
+
+    def test_one_short_word_over_loud_noise_is_sent(self):
+        self.assertFalse(self.silent((-17.6, 5), (-12.5, 0.45)))
+
+    def test_a_loud_fan_is_still_dropped(self):
+        self.assertTrue(self.silent((-14.0, 5), (-13.0, 5), (-12.1, 5)))
+
+    def test_the_same_movement_in_a_quieter_recording_is_still_dropped(self):
+        # Hum and room tone on a sensitive microphone wander this much.
+        self.assertTrue(self.silent((-35.0, 6), (-32.0, 4), (-29.0, 5)))
+        self.assertTrue(self.silent((-50.0, 6), (-47.0, 4), (-44.0, 5)))
+
+    def test_a_click_over_loud_noise_is_not_long_enough_to_be_a_word(self):
+        self.assertTrue(self.silent((-17.6, 5), (-10.0, 0.2)))
+
+    def test_a_raised_silence_threshold_does_not_ask_for_the_whole_margin(self):
+        for silence_db, *parts in ((-35.0, (-28.5, 6), (-26.0, 4), (-24.0, 5)),
+                                   (-25.0, (-17.58, 6), (-15.0, 4), (-13.07, 5))):
+            with self.subTest(silence_db=silence_db):
+                stats = vad.analyse(stretches(*parts), CHUNK)
+                self.assertFalse(vad.is_silent(stats, silence_db=silence_db))
+
+    def test_the_margin_that_was_set_still_decides(self):
+        faint = (-17.0, 6), (-13.5, 5)
+        self.assertTrue(self.silent(*faint))
+        self.assertFalse(self.silent(*faint, margin_db=3.0))
+        louder = (-17.0, 6), (-12.0, 5)
+        self.assertFalse(self.silent(*louder))
+        self.assertTrue(self.silent(*louder, margin_db=15.0))
 
 
 class Hallucinations(DikteTest):

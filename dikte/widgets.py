@@ -7,6 +7,7 @@ Nord, Dracula, Classic dark and Classic light.
 """
 
 import datetime
+import html
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
@@ -384,6 +385,18 @@ class Spotlight(QWidget):
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 7, 7)
 
 
+def plain_tip(text):
+    """`text` for a tooltip or a message box, shown as it is typed. Qt draws
+    what looks like markup in them as markup, and a file name, a program's
+    title or a server's answer can look like it, down to a picture it would go
+    and fetch. Text without a tag in it is left alone."""
+    text = str(text or "")
+    if "<" not in text and "&lt;" not in text:
+        return text
+    return ("<qt><div style='white-space:pre-wrap'>" + html.escape(text)
+            + "</div></qt>")
+
+
 class GlyphButton(QToolButton):
     """An icon-only tool button whose glyph follows the theme. The words are
     its tooltip and its accessible name."""
@@ -489,8 +502,8 @@ class Notice(QFrame):
 
     def set(self, text, tooltip=""):
         self.label.setText(text)
-        self.setToolTip(tooltip)
-        self.label.setToolTip(tooltip)
+        for part in (self, self.label):
+            part.setToolTip(plain_tip(tooltip))
         self.setAccessibleName(text)
         self.setVisible(bool(text))
 
@@ -913,7 +926,7 @@ class Chip(QLabel):
 
     def set(self, text, tooltip=""):
         self.full = text
-        self.setToolTip(tooltip or text)
+        self.setToolTip(plain_tip(tooltip or text))
         self.setAccessibleName(text)
         self._render()
 
@@ -952,7 +965,7 @@ class ChipRow(QWidget):
             self.set_chips(list(spec[0]), spec[1])
 
     def set_chips(self, chips, tooltip=""):
-        self.setToolTip(tooltip)
+        self.setToolTip(plain_tip(tooltip))
         spec = (tuple(chips), tooltip)
         if spec == self._spec:
             return
@@ -972,7 +985,7 @@ class ChipRow(QWidget):
                 button = QToolButton()
                 button.setObjectName("chiplink")
                 button.setText(text)
-                button.setToolTip(tip or tooltip)
+                button.setToolTip(plain_tip(tip or tooltip))
                 button.setAccessibleName(text)
                 button.setCursor(Qt.CursorShape.PointingHandCursor)
                 button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -993,7 +1006,7 @@ class ChipRow(QWidget):
             chip = Chip(text, tip or tooltip, max_width=self.max_width)
             chip.setObjectName("chiptext")
             row.addWidget(chip)
-            holder.setToolTip(tip or tooltip)
+            holder.setToolTip(plain_tip(tip or tooltip))
             self.layout_.addWidget(holder)
             self.chips.append(chip)
         self.layout_.addStretch(1)
@@ -1394,25 +1407,51 @@ class RowDelegate(QStyledItemDelegate):
                 return True
         return super().eventFilter(viewport, event)
 
-    def _body_lines(self, text, metrics, width):
-        if not text:
-            return []
-        words, lines, current = text.split(), [], ""
-        for word in words:
-            trial = (current + " " + word).strip()
-            if metrics.horizontalAdvance(trial) <= width or not current:
-                current = trial
+    def _wrapped(self, text, metrics, width):
+        """The body broken at words into at most `lines` lines, and the words
+        there was no room for.
+
+        Every row of a list is measured before the first one is drawn, and
+        measuring text is nearly all of what that costs. So the end of a line
+        is guessed from how many characters fit and only settled by
+        measuring, rather than measured again after every word.
+        """
+        words, lines, start = text.split(), [], 0
+        per_char = max(1, metrics.averageCharWidth())
+
+        def measured(end):
+            line = " ".join(words[start:end])
+            return line, metrics.horizontalAdvance(line)
+
+        while start < len(words) and len(lines) < self.lines:
+            end, length = start + 1, len(words[start])
+            while end < len(words) and (length + 1 + len(words[end])) * per_char <= width:
+                length += 1 + len(words[end])
+                end += 1
+            line, used = measured(end)
+            if used > width:
+                # A word too long for a line still gets one of its own.
+                while used > width and end > start + 1:
+                    end -= 1
+                    line, used = measured(end)
             else:
-                lines.append(current)
-                current = word
-                if len(lines) == self.lines:
-                    break
-        if len(lines) < self.lines and current:
-            lines.append(current)
-        lines = lines[:self.lines]
-        used = sum(len(line.split()) for line in lines)
-        if used < len(words):
-            lines[-1] = metrics.elidedText(lines[-1] + " " + " ".join(words[used:]),
+                while end < len(words):
+                    longer, wider = measured(end + 1)
+                    if wider > width:
+                        break
+                    line, used, end = longer, wider, end + 1
+            # The next line is guessed by how wide this one's letters were,
+            # but never at under a pixel each: after a line of invisible ones
+            # the guess would take in all the rest of the text.
+            per_char = max(1, used / len(line))
+            lines.append(line)
+            start = end
+        return lines, words[start:]
+
+    def _body_lines(self, text, metrics, width):
+        lines, rest = self._wrapped(text, metrics, width)
+        if rest:
+            lines[-1] = metrics.elidedText(lines[-1] + " " + " ".join(rest),
                                            Qt.TextElideMode.ElideRight, width)
         return lines
 
@@ -1422,7 +1461,7 @@ class RowDelegate(QStyledItemDelegate):
         if self.inline:
             pad = self.PAD_V - 1
             return QSize(width, pad * 2 + QFontMetrics(body).lineSpacing())
-        lines = self._body_lines(index.data(BODY_ROLE) or "", QFontMetrics(body), width)
+        lines, _rest = self._wrapped(index.data(BODY_ROLE) or "", QFontMetrics(body), width)
         # A row with nothing to say under its text has no meta line at all.
         under = QFontMetrics(meta).height() + 3 if index.data(META_ROLE) else 0
         height = (self.PAD_V * 2 + under
@@ -1956,7 +1995,7 @@ class FileName(QLabel):
 
     def setText(self, text):
         self._full = text or ""
-        self.setToolTip(self._full)
+        self.setToolTip(plain_tip(self._full))
         self.setAccessibleName(self._full)
         self._render()
 

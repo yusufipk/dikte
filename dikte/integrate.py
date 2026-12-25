@@ -28,6 +28,7 @@ happens: what it hands to the programs it starts, and where it looks for the
 certificates that say who it is talking to.
 """
 
+import ntpath
 import os
 import pathlib
 import plistlib
@@ -35,6 +36,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from xml.parsers.expat import ExpatError
 
 # The same identifier install-mac.sh uses, because it is the name of the login
 # item and both must mean the one thing when a Mac has been installed to twice.
@@ -259,6 +261,44 @@ def remove():
     return _linux_remove()
 
 
+def starts_at_login():
+    """Whether there is a login entry and it starts this build."""
+    if sys.platform == "darwin":
+        return _macos_starts_at_login(target())
+    if sys.platform == "win32":
+        # Windows paths are the same file in any case.
+        return (ntpath.normcase(_run_target(_run_entry()))
+                == ntpath.normcase(str(target())))
+    return _linux_starts_at_login(target())
+
+
+def set_start_at_login(on):
+    """Write or delete the login entry and nothing else. OSError is the caller's.
+
+    Turning it off leaves an entry of another installation where it is.
+    """
+    if not on and not starts_at_login():
+        return
+    if sys.platform == "darwin":
+        agent = _agent_path()
+        if not on:
+            agent.unlink()
+            return
+        # Not loaded into launchd now: RunAtLoad would start Dikte on top of
+        # the one already running. The next login reads the file.
+        agent.parent.mkdir(parents=True, exist_ok=True)
+        agent.write_bytes(_agent_plist(target()))
+    elif sys.platform == "win32":
+        if on:
+            _windows_install(target(), force=True)
+        elif not _delete_run_entry():
+            raise OSError(f"could not delete {_run_entry_name()}")
+    elif on:
+        _write(_paths()["autostart"], _login_entry(target()))
+    else:
+        _paths()["autostart"].unlink()
+
+
 # --- the files ------------------------------------------------------------
 
 def _xdg(var, default):
@@ -341,7 +381,8 @@ def _exec_field(*args):
     right, and the difference only shows up in characters no download path has.
     """
     return " ".join(
-        f'"{arg}"' if any(c in arg for c in ' \t"\\$`') else arg
+        '"' + arg.replace('"', '\\"') + '"'
+        if any(c in arg for c in ' \t"\'\\$`') else arg
         for arg in args
     )
 
@@ -377,6 +418,24 @@ def _exec_targets(entry):
             except ValueError:
                 return []
     return []
+
+
+def _login_entry(app):
+    # --autostart is what tells a login start from a click on the menu entry,
+    # and so what lets the setting keep the window closed at login.
+    return _desktop_entry(f"{_exec_field(str(app))} --autostart", autostart=True)
+
+
+def _linux_starts_at_login(app):
+    try:
+        entry = _paths()["autostart"].read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    # Desktop settings switch an entry off by marking it rather than deleting it.
+    lines = {line.replace(" ", "") for line in entry.splitlines()}
+    if lines & {"Hidden=true", "X-GNOME-Autostart-enabled=false"}:
+        return False
+    return str(app) in _exec_targets(entry)
 
 
 def _another_dikte(directory, mine):
@@ -419,13 +478,10 @@ def _linux_install(appimage, force=False):
     if (force or not _still_launches(paths["menu"])) and \
             _write(paths["menu"], _desktop_entry(command)):
         written.append(paths["menu"])
-    # --autostart is what tells a login start from a click on the menu entry,
-    # and so what lets the setting keep the window closed at login.
-    login = f"{command} --autostart"
     there = paths["autostart"].exists()
     wanted = force or (first if not there
                        else not _still_launches(paths["autostart"]))
-    if wanted and _write(paths["autostart"], _desktop_entry(login, autostart=True)):
+    if wanted and _write(paths["autostart"], _login_entry(appimage)):
         written.append(paths["autostart"])
     if _icon(paths["icons"]):
         written.append(paths["icons"] / "hicolor")
@@ -570,6 +626,16 @@ def _macos_agent_app(agent):
         if argument.endswith(".app") and os.path.exists(argument):
             return argument
     return None
+
+
+def _macos_starts_at_login(app):
+    try:
+        entry = plistlib.loads(_agent_path().read_bytes())
+    # ExpatError is what broken XML raises, and it is not a ValueError.
+    except (OSError, ValueError, ExpatError):
+        return False
+    arguments = entry.get("ProgramArguments") if isinstance(entry, dict) else None
+    return isinstance(arguments, list) and str(app) in arguments
 
 
 def _macos_install(app, force=False):

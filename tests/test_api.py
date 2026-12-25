@@ -11,14 +11,17 @@ a server of their own on the loopback interface.
 
 import base64
 import contextlib
+import http.client
 import http.server
 import io
 import json
 import os
+import ssl
 import threading
 import time
 import unittest
 import wave
+from unittest import mock
 
 from dikte import api
 from dikte import ggml
@@ -28,6 +31,7 @@ from tests.support import (
     http_error,
     make_wav,
     multipart_fields,
+    multipart_values,
     raw_body,
     sent_json,
     silence,
@@ -142,6 +146,40 @@ class Retryable(unittest.TestCase):
         self.assertTrue(caught.exception.retryable)
 
 
+class TlsContext(unittest.TestCase):
+    """The one context the requests share, which must be no weaker than the
+    one urllib makes for each of them."""
+
+    def setUp(self):
+        patcher = mock.patch.object(api, "_tls", (0.0, None))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_it_checks_the_certificate_and_the_name_on_it(self):
+        ours = api._tls_context()
+        theirs = http.client.HTTPSConnection("example.test")._context
+        self.assertEqual(ours.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(ours.check_hostname)
+        for name in ("verify_mode", "check_hostname", "verify_flags", "options",
+                     "minimum_version", "maximum_version", "post_handshake_auth"):
+            with self.subTest(name=name):
+                self.assertEqual(getattr(ours, name), getattr(theirs, name))
+        self.assertEqual(ours.cert_store_stats(), theirs.cert_store_stats())
+
+    def test_two_requests_share_it_and_nothing_else(self):
+        first, second = (api._TrackedHTTPS(api._Sockets()) for _ in range(2))
+        self.assertIs(first._context, second._context)
+        self.assertIsNot(first._connect("example.test"), second._connect("example.test"))
+
+    def test_the_certificates_are_read_again_after_a_while(self):
+        with mock.patch.object(api.time, "monotonic", return_value=1000.0) as clock:
+            first = api._tls_context()
+            clock.return_value += api.TLS_CONTEXT_SECONDS
+            self.assertIs(api._tls_context(), first)
+            clock.return_value += 1
+            self.assertIsNot(api._tls_context(), first)
+
+
 class ExtractError(unittest.TestCase):
     def test_the_usual_shape(self):
         body = json.dumps({"error": {"message": "invalid model"}})
@@ -241,6 +279,7 @@ class Headers(unittest.TestCase):
 class Transcribe(DikteTest):
     def setUp(self):
         super().setUp()
+        self.patch_attr(api, "_REFUSED_DICTIONARIES", {})
         self.wav = str(self.path("clip.wav"))
         os.makedirs(self.root, exist_ok=True)
         with open(self.wav, "wb") as fh:
@@ -277,15 +316,111 @@ class Transcribe(DikteTest):
         self.assertEqual(multipart_fields(calls[0])["language"], "tr")
         self.assertNotIn("language", multipart_fields(calls[1]))
 
-    def test_the_glossary_goes_everywhere_but_openrouter(self):
-        """OpenRouter takes the field and throws it away, so spare it the bytes."""
+    def test_the_dictionary_is_a_prompt_for_openai_groq_and_openai_behind_openrouter(self):
         with fake_urlopen({"text": "hi"}) as calls:
-            api.transcribe(OPENAI, self.wav, prompt="Paraşüt, OpenFrame")
-            api.transcribe(GROQ, self.wav, prompt="Paraşüt, OpenFrame")
-            api.transcribe(OPENROUTER, self.wav, prompt="Paraşüt, OpenFrame")
+            for target in (OPENAI, GROQ, OPENROUTER):
+                api.transcribe(target, self.wav, prompt="Paraşüt, OpenFrame")
+        for req in calls:
+            self.assertEqual(multipart_fields(req)["prompt"], "Paraşüt, OpenFrame")
+            self.assertEqual(multipart_values(req, "keyterms[]"), [])
+
+    def test_openrouter_takes_the_dictionary_as_one_term_a_part(self):
+        """A list inside a single part would be read as one long term."""
+        target = OPENROUTER._replace(model="microsoft/mai-transcribe-2.5")
+        with fake_urlopen({"text": "hi"}) as calls:
+            api.transcribe(target, self.wav,
+                           prompt="Paraşüt,  Claude   Code\nOpenFrame, , Paraşüt")
+        self.assertEqual(multipart_values(calls[0], "keyterms[]"),
+                         ["Paraşüt", "Claude Code", "OpenFrame"])
+        self.assertNotIn("prompt", multipart_fields(calls[0]))
+
+    def test_no_more_terms_than_the_model_takes(self):
+        target = OPENROUTER._replace(model="assemblyai/universal-3-6-pro")
+        with fake_urlopen({"text": "hi"}) as calls:
+            api.transcribe(target, self.wav, prompt=", ".join(f"t{i}" for i in range(150)))
+        self.assertEqual(multipart_values(calls[0], "keyterms[]"),
+                         [f"t{i}" for i in range(100)])
+
+    def test_a_model_not_known_to_take_terms_is_sent_none(self):
+        target = OPENROUTER._replace(model="cohere/transcribe-2")
+        with fake_urlopen({"text": "hi"}) as calls:
+            api.transcribe(target, self.wav, prompt="Paraşüt")
+        self.assertEqual(multipart_values(calls[0], "keyterms[]"), [])
+        self.assertNotIn("prompt", multipart_fields(calls[0]))
+
+    def test_refused_terms_do_not_cost_the_dictation(self):
+        target = OPENROUTER._replace(model="deepgram/nova-3")
+        refused = http_error(400, '{"error": {"message": "too many keyterms"}}')
+        with fake_urlopen(refused, {"text": "Merhaba"}) as calls, \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            text = api.transcribe(target, self.wav, language="tr", prompt="Paraşüt")
+        self.assertEqual(text, "Merhaba")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(multipart_values(calls[1], "keyterms[]"), [])
+        self.assertEqual(multipart_fields(calls[1])["language"], "tr")
+        self.assertIn("too many keyterms", said.getvalue())
+
+    def test_a_refused_prompt_does_not_cost_the_dictation_either(self):
+        """OpenAI's models behind OpenRouter get the dictionary as a prompt."""
+        with fake_urlopen(http_error(400), {"text": "Merhaba"}) as calls, \
+                contextlib.redirect_stderr(io.StringIO()):
+            text = api.transcribe(OPENROUTER, self.wav, prompt="Paraşüt")
+        self.assertEqual(text, "Merhaba")
         self.assertIn("prompt", multipart_fields(calls[0]))
-        self.assertIn("prompt", multipart_fields(calls[1]))
-        self.assertNotIn("prompt", multipart_fields(calls[2]))
+        self.assertNotIn("prompt", multipart_fields(calls[1]))
+
+    def test_a_refused_dictionary_is_not_sent_again_until_it_changes(self):
+        target = OPENROUTER._replace(model="deepgram/nova-3")
+        with fake_urlopen(http_error(400), {"text": "Merhaba"}) as calls, \
+                contextlib.redirect_stderr(io.StringIO()):
+            for prompt in ("Paraşüt", "Paraşüt", "OpenFrame"):
+                api.transcribe(target, self.wav, prompt=prompt)
+        self.assertEqual([multipart_values(req, "keyterms[]") for req in calls],
+                         [["Paraşüt"], [], [], ["OpenFrame"]])
+
+    def test_a_refused_dictionary_is_tried_again_after_a_while(self):
+        target = OPENROUTER._replace(model="deepgram/nova-3")
+        with fake_urlopen(http_error(400), {"text": "Merhaba"}) as calls, \
+                contextlib.redirect_stderr(io.StringIO()):
+            for _ in range(2):
+                api.transcribe(target, self.wav, prompt="Paraşüt")
+            for asked in api._REFUSED_DICTIONARIES:
+                api._REFUSED_DICTIONARIES[asked] -= api.REFUSED_DICTIONARY_SECONDS
+            api.transcribe(target, self.wav, prompt="Paraşüt")
+        self.assertEqual([multipart_values(req, "keyterms[]") for req in calls],
+                         [["Paraşüt"], [], [], ["Paraşüt"]])
+
+    def test_a_refusal_at_openrouter_says_nothing_about_another_service(self):
+        """The same model id is served elsewhere, and takes the dictionary there."""
+        with fake_urlopen(http_error(400), {"text": "Merhaba"}) as calls, \
+                contextlib.redirect_stderr(io.StringIO()):
+            api.transcribe(OPENROUTER, self.wav, prompt="Paraşüt")
+            api.transcribe(OPENAI._replace(model=OPENROUTER.model), self.wav,
+                           prompt="Paraşüt")
+        self.assertEqual(multipart_fields(calls[2])["prompt"], "Paraşüt")
+
+    def test_a_400_about_something_else_does_not_switch_the_dictionary_off(self):
+        target = OPENROUTER._replace(model="deepgram/nova-3")
+        with fake_urlopen(http_error(400)) as calls, \
+                contextlib.redirect_stderr(io.StringIO()):
+            for _ in range(2):
+                with self.assertRaises(api.ApiError):
+                    api.transcribe(target, self.wav, prompt="Paraşüt")
+        self.assertEqual([multipart_values(req, "keyterms[]") for req in calls],
+                         [["Paraşüt"], [], ["Paraşüt"], []])
+
+    def test_openai_itself_is_not_asked_again_without_the_prompt(self):
+        with fake_urlopen(http_error(400)) as calls, self.assertRaises(api.ApiError):
+            api.transcribe(OPENAI, self.wav, prompt="Paraşüt")
+        self.assertEqual(len(calls), 1)
+
+    def test_only_a_refusal_is_asked_again_without_the_terms(self):
+        target = OPENROUTER._replace(model="deepgram/nova-3")
+        with fake_urlopen(http_error(429)) as calls, \
+                self.assertRaises(api.ApiError) as caught:
+            api.transcribe(target, self.wav, prompt="Paraşüt")
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(caught.exception.retryable)
 
     def test_groq_goes_to_groq(self):
         with fake_urlopen({"text": "hi"}) as calls:
@@ -320,7 +455,8 @@ class Transcribe(DikteTest):
             target = OPENROUTER._replace(model=model)
             with self.subTest(model=model), fake_urlopen({"text": "Merhaba"}) as calls:
                 result = api.transcribe_detected(target, self.wav, language="auto",
-                                                 prompt="private", mai_clean=True)
+                                                 prompt="Paraşüt, OpenFrame",
+                                                 mai_clean=True)
                 self.assertEqual(result, ("Merhaba", ""))
                 self.assertEqual(len(calls), 1)
                 req = calls[0]
@@ -328,6 +464,7 @@ class Transcribe(DikteTest):
                 self.assertEqual(req.get_header("X-title"), "Dikte")
                 self.assertEqual(sent_json(req), {
                     "model": model, "response_format": "json",
+                    "keyterms": ["Paraşüt", "OpenFrame"],
                     "input_audio": {"data": base64.b64encode(b"RIFFfake").decode(),
                                     "format": "wav"},
                     "provider": {"options": {"azure": {"enhancedMode": {
@@ -335,6 +472,7 @@ class Transcribe(DikteTest):
                 })
                 api.transcribe(target, self.wav, language="tr", mai_clean=True)
                 self.assertEqual(sent_json(calls[1])["language"], "tr")
+                self.assertNotIn("keyterms", sent_json(calls[1]))
 
     def test_mai_clean_is_opt_in_and_limited_to_supported_openrouter_models(self):
         model = "microsoft/mai-transcribe-2.5"

@@ -23,6 +23,7 @@ import wave
 from unittest import mock
 
 from dikte import assistant
+from dikte import audio
 from dikte import config as cfg
 from dikte import ggml
 from dikte import i18n
@@ -92,6 +93,9 @@ class DikteTest(unittest.TestCase):
         # down when it last ran.
         self.patch_attr(assistant, "SESSION_FILE", data_dir / "assistant.json")
         self.patch_attr(update, "STATE_FILE", data_dir / "update.json")
+        # The note that the speakers are muted, which a test must never leave
+        # in, or read out of, the real data directory.
+        self.patch_attr(audio, "MUTE_MARKER", data_dir / "muted-output.json")
         # ggml resolves its own three from paths.DATA_DIR at import, the same
         # way cfg does. Left alone, a test asking what is installed or what the
         # last server ran on would be reading whatever this machine happens to
@@ -112,6 +116,7 @@ class DikteTest(unittest.TestCase):
         self.patch_attr(ggml, "BIN_DIR", data_dir / "bin")
         self.patch_attr(ggml, "MODELS_DIR", data_dir / "models")
 
+        self.patch_attr(i18n, "_system_language", lambda: "")
         i18n.set_language("en")
         self.addCleanup(i18n.set_language, "en")
 
@@ -247,6 +252,13 @@ def multipart_fields(request):
         _, _, value = part.partition("\r\n\r\n")
         fields[name] = value.rstrip("\r\n")
     return fields
+
+
+def multipart_values(request, field):
+    """Every value sent under one name, for a field that is repeated."""
+    body = request.data.decode("utf-8", "replace")
+    return [part.partition("\r\n\r\n")[2].rstrip("\r\n")
+            for part in body.split("\r\n--") if f'name="{field}"' in part]
 
 
 # --- audio ----------------------------------------------------------------

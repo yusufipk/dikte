@@ -39,7 +39,8 @@ up and pasted into the window you were typing in. It runs on Linux, macOS and
 - **Voice commands.** Say a task to Claude Code, Codex or Antigravity and get
   the answer pasted back, or ask about the text you selected.
 - **Meetings.** Your microphone and the other side are recorded together,
-  written out and turned into minutes. Not on Windows yet.
+  written out and turned into minutes. On [Windows](README.windows.md#meetings)
+  the second channel comes from WASAPI loopback.
 - **Audio and video files** become text or `.srt` subtitles.
 - **History** of every dictation, and a `dikte` command for everything the
   window does.
@@ -64,9 +65,9 @@ dikte
 ```
 
 Fedora, Ubuntu, macOS and Windows have their own steps in
-[docs/install.md](docs/install.md). On KDE the shortcuts start working after
-your next login; until then, turn on the built-in listener under Settings →
-Shortcuts, which needs your user in the `input` group.
+[docs/install.md](docs/install.md). If KDE makes a shortcut wait for your
+next login, the installer says so; until then, turn on the built-in listener under
+Settings → Shortcuts, which needs your user in the `input` group.
 
 ## Using it
 

@@ -14,6 +14,8 @@ import contextlib
 import io
 import json
 import os
+import pathlib
+import stat
 import subprocess
 import sys
 import threading
@@ -21,16 +23,22 @@ import unittest
 import wave
 from unittest import mock
 
-from dikte import audio
+from PyQt6.QtWidgets import QApplication
+
+from dikte import audio, wasapi
 from tests.support import (
     DikteTest,
     FakeCompleted,
     only_these_tools,
     pcm,
+    posix_only,
     silence,
     stereo,
     tone,
 )
+
+# One application for the whole run; the mute's call back is queued through it.
+_app = QApplication.instance() or QApplication([])
 
 
 class OnLinux:
@@ -1115,7 +1123,7 @@ class NoFarSideToRecord(DikteTest):
     def test_the_three_sound_systems_each_answer_the_question(self):
         self.assertTrue(audio.PULSE.meetings)
         self.assertTrue(audio.COREAUDIO.meetings)
-        self.assertFalse(audio.DSHOW.meetings)
+        self.assertTrue(audio.DSHOW.meetings)
 
 
 class OnWindows:
@@ -1263,21 +1271,971 @@ class WindowsDevices(OnWindows, DikteTest):
                 mock.patch.object(subprocess, "run", side_effect=OSError("nope")):
             self.assertEqual(audio.list_sources(), [])
 
-    def test_nothing_offers_the_far_side_of_a_meeting(self):
-        """What the speakers play is not a capture device Windows hands out."""
-        with self.listing():
+    def test_dictation_without_the_windows_meeting_libraries(self):
+        with self.listing(), mock.patch.dict(sys.modules, soundcard=None, numpy=None):
+            self.assertIn(f"audio={self.MIC}", audio.recording_command())
             self.assertEqual(audio.list_monitors(), [])
             self.assertEqual(audio.default_monitor(), "")
             self.assertEqual(audio.meeting_commands("mic", "sys"), [])
 
-    def test_a_meeting_says_what_is_wrong_rather_than_where_to_look(self):
+    def test_an_unset_microphone_unplugged_since_the_listing_is_replaced(self):
+        audio._DSHOW_SEEN[:] = [("unplugged", "Headset")]
+        capture = object()
+        with self.listing() as run, \
+                mock.patch.object(wasapi, "Capture",
+                                  side_effect=[OSError("gone"), capture]) as opened:
+            self.assertIs(audio.DSHOW.native_meeting("", "out"), capture)
+        self.assertEqual(opened.call_args_list,
+                         [mock.call("unplugged", "out"), mock.call(self.MIC, "out")])
+        self.assertEqual(run.call_count, 1)
+
+    def test_a_chosen_microphone_that_is_missing_is_not_replaced(self):
+        with self.listing() as run, \
+                mock.patch.object(wasapi, "Capture", side_effect=OSError("gone")) as opened:
+            with self.assertRaisesRegex(OSError, "gone"):
+                audio.DSHOW.native_meeting("chosen", "out")
+        opened.assert_called_once_with("chosen", "out")
+        run.assert_not_called()
+
+    def test_an_empty_microphone_is_said_out_loud_apart_from_its_gaps(self):
+        class Capture:
+            def __init__(self, voice, gaps):
+                self.voice, self.gaps = voice, gaps
+                self.stop, self.error = threading.Event(), ""
+
+            def run(self, write, warn, ask):
+                write(audio.interleave_mono(self.voice, tone(26.0)))
+
+        for voice, gaps, warned in (
+                (silence(26.0), [], 1),
+                (silence(26.0), [(1, 0, 26)], 1),
+                (silence(15.0) + tone(11.0), [(0, 0, 15)], 0),
+                (silence(26.0), [(0, 0, 15)], 1),
+                # A noise suppressor leaves nothing between the words.
+                (silence(20.0) + tone(6.0), [], 0),
+                (tone(26.0), [], 0)):
+            with self.subTest(gaps=gaps, warned=warned):
+                recorder = audio.MeetingRecorder()
+                warnings, stopped = [], []
+                recorder.warned.connect(warnings.append)
+                recorder.stopped.connect(lambda *args, seen=stopped: seen.append(args))
+                with mock.patch.object(wasapi, "Capture",
+                                       return_value=Capture(voice, gaps)):
+                    recorder.start(str(self.path("meeting.wav")), "mic", "out")
+                    recorder._thread.join(timeout=5)
+                    recorder.stop()
+                self.assertEqual(len(stopped), 1)
+                self.assertEqual(len(warnings), warned)
+
+    def test_a_side_that_never_opened_is_explained_however_late(self):
+        class Capture:
+            gaps, error, stop = [], "unsupported format", threading.Event()
+
+            def run(self, write, warn, ask):
+                write(audio.interleave_mono(tone(1.0), silence(1.0)))
+                raise audio.AudioDeviceError(self.error)
+
+        recorder = audio.MeetingRecorder()
+        failed, stopped = [], []
+        recorder.failed.connect(failed.append)
+        recorder.stopped.connect(lambda *args: stopped.append(args))
+        path = str(self.path("meeting.wav"))
+        with mock.patch.object(wasapi, "Capture", return_value=Capture()):
+            recorder.start(path, "mic", "out")
+            recorder._thread.join(timeout=5)
+            self.assertFalse(recorder.has_sound())
+            recorder.stop()
+        self.assertEqual(stopped, [])
+        self.assertIn("unsupported format", failed[0])
+        self.assertFalse(os.path.exists(path))
+
+    def test_a_missing_library_is_explained_when_a_meeting_starts(self):
         recorder = audio.MeetingRecorder()
         failures = []
         recorder.failed.connect(failures.append)
-        with self.listing():
+        with self.listing(), mock.patch.dict(sys.modules, soundcard=None):
             recorder.start(str(self.path("meeting.wav")))
-        self.assertIn("nothing that records what the speakers", failures[0])
+        self.assertIn("pip install soundcard==0.4.6 numpy", failures[0])
         self.assertFalse(recorder.active)
+
+
+class Speakers:
+    """The outputs, as pactl or CoreAudio report and change them: the speakers,
+    which are the default, and headphones the user keeps muted."""
+
+    def __init__(self, device, headphones, muted=False, readable=True,
+                 settable=True, answer=None):
+        self.device, self.headphones = device, headphones
+        self.outputs = {device: muted, headphones: True}
+        self.ports = {}         # {device: active port}, for those with any
+        self.saved = {}         # {port: muted}, for the ports not active
+        self.indexes = {device: 40, headphones: 41}
+        self.carries_the_mute = False       # as PulseAudio does
+        self.just_before_a_change = lambda: None
+        self.sink = device      # the default output
+        self.readable = readable
+        self.settable = settable
+        self.answer = answer
+        self.calls = []
+        self.sets = []      # (device, muted) for every change made
+        self.tries = 0      # changes asked for, made or not
+        self.threads = set()
+
+    @property
+    def muted(self):
+        return self.outputs[self.device]
+
+    def use_port(self, port):
+        """What the sound server does when the speakers' port changes: each
+        port has a mute of its own, saved and brought back with it. One with
+        none saved is unmuted on PipeWire, and left as it is on PulseAudio."""
+        self.saved[self.ports.get(self.device)] = self.muted
+        self.ports[self.device] = port
+        self.outputs[self.device] = self.saved.get(
+            port, self.muted and self.carries_the_mute)
+
+    def use_profile(self, port):
+        """A Bluetooth headset's: a new sink of the same name, too."""
+        self.use_port(port)
+        self.indexes[self.device] += 100
+
+    def ask(self, device):
+        self.threads.add(threading.get_ident())
+        return self.outputs[device] if self.readable else None
+
+    def change(self, device, muted):
+        self.threads.add(threading.get_ident())
+        self.tries += 1
+        if not self.settable or device not in self.outputs:
+            return False
+        self.outputs[device] = muted
+        self.sets.append((device, muted))
+        return True
+
+    def run(self, cmd, **kwargs):
+        """pactl."""
+        self.calls.append(cmd)
+        self.threads.add(threading.get_ident())
+        if cmd[1] == "get-default-sink":
+            return FakeCompleted(stdout=self.sink + "\n")
+        if "list" in cmd:
+            if self.answer is not None:
+                return FakeCompleted(stdout=self.answer)
+            if not self.readable:
+                raise subprocess.CalledProcessError(1, cmd[0])
+            return FakeCompleted(stdout=json.dumps([
+                {"name": name, "mute": self.ask(name), "index": self.indexes[name],
+                 "active_port": self.ports.get(name)} for name in self.outputs]))
+        if any("\0" in word for word in cmd):
+            raise ValueError("embedded null byte")
+        self.just_before_a_change()
+        # A name is taken as well as an index, as pactl does.
+        name = next((name for name, index in self.indexes.items()
+                     if str(index) == cmd[2]), cmd[2])
+        if not self.change(name, cmd[3] == "1"):
+            raise subprocess.CalledProcessError(1, cmd[0])
+        return FakeCompleted()
+
+
+class FakeCoreAudio:
+    """CoreAudio and CoreFoundation in front of Speakers, answering through
+    the same pointers the real ones write to."""
+
+    def __init__(self, speakers):
+        self.speakers = speakers
+        # Outputs with a mute on each of their two channels and none of their own.
+        self.channels_only = set()
+        self.ids = {name: number for number, name in enumerate(speakers.outputs, 40)}
+        self.strings = {}
+        self.calls = []
+        self.set_elements = []
+
+    def _name(self, device):
+        return next(name for name, number in self.ids.items() if number == device)
+
+    def CFStringCreateWithCString(self, _allocator, text, _encoding):
+        handle = 1000 + len(self.strings)
+        self.strings[handle] = text.decode()
+        return handle
+
+    def CFStringGetCString(self, string, buffer, _size, _encoding):
+        buffer.value = self.strings[string.value].encode()
+        return True
+
+    def CFRelease(self, _string):
+        pass
+
+    def AudioObjectGetPropertyData(self, device, address, _size, qualifier,
+                                   _data_size, out):
+        selector = address._obj.selector.to_bytes(4, "big").decode()
+        self.calls.append(("get", selector))
+        value = out._obj
+        if selector == "dOut":
+            value.value = self.ids[self.speakers.sink]
+        elif selector == "uid ":
+            value.value = self.CFStringCreateWithCString(
+                None, self._name(device).encode(), 0)
+        elif selector == "uidd":
+            name = self.strings[qualifier._obj.value]
+            value.value = self.ids[name] if name in self.speakers.outputs else 0
+        else:
+            muted = self.speakers.ask(self._name(device))
+            if muted is None or not self._has_mute(device, address._obj.element):
+                return 0x77686F3F   # 'who?', the property is not there
+            value.value = int(muted)
+        return 0
+
+    def AudioObjectSetPropertyData(self, device, address, _size, _qualifier,
+                                   _data_size, data):
+        self.calls.append(("set", address._obj.selector.to_bytes(4, "big").decode()))
+        self.set_elements.append(address._obj.element)
+        if not self._has_mute(device, address._obj.element):
+            return 0x77686F3F
+        return 0 if self.speakers.change(self._name(device), bool(data._obj.value)) else 1
+
+    def _has_mute(self, device, element):
+        return element in ((1, 2) if self._name(device) in self.channels_only else (0,))
+
+
+class OutputMuteContract:
+    """What muting the speakers owes on every system that can."""
+
+    device = ""
+    headphones = ""
+
+    def speakers(self, **state):
+        speakers = Speakers(self.device, self.headphones, **state)
+        self.stand_in(speakers)
+        self.said = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        return speakers
+
+    def note(self, device):
+        audio.MUTE_MARKER.parent.mkdir(parents=True, exist_ok=True)
+        audio.MUTE_MARKER.write_text(json.dumps(
+            {"platform": sys.platform, "devices": {device: 0}}), "utf-8")
+
+    def mute_and_restore(self, *steps):
+        output = audio.OutputMute()
+        for step in steps:
+            getattr(output, step)()
+        output.wait()
+        return output
+
+    def a_moment_later(self, output):
+        """The next try on the side, without the wait for it."""
+        output.wait()
+        QApplication.processEvents()
+        self.assertTrue(output._again.isActive())
+        output._again.stop()
+        output._again.timeout.emit()
+        output.wait()
+        QApplication.processEvents()
+
+    def test_the_system_can_do_it(self):
+        self.speakers()
+        self.assertTrue(audio.can_mute_output())
+
+    def test_headphones_switched_to_mid_recording_are_left_alone(self):
+        """Muted already, they stay muted, and the speakers come back."""
+        speakers = self.speakers()
+        output = self.mute_and_restore("mute")
+        speakers.sink = self.headphones
+        output.restore()
+        output.wait()
+        self.assertEqual(speakers.outputs, {self.device: False, self.headphones: True})
+        self.assertEqual(speakers.sets, [(self.device, True), (self.device, False)])
+
+    def test_a_dikte_that_died_gives_back_the_device_it_muted_not_the_current_one(self):
+        speakers = self.speakers(muted=True)
+        speakers.sink = self.headphones
+        self.note(self.device)
+        self.mute_and_restore("recover")
+        self.assertEqual(speakers.outputs, {self.device: False, self.headphones: True})
+
+    def test_the_call_back_says_whether_the_speakers_came_back(self):
+        speakers = self.speakers()
+        heard = []
+        output = self.mute_and_restore("mute")
+        speakers.settable = False
+        output.restore(then=heard.append)
+        output.wait()
+        speakers.settable = True
+        output.restore(then=heard.append)
+        output.restore(then=heard.append)
+        output.wait()
+        QApplication.processEvents()
+        self.assertEqual(heard, [False, True, True])
+
+    def test_a_failed_unmute_stays_ours_and_the_next_recording_gives_it_back(self):
+        """Not taken for the user's own mute by the next mute and left muted."""
+        speakers = self.speakers()
+        output = self.mute_and_restore("mute")
+        speakers.settable = False
+        output.restore()
+        output.wait()
+        self.assertTrue(speakers.muted)
+        self.assertTrue(audio.MUTE_MARKER.exists())     # a crash now still recovers
+        speakers.settable = True
+        output.mute()
+        output.restore()
+        output.wait()
+        self.assertFalse(speakers.muted)
+        self.assertFalse(audio.MUTE_MARKER.exists())
+
+    def test_an_output_that_was_playing_is_muted_then_given_back(self):
+        speakers = self.speakers()
+        output = self.mute_and_restore("mute")
+        self.assertTrue(speakers.muted)
+        output.restore()
+        output.wait()
+        self.assertEqual(speakers.sets, [(self.device, True), (self.device, False)])
+
+    def test_an_output_the_user_had_muted_stays_muted(self):
+        speakers = self.speakers(muted=True)
+        self.mute_and_restore("mute", "restore")
+        self.assertTrue(speakers.muted)
+        self.assertEqual(speakers.sets, [])
+
+    def test_a_restore_with_nothing_muted_runs_nothing(self):
+        speakers = self.speakers()
+        self.mute_and_restore("restore")
+        self.assertEqual(speakers.calls, [])
+
+    def test_a_restore_asked_at_once_still_comes_after_its_mute(self):
+        speakers = self.speakers()
+        self.mute_and_restore("mute", "restore", "mute", "restore")
+        self.assertEqual([muted for _, muted in speakers.sets],
+                         [True, False, True, False])
+
+    def test_the_commands_run_off_the_calling_thread(self):
+        speakers = self.speakers()
+        self.mute_and_restore("mute", "restore")
+        self.assertNotIn(threading.get_ident(), speakers.threads)
+
+    def test_a_state_that_cannot_be_read_is_left_alone(self):
+        speakers = self.speakers(readable=False)
+        self.mute_and_restore("mute", "restore")
+        self.assertEqual(speakers.sets, [])
+        self.assertIn("could not tell", self.said.getvalue())
+
+    def test_a_mute_that_failed_is_not_undone(self):
+        speakers = self.speakers(settable=False)
+        self.mute_and_restore("mute", "restore")
+        self.assertEqual(speakers.tries, 1)
+        self.assertIn("could not mute", self.said.getvalue())
+        self.assertFalse(audio.MUTE_MARKER.exists())
+
+    def test_a_restore_that_fails_is_tried_once_per_stop(self):
+        speakers = self.speakers()
+        output = self.mute_and_restore("mute")
+        speakers.settable = False
+        output.restore()
+        output.restore()
+        output.wait()
+        self.assertEqual(speakers.sets, [(self.device, True)])
+        self.assertEqual(speakers.tries, 3)
+        self.assertEqual(self.said.getvalue().count("could not unmute"), 2)
+
+    def test_an_owned_output_unplugged_does_not_stand_in_the_way(self):
+        """A USB DAC pulled out while muted: nothing to give back yet, no
+        warning at every stop, and the next recording mutes what plays now."""
+        speakers = self.speakers()
+        heard = []
+        output = self.mute_and_restore("mute")
+        del speakers.outputs[self.device]
+        speakers.outputs[self.headphones] = False
+        speakers.sink = self.headphones
+        output.restore(then=heard.append)
+        output.restore(then=heard.append)
+        output.mute()
+        output.wait()
+        QApplication.processEvents()
+        self.assertEqual(heard, [True, True])
+        self.assertNotIn("could not unmute", self.said.getvalue())
+        self.assertTrue(speakers.outputs[self.headphones])
+        self.assertEqual(json.loads(audio.MUTE_MARKER.read_text("utf-8"))["devices"],
+                         {self.device: 0, self.headphones: 0})
+
+    def test_an_output_unplugged_while_muted_is_given_back_once_it_returns(self):
+        """The sound system may remember the mute of a device it lost."""
+        speakers = self.speakers()
+        output = self.mute_and_restore("mute")
+        del speakers.outputs[self.device]
+        speakers.sink = self.headphones
+        for _ in range(audio.RESTORE_RETRIES + 2):      # not failures, so no end
+            output.restore()
+        output.wait()
+        self.assertTrue(output.holding())
+        speakers.outputs[self.device] = True
+        output.mute()           # the headphones, which the user keeps muted
+        output.restore()
+        output.wait()
+        self.assertEqual(speakers.outputs, {self.device: False, self.headphones: True})
+        self.assertFalse(output.holding())
+        self.assertFalse(audio.MUTE_MARKER.exists())
+
+    def test_an_output_that_returns_is_given_back_without_another_recording(self):
+        speakers = self.speakers()
+        output = self.mute_and_restore("mute")
+        del speakers.outputs[self.device]
+        output.restore()
+        self.a_moment_later(output)
+        self.assertTrue(output.holding())
+        speakers.outputs[self.device] = True
+        self.a_moment_later(output)
+        self.assertFalse(speakers.muted)
+        self.assertFalse(output.holding())
+        self.assertFalse(output._again.isActive())
+        self.assertFalse(audio.MUTE_MARKER.exists())
+        # Said at the stop, and not again at every try.
+        self.assertEqual(self.said.getvalue().count("is gone"), 1)
+
+    def test_an_output_missing_at_the_start_is_given_back_once_it_is_there(self):
+        """Started at login, before the sound system has found the speakers."""
+        speakers = self.speakers(muted=True)
+        del speakers.outputs[self.device]
+        self.note(self.device)
+        output = self.mute_and_restore("recover")
+        speakers.outputs[self.device] = True
+        self.a_moment_later(output)
+        self.assertFalse(speakers.muted)
+        self.assertFalse(audio.MUTE_MARKER.exists())
+
+    def test_a_mute_of_the_user_s_after_the_output_returned_is_left_alone(self):
+        speakers = self.speakers()
+        output = self.mute_and_restore("mute")
+        del speakers.outputs[self.device]
+        output.restore()
+        self.a_moment_later(output)
+        speakers.outputs[self.device] = False       # back, and unmuted by hand
+        self.a_moment_later(output)
+        speakers.outputs[self.device] = True
+        output.mute()
+        output.restore()
+        output.wait()
+        self.assertTrue(speakers.muted)
+
+    def test_nothing_is_tried_on_the_side_while_a_recording_wants_quiet(self):
+        speakers = self.speakers()
+        output = self.mute_and_restore("mute")
+        QApplication.processEvents()
+        self.assertFalse(output._again.isActive())
+        output._again.timeout.emit()        # due just as the recording began
+        output.wait()
+        self.assertTrue(speakers.muted)
+
+    def test_tries_on_the_side_do_not_use_up_the_ones_at_a_stop(self):
+        speakers = self.speakers()
+        output = self.mute_and_restore("mute")
+        speakers.settable = False
+        output.restore()
+        for _ in range(audio.RESTORE_RETRIES + 2):
+            self.a_moment_later(output)
+        self.assertTrue(output.holding())
+        self.assertEqual(self.said.getvalue().count("could not unmute"), 1)
+        speakers.settable = True
+        self.a_moment_later(output)
+        self.assertFalse(speakers.muted)
+
+    def test_the_tries_on_the_side_grow_rarer_until_the_next_stop(self):
+        """Headphones can stay in all day, and a headset may never return."""
+        speakers = self.speakers()
+        output = self.mute_and_restore("mute")
+        del speakers.outputs[self.device]
+        output.restore()
+        output.wait()
+        QApplication.processEvents()
+        waits = [output._again.interval()]
+        for _ in range(4):
+            self.a_moment_later(output)
+            waits.append(output._again.interval())
+        self.assertEqual(waits, [6000, 12000, 24000, 30000, 30000])
+        output.restore()
+        self.assertEqual(output._again.interval(), 6000)
+
+    @posix_only     # Windows cannot open a folder, and never mutes
+    def test_the_note_is_on_the_disk_whole_before_the_mute_is_made(self):
+        """A power cut keeps the mute, which the sound server saved."""
+        speakers = self.speakers()
+        steps = []
+        fsync, replace, change = os.fsync, pathlib.Path.replace, speakers.change
+
+        def synced(fd):
+            steps.append("folder" if stat.S_ISDIR(os.fstat(fd).st_mode) else "note")
+            fsync(fd)
+
+        def replaced(path, target):
+            self.assertEqual(json.loads(path.read_text("utf-8"))["devices"],
+                             {self.device: 0})
+            steps.append("swap")
+            return replace(path, target)
+
+        speakers.change = lambda *args: (steps.append("mute"), change(*args))[1]
+        with mock.patch.object(os, "fsync", synced), \
+                mock.patch.object(pathlib.Path, "replace", replaced):
+            self.mute_and_restore("mute")
+        self.assertEqual(steps[:4], ["note", "swap", "folder", "mute"])
+
+    def test_the_note_is_there_before_the_mute_is(self):
+        """A Dikte killed in between would leave a mute that is nobody's."""
+        speakers = self.speakers()
+        noted = []
+        change = speakers.change
+        speakers.change = lambda *args: (
+            noted.append(audio.MUTE_MARKER.exists()), change(*args))[1]
+        self.mute_and_restore("mute")
+        self.assertEqual(noted, [True])
+
+    def test_a_mute_that_landed_though_it_was_reported_failed_is_given_back(self):
+        speakers = self.speakers()
+        change = speakers.change
+        speakers.change = lambda *args: change(*args) and False
+        output = self.mute_and_restore("mute")
+        self.assertTrue(speakers.muted)
+        speakers.change = change
+        output.restore()
+        output.wait()
+        self.assertFalse(speakers.muted)
+        self.assertFalse(audio.MUTE_MARKER.exists())
+
+    def test_a_damaged_name_in_the_note_still_calls_back(self):
+        self.speakers()
+        self.note("speakers\0")
+        heard = []
+        output = audio.OutputMute()
+        with mock.patch.object(threading, "excepthook"):
+            output.recover(then=heard.append)
+            output.wait()
+        QApplication.processEvents()
+        self.assertEqual(heard, [True])
+
+    def test_an_output_missing_at_the_start_is_given_back_at_a_later_one(self):
+        speakers = self.speakers(muted=True)
+        del speakers.outputs[self.device]
+        speakers.sink = self.headphones
+        self.note(self.device)
+        self.mute_and_restore("recover")
+        self.assertTrue(audio.MUTE_MARKER.exists())
+        speakers.outputs[self.device] = True
+        self.mute_and_restore("recover")
+        self.assertFalse(speakers.muted)
+        self.assertFalse(audio.MUTE_MARKER.exists())
+
+    def test_sound_turned_back_on_by_hand_after_a_failed_unmute_is_muted_again(self):
+        speakers = self.speakers()
+        output = self.mute_and_restore("mute")
+        speakers.settable = False
+        output.restore()
+        output.wait()
+        speakers.settable = True
+        speakers.outputs[self.device] = False
+        output.mute()
+        output.wait()
+        self.assertTrue(speakers.muted)
+        output.restore()
+        output.wait()
+        self.assertFalse(speakers.muted)
+
+    def test_an_output_that_will_not_unmute_is_given_up_after_two_retries(self):
+        speakers = self.speakers()
+        heard = []
+        output = self.mute_and_restore("mute")
+        speakers.settable = False
+        for _ in range(4):
+            output.restore(then=heard.append)
+        output.wait()
+        QApplication.processEvents()
+        # Warned three times, the last one final, then nothing left to try.
+        self.assertEqual(heard, [False, False, False, True])
+        self.assertEqual(speakers.tries, 4)
+        self.assertEqual(self.said.getvalue().count("giving up"), 1)
+        self.assertFalse(audio.MUTE_MARKER.exists())
+        # Let go, so a recording after the user has unmuted by hand mutes again.
+        speakers.settable = True
+        speakers.outputs[self.device] = False
+        output.mute()
+        output.wait()
+        self.assertTrue(speakers.muted)
+
+    def test_a_recovery_that_fails_is_said_and_not_tried_at_every_start(self):
+        speakers = self.speakers(muted=True, settable=False)
+        self.note(self.device)
+        heard = []
+        for _ in range(audio.RESTORE_RETRIES + 3):
+            output = audio.OutputMute()
+            output.recover(then=heard.append)
+            output.wait()
+            QApplication.processEvents()
+        self.assertEqual(heard, [False, False, False, True, True])
+        self.assertIn("could not unmute", self.said.getvalue())
+        self.assertFalse(audio.MUTE_MARKER.exists())
+        self.assertEqual(speakers.tries, 3)
+
+    def test_a_recovery_before_the_sound_server_is_up_works_at_the_next_start(self):
+        speakers = self.speakers(muted=True, settable=False)
+        self.note(self.device)
+        self.mute_and_restore("recover")
+        self.assertTrue(audio.MUTE_MARKER.exists())
+        speakers.settable = True
+        self.mute_and_restore("recover")
+        self.assertFalse(speakers.muted)
+        self.assertFalse(audio.MUTE_MARKER.exists())
+
+    def test_the_restore_calls_back_on_the_gui_thread_once_it_has_landed(self):
+        speakers = self.speakers()
+        output = self.mute_and_restore("mute")
+        heard = []
+        output.restore(then=lambda ok: heard.append(
+            (ok, speakers.muted, threading.get_ident())))
+        output.wait()
+        self.assertEqual(heard, [])     # queued, not called from the worker
+        QApplication.processEvents()
+        self.assertEqual(heard, [(True, False, threading.get_ident())])
+
+    def test_a_closed_terminal_does_not_stop_the_unmute(self):
+        """Writing to stderr fails once the terminal Dikte came from is gone."""
+        speakers = self.speakers()
+        output = self.mute_and_restore("mute")
+        del speakers.outputs[self.device]
+        heard = []
+        with mock.patch.object(self.said, "write", side_effect=OSError(5, "EIO")), \
+                mock.patch.object(threading, "excepthook"):
+            output.restore(then=heard.append)
+            output.wait()
+        QApplication.processEvents()
+        self.assertEqual(heard, [True])
+        speakers.outputs[self.device] = True
+        self.a_moment_later(output)
+        self.assertFalse(speakers.muted)
+        self.assertFalse(audio.MUTE_MARKER.exists())
+
+    def test_an_unmute_that_breaks_still_calls_back_and_is_tried_again(self):
+        speakers = self.speakers()
+        output = self.mute_and_restore("mute")
+        heard = []
+        broken = audio.sound()._replace(mute_output=mock.Mock(side_effect=TypeError))
+        with mock.patch.object(audio, "sound", return_value=broken), \
+                mock.patch.object(threading, "excepthook"):
+            output.restore(then=heard.append)
+            output.wait()
+        QApplication.processEvents()
+        self.assertEqual(heard, [False])
+        self.assertIn("TypeError", self.said.getvalue())
+        self.a_moment_later(output)
+        self.assertFalse(speakers.muted)
+        self.assertFalse(output.holding())
+
+    def test_failures_while_quitting_do_not_make_it_give_up(self):
+        """The sound server may be gone by then, and nobody sees it said."""
+        speakers = self.speakers()
+        output = self.mute_and_restore("mute")
+        speakers.settable = False
+        for _ in range(audio.RESTORE_RETRIES + 2):
+            output.restore(quitting=True)
+        output.wait()
+        self.assertTrue(output.holding())
+        speakers.settable = True
+        self.mute_and_restore("recover")
+        self.assertFalse(speakers.muted)
+
+    def test_an_output_still_held_is_brought_up_once(self):
+        """At the first quit, also when that is a run after the one that muted
+        it, and again only for a new mute."""
+        speakers = self.speakers()
+        self.mute_and_restore("mute")
+        speakers.settable = False
+        output = self.mute_and_restore("recover")
+        self.assertTrue(output.holding(untold=True))
+        output.told()
+        self.assertTrue(output.holding())
+        self.assertFalse(output.holding(untold=True))
+        output = self.mute_and_restore("recover")
+        self.assertTrue(output.holding())
+        self.assertFalse(output.holding(untold=True))
+        speakers.settable, speakers.outputs[self.device] = True, False
+        output.mute()
+        output.wait()
+        self.assertTrue(output.holding(untold=True))
+
+    def test_the_call_back_comes_with_nothing_to_give_back_too(self):
+        self.speakers()
+        output = audio.OutputMute()
+        heard = []
+        output.restore(then=heard.append)
+        output.wait()
+        QApplication.processEvents()
+        self.assertEqual(heard, [True])
+
+    def test_a_mute_leaves_a_note_and_the_restore_takes_it_away(self):
+        self.speakers()
+        output = self.mute_and_restore("mute")
+        self.assertEqual(json.loads(audio.MUTE_MARKER.read_text("utf-8")),
+                         {"platform": sys.platform, "devices": {self.device: 0},
+                          "told": []})
+        output.restore()
+        output.wait()
+        self.assertFalse(audio.MUTE_MARKER.exists())
+
+    def test_the_user_s_own_mute_leaves_no_note(self):
+        self.speakers(muted=True)
+        self.mute_and_restore("mute")
+        self.assertFalse(audio.MUTE_MARKER.exists())
+
+    def test_a_dikte_that_died_muted_gives_the_speakers_back_next_time(self):
+        speakers = self.speakers(muted=True)
+        self.note(self.device)
+        self.mute_and_restore("recover")
+        self.assertEqual(speakers.sets, [(self.device, False)])
+        self.assertFalse(audio.MUTE_MARKER.exists())
+
+    def test_no_note_no_recovery(self):
+        speakers = self.speakers(muted=True)
+        self.mute_and_restore("recover")
+        self.assertEqual(speakers.calls, [])
+
+    def test_a_note_from_another_system_or_unreadable_is_dropped(self):
+        for note in (json.dumps({"platform": "plan9", "devices": {"speakers": 0}}),
+                     json.dumps({"platform": sys.platform, "devices": {"": 0}}),
+                     "not json", "[]"):
+            with self.subTest(note=note):
+                speakers = self.speakers(muted=True)
+                audio.MUTE_MARKER.parent.mkdir(parents=True, exist_ok=True)
+                audio.MUTE_MARKER.write_text(note, "utf-8")
+                self.mute_and_restore("recover")
+                self.assertEqual(speakers.calls, [])
+                self.assertFalse(audio.MUTE_MARKER.exists())
+
+
+class LinuxOutputMute(OnLinux, OutputMuteContract, DikteTest):
+    device = "alsa_output.speakers"
+    headphones = "bluez_output.headphones"
+
+    def stand_in(self, speakers):
+        self.enterContext(only_these_tools("pactl"))
+        self.enterContext(mock.patch.object(subprocess, "run",
+                                            side_effect=speakers.run))
+
+    def test_no_tool_installed(self):
+        with only_these_tools(), \
+                mock.patch.object(subprocess, "run") as run, \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.mute_and_restore("mute", "restore")
+        run.assert_not_called()
+
+    def test_without_pactl_the_setting_is_left_out(self):
+        with only_these_tools("parecord"):
+            self.assertFalse(audio.can_mute_output())
+
+    def test_the_commands(self):
+        speakers = self.speakers()
+        self.mute_and_restore("mute", "restore")
+        self.assertEqual(speakers.calls, [
+            ["pactl", "get-default-sink"],
+            ["pactl", "-f", "json", "list", "sinks"],
+            ["pactl", "-f", "json", "list", "sinks"],
+            ["pactl", "set-sink-mute", "40", "1"],
+            ["pactl", "-f", "json", "list", "sinks"],
+            ["pactl", "set-sink-mute", "40", "0"],
+        ])
+
+    def test_a_port_that_changed_mid_recording_is_given_back_once_it_returns(self):
+        """Headphones plugged into the laptop's jack, or a Bluetooth headset in
+        the profile its microphone needs: the same sink, with another mute."""
+        speakers = self.speakers()
+        speakers.ports[self.device] = "speaker"
+        output = self.mute_and_restore("mute")
+        speakers.use_port("headphones")
+        output.restore()
+        self.a_moment_later(output)
+        self.assertEqual(speakers.sets, [(self.device, True)])
+        self.assertTrue(output.holding())
+        self.assertTrue(audio.MUTE_MARKER.exists())
+        speakers.use_port("speaker")
+        self.assertTrue(speakers.muted)
+        self.a_moment_later(output)
+        self.assertFalse(speakers.muted)
+        self.assertFalse(output.holding())
+        self.assertFalse(audio.MUTE_MARKER.exists())
+
+    def test_the_other_port_s_own_mute_is_the_user_s(self):
+        """Pulling the headphones out must not play aloud on speakers the user
+        had muted. PulseAudio's carried mute looks the same and stays too."""
+        for carries in (False, True):
+            with self.subTest(carries=carries):
+                speakers = self.speakers()
+                speakers.carries_the_mute = carries
+                speakers.ports[self.device] = "headphones"
+                if not carries:
+                    speakers.saved["speaker"] = True
+                output = self.mute_and_restore("mute")
+                speakers.use_port("speaker")
+                output.restore()
+                self.a_moment_later(output)
+                self.assertTrue(speakers.muted)
+                speakers.use_port("headphones")
+                self.a_moment_later(output)
+                self.assertFalse(speakers.muted)
+                self.assertFalse(output.holding())
+
+    def test_a_headset_changing_profile_under_the_mute_keeps_its_other_port(self):
+        """Its microphone's profile comes about when the mute does."""
+        speakers = self.speakers()
+        speakers.ports[self.device] = "headset-output"
+        speakers.just_before_a_change = lambda: (
+            speakers.use_profile("headset-hf-output"))
+        output = self.mute_and_restore("mute")
+        speakers.just_before_a_change = lambda: None
+        self.assertEqual(speakers.sets, [])
+        self.assertFalse(speakers.muted)
+        speakers.use_profile("headset-output")
+        output.restore()
+        output.wait()
+        self.assertFalse(speakers.muted)
+        self.assertFalse(output.holding())
+
+    def test_a_port_muted_by_a_dikte_that_died_is_given_back(self):
+        speakers = self.speakers()
+        speakers.ports[self.device] = "[Out] Speaker"
+        self.mute_and_restore("mute")
+        self.mute_and_restore("recover")
+        self.assertFalse(speakers.muted)
+        self.assertFalse(audio.MUTE_MARKER.exists())
+
+    def test_the_first_try_on_the_side_comes_after_the_bluetooth_profile(self):
+        """WirePlumber puts it back 4 s after the recording, by default."""
+        self.assertGreater(audio.TRY_AGAIN_MS, 5000)
+
+    def test_the_sink_muted_is_the_one_given_back(self):
+        """Headphones plugged in mid-recording change the default sink."""
+        speakers = self.speakers()
+        output = self.mute_and_restore("mute")
+        speakers.sink = "bluez_output.headphones"
+        output.restore()
+        output.wait()
+        self.assertEqual(speakers.calls[-1], ["pactl", "set-sink-mute", "40", "0"])
+
+    def test_pactl_is_asked_in_the_c_locale(self):
+        """The decimals in its JSON have a comma otherwise, and do not parse."""
+        with only_these_tools("pactl"), \
+                mock.patch.object(subprocess, "run",
+                                  return_value=FakeCompleted(stdout="Mute: no\n")) as run:
+            audio.sound().output_muted()
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs["env"]["LC_ALL"], "C")
+
+    def test_an_answer_in_another_language_is_not_guessed_at(self):
+        speakers = self.speakers(answer="Sessiz: hayır\n")
+        self.mute_and_restore("mute", "restore")
+        self.assertEqual(speakers.sets, [])
+
+    def test_a_pactl_too_old_for_the_commands_mutes_nothing(self):
+        with only_these_tools("pactl"), \
+                mock.patch.object(subprocess, "run", side_effect=(
+                    subprocess.CalledProcessError(1, "pactl"))) as run, \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            self.mute_and_restore("mute", "restore")
+        self.assertEqual(run.call_count, 1)
+        self.assertIn("could not tell", said.getvalue())
+
+
+class MacOutputMute(OnMacOS, OutputMuteContract, DikteTest):
+    device = "BuiltInSpeakerDevice"
+    headphones = "AppleUSBAudioEngine:Headphones"
+
+    def stand_in(self, speakers):
+        self.core_audio = FakeCoreAudio(speakers)
+        self.enterContext(mock.patch.object(
+            audio, "_coreaudio", return_value=(self.core_audio, self.core_audio)))
+
+    def test_the_calls(self):
+        """The default output's UID is kept, and the device found by it again
+        for every change."""
+        self.speakers()
+        self.mute_and_restore("mute", "restore")
+        self.assertEqual(self.core_audio.calls, [
+            ("get", "dOut"), ("get", "uid "), ("get", "uidd"), ("get", "mute"),
+            ("get", "uidd"), ("get", "mute"), ("set", "mute"),
+            ("get", "uidd"), ("get", "mute"), ("set", "mute"),
+        ])
+
+    def test_an_output_muted_only_channel_by_channel(self):
+        speakers = self.speakers()
+        self.core_audio.channels_only.add(self.device)
+        output = self.mute_and_restore("mute")
+        self.assertTrue(speakers.muted)
+        output.restore()
+        output.wait()
+        self.assertFalse(speakers.muted)
+        self.assertEqual(self.core_audio.set_elements, [1, 2, 1, 2])
+
+    def test_one_channel_that_refuses_the_mute_leaves_none_muted(self):
+        self.speakers()
+        channels = {1: 0, 2: 0}
+
+        def get(_device, _selector, _scope, value, qualifier=None, element=0):
+            value.value = channels.get(element, 0)
+            return element in channels
+
+        def put(_device, address, _size, _qualifier, _data_size, data):
+            if address._obj.element == 2:
+                return 1
+            channels[1] = data._obj.value
+            return 0
+        self.core_audio.AudioObjectSetPropertyData = put
+        with mock.patch.object(audio, "_coreaudio_get", side_effect=get), \
+                mock.patch.object(audio, "_coreaudio_default_uid",
+                                  return_value=self.device), \
+                mock.patch.object(audio, "_coreaudio_device", return_value=40):
+            self.mute_and_restore("mute")
+        self.assertIn("could not mute", self.said.getvalue())
+        self.assertEqual(channels, {1: 0, 2: 0})
+        self.assertFalse(audio.MUTE_MARKER.exists())
+
+    def test_an_output_with_no_mute_at_all_is_left_alone(self):
+        speakers = self.speakers()
+        self.core_audio.channels_only.add(self.device)
+        self.core_audio._has_mute = lambda device, element: False
+        self.mute_and_restore("mute", "restore")
+        self.assertEqual(speakers.sets, [])
+        self.assertIn("could not tell", self.said.getvalue())
+
+    def test_a_device_that_has_gone_is_not_unmuted_in_its_place(self):
+        speakers = self.speakers(muted=True)
+        speakers.sink = self.headphones
+        self.note("a device unplugged since")
+        self.mute_and_restore("recover")
+        self.assertEqual(speakers.sets, [])
+        self.assertIn("is gone", self.said.getvalue())
+        # Kept, for when it is plugged in again.
+        self.assertTrue(audio.MUTE_MARKER.exists())
+
+
+class WindowsOutputMute(DikteTest):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(sys, "platform", "win32"))
+
+    def test_the_system_cannot_do_it(self):
+        self.assertFalse(audio.can_mute_output())
+
+    def test_asking_anyway_runs_nothing(self):
+        with mock.patch.object(subprocess, "run") as run:
+            output = audio.OutputMute()
+            output.mute()
+            output.restore()
+            output.wait()
+        run.assert_not_called()
+
+    def test_a_note_left_behind_is_dropped_without_a_command(self):
+        audio.MUTE_MARKER.parent.mkdir(parents=True, exist_ok=True)
+        audio.MUTE_MARKER.write_text(
+            json.dumps({"platform": "win32", "devices": {"speakers": 0}}), "utf-8")
+        with mock.patch.object(subprocess, "run") as run:
+            output = audio.OutputMute()
+            output.recover()
+            output.wait()
+        run.assert_not_called()
+        self.assertFalse(audio.MUTE_MARKER.exists())
 
 
 if __name__ == "__main__":

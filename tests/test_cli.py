@@ -493,6 +493,43 @@ class ShortcutStatus(DikteTest):
         self.assertEqual(answer["shortcuts"]["toggle"]["configured"],
                          cfg.Config()["shortcut"])
 
+    def test_a_refused_key_is_an_error_and_is_not_stored(self):
+        before = cfg.Config()["shortcut"]
+        refused = {"action": [[hotkey.CANCEL_DESKTOP_ID, "_launch", "Discard", "Discard"]],
+                   "isGlobalShortcutAvailable": [False], "shortcut": [[]]}
+        with mock.patch.object(hotkey, "backend", return_value=hotkey.KDE), \
+                mock.patch.object(hotkey, "APPLICATIONS_DIR", self.path("applications")), \
+                mock.patch.object(hotkey, "SHORTCUTS_FILE", self.path("rc")), \
+                mock.patch.object(hotkey, "_kglobalaccel_call",
+                                  lambda method, _args: (True, refused[method])):
+            code, _, err = self.run_cmd(cli.cmd_shortcut, shortcut="install",
+                                        which="toggle", combo="Meta+X",
+                                        force=True, json=False)
+        self.assertEqual(code, 1)
+        self.assertIn("already used by: Discard", err)
+        self.assertEqual(cfg.Config()["shortcut"], before)
+
+    def test_force_is_offered_only_where_it_can_help(self):
+        rc = self.path("rc")
+        rc.write_text("[kwin]\nOverview=Meta+W,Meta+W,Toggle Overview\n", encoding="utf-8")
+        holder = ["kwin", "Overview", "KWin", "Toggle Overview"]
+        for action, free, said, unsaid in (
+                (holder, False, "KWin → Toggle Overview", "--force"),
+                ([], True, "--force", "would not give")):
+            answers = {"action": [action], "isGlobalShortcutAvailable": [free],
+                       "shortcut": [[]]}
+            with mock.patch.object(hotkey, "backend", return_value=hotkey.KDE), \
+                    mock.patch.object(hotkey, "APPLICATIONS_DIR", self.path("applications")), \
+                    mock.patch.object(hotkey, "SHORTCUTS_FILE", rc), \
+                    mock.patch.object(hotkey, "_kglobalaccel_call",
+                                      lambda method, _args, said=answers: (True, said[method])):
+                code, _, err = self.run_cmd(cli.cmd_shortcut, shortcut="install",
+                                            which="toggle", combo="Meta+W",
+                                            force=False, json=False)
+            self.assertEqual(code, 1)
+            self.assertIn(said, err)
+            self.assertNotIn(unsaid, err)
+
 
 class Providers(DikteTest):
     """The terminal reaches every provider the settings window does."""
@@ -1236,6 +1273,48 @@ class TranscribeRunsHere(DikteTest):
             code = cli.cmd_transcribe(opts)
         call = worker.return_value.start.call_args
         return code, call.args if call else None, out.getvalue() + err.getvalue()
+
+    def test_the_input_is_refused_as_output_before_transcription(self):
+        code, started, said = self.started_with("-o", str(self.path("clip.wav")))
+        self.assertEqual(code, 1)
+        self.assertIsNone(started)
+        self.assertIn("input file", said)
+
+    def test_a_second_name_for_the_recording_is_refused_too(self):
+        wav = self.path("clip.wav")
+        wav.touch()
+        alias = self.path("clip.srt")
+        alias.hardlink_to(wav)
+        code, started, said = self.started_with("--srt", "--out", str(alias), "--json")
+        self.assertEqual(code, 1)
+        self.assertIsNone(started)
+        self.assertIn("input file", json.loads(said)["error"])
+
+    def test_the_recording_can_move_to_the_output_path_during_a_run(self):
+        wav, output = self.path("clip.wav"), self.path("clip.txt")
+        wav.write_bytes(b"RIFF original audio")
+        opts = cli.build_parser().parse_args(["transcribe", str(wav), "-o", str(output)])
+
+        def finish(*args, **kwargs):
+            wav.rename(output)
+            return {"text": "hello", "segments": []}
+
+        with mock.patch.object(cli, "_headless", side_effect=finish), captured() as (_, err):
+            code = cli.cmd_transcribe(opts)
+        self.assertEqual(output.read_bytes(), b"RIFF original audio")
+        self.assertEqual(code, 1)
+        self.assertIn("input file", err.getvalue())
+
+    def test_a_separate_output_is_replaced_even_when_the_new_text_is_shorter(self):
+        wav, output = self.path("clip.wav"), self.path("clip.txt")
+        wav.write_bytes(b"RIFF original audio")
+        output.write_text("a longer old transcript", encoding="utf-8")
+        opts = cli.build_parser().parse_args(["transcribe", str(wav), "-o", str(output)])
+        result = {"text": "hello", "segments": []}
+        with mock.patch.object(cli, "_headless", return_value=result), captured():
+            self.assertEqual(cli.cmd_transcribe(opts), 0)
+        self.assertEqual(output.read_text(encoding="utf-8"), "hello\n")
+        self.assertEqual(wav.read_bytes(), b"RIFF original audio")
 
     def test_subtitles_from_a_provider_with_no_timestamps_are_refused(self):
         self.write_config({"transcribe_provider": "gemini",

@@ -568,6 +568,7 @@ DEFAULTS = {
     "min_voiced_seconds": 0.3,
     "filter_hallucinations": True,
     "audio_cues": False,
+    "mute_output_while_recording": False,
     # Ctrl+Space everywhere except a Mac, where macOS itself holds it for the
     # input-source switch and Cmd+Space for Spotlight: neither is ours to take,
     # so there Dikte starts on a combination a stock system leaves free.
@@ -749,6 +750,11 @@ def _local_thread_count(value):
         return 0
 
 
+def key_from_environment(setting):
+    """The key the environment supplies for a setting left empty."""
+    return os.environ.get(setting.upper(), "").strip()
+
+
 class Config:
     def __init__(self):
         self.data = dict(DEFAULTS)
@@ -851,7 +857,7 @@ class Config:
 
     def api_key(self, setting):
         """A stored key, or the environment variable that shares its name."""
-        return self[setting].strip() or os.environ.get(setting.upper(), "").strip()
+        return self[setting].strip() or key_from_environment(setting)
 
     def openai_key(self):
         return self.api_key("openai_api_key")

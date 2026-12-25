@@ -32,7 +32,8 @@ olmasını ister.
   upstream ikisi için de Vulkan derlemesi yayınlamıyor.
 - **Sessizlik API'ye gitmez.** Sessize yakın bir ses verildiğinde model boş dize
   döndürmez, bir cümle uydurur ("Altyazı M.K.", "Thanks for watching"). *O
-  kaydın kendi* gürültü tabanının 10 dB üstüne en az 0,3 saniye çıkan bir şey
+  kaydın kendi* gürültü tabanının 10 dB üstüne (gürültülü ucu -25 dBFS'ye ulaşan
+  yüksek sesli kayıtta 4 dB üstüne) en az 0,3 saniye çıkan bir şey
   yoksa kayıt atılır; ne kadar yüksek olursa olsun sabit fanı ya da cızırtıyı
   eleyen de budur. Kaydın gürültülü ucu -55 dBFS altındaysa da atılır. Gösterge
   ölçtüğü seviyeyi yazar, eşiği ona bakarak ayarlarsın.

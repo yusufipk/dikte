@@ -178,13 +178,24 @@ if [[ -n "$CANCEL_SHORTCUT" && "$SHORTCUT" == "$CANCEL_SHORTCUT" ]]; then
   CANCEL_SHORTCUT=""
 fi
 
+KDE_NOTES=""
 register() {   # which  combination  label
-  if out="$("$PY" "$ENTRY" shortcut install "$1" --combo "$2" 2>&1)"; then
+  # Apart from the answer: Qt has things of its own to say there, about the
+  # locale for one.
+  local out errors
+  errors="$(mktemp)"
+  if out="$("$PY" "$ENTRY" shortcut install "$1" --combo "$2" 2>"$errors")"; then
     ok "$3: $2"
+    # Dikte answers with one line when the key is live. Anything after it is
+    # what to know about it, that it waits for a login for one.
+    if [[ "$out" == *$'\n'* ]]; then
+      KDE_NOTES+="${out#*$'\n'}"$'\n'
+    fi
   else
-    # One line: the rest of what it has to say about KWin is printed below.
-    warn "${out%%$'\n'*}"
+    # One line: the reason is all there is room for here.
+    warn "$(grep -m1 '^dikte: ' "$errors" || tail -n 1 "$errors")"
   fi
+  rm -f "$errors"
 }
 
 if python3 -c 'import PyQt6.QtWidgets' 2>/dev/null; then
@@ -198,9 +209,9 @@ if python3 -c 'import PyQt6.QtWidgets' 2>/dev/null; then
   # never running.
   case "$(PYTHONPATH="$DIR" "$PY" -c 'from dikte import hotkey; print(hotkey.backend())' 2>/dev/null)" in
     kde)
-      warn "KWin only reads these at startup, so they go live after your next"
-      say  "login. Until then open Settings → Shortcuts and turn on the"
-      say  "built-in listener to use them right away."
+      while IFS= read -r note; do
+        if [[ -n "$note" ]]; then warn "$note"; fi
+      done <<< "$KDE_NOTES"
       ;;
     gnome) ;;
     *)

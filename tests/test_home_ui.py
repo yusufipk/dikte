@@ -2,10 +2,11 @@
 
 import itertools
 import os
+import sys
 from types import SimpleNamespace
 from unittest import mock
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QFont
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QMessageBox, QPushButton
@@ -947,6 +948,24 @@ class LocalSetup(HomeFixture):
         self.assertEqual(dialog.privacy.text(), "Nothing leaves this computer.")
         self.assertTrue(dialog.cleanup_keep.isHidden())
 
+    def test_a_mac_without_the_engine_is_given_the_command(self):
+        from dikte import ggml
+        self.patch_attr(sys, "platform", "darwin")
+        dialog = self.dialog()
+        self.assertIn("brew install whisper.cpp", dialog.local_status.text())
+        self.assertEqual(dialog.go.text(), "Copy command")
+        with mock.patch.object(dialog.box, "_install_program") as install:
+            dialog.go.click()
+        install.assert_not_called()
+        self.assertEqual(QApplication.clipboard().text(), "brew install whisper.cpp")
+        # Installed in the terminal, and back to this window.
+        self.patch_attr(ggml, "_macos_homebrew_program",
+                        lambda program: "/opt/homebrew/opt/whisper.cpp/bin/whisper-server")
+        with mock.patch.object(dialog, "isActiveWindow", return_value=True):
+            QApplication.sendEvent(dialog, QEvent(QEvent.Type.ActivationChange))
+        self.assertEqual(dialog.local_status.text(), "")
+        self.assertEqual(dialog.go.text(), "Download and use")
+
     def test_the_expert_box_is_folded_away(self):
         dialog = self.dialog()
         self.assertFalse(dialog.advanced.expanded())
@@ -1069,6 +1088,64 @@ class OwnerRound(HomeFixture):
         self.assertEqual(delegate.flash(index), "")
         self.assertIsInstance(delegate, widgets.RowDelegate)
 
+    def test_the_body_breaks_where_word_by_word_measuring_breaks_it(self):
+        """The guess at where a line ends may only save measuring: every line
+        holds the words that fit and the next word would not have."""
+        from PyQt6.QtGui import QFontMetrics
+        from PyQt6.QtWidgets import QListWidget
+        from dikte import widgets
+        samples = [
+            "", "   ", "word", "a b c d e f g h i j k l m n o p q r s t u v w x y z",
+            "Bugün toplantıda konuştuğumuz konuları kısaca not almak istiyorum. " * 6,
+            "iiii llll iiii llll " * 12 + "WWWW MMMM WWWW MMMM " * 12,
+            "x" * 400, "short " + "x" * 400 + " short again", ("y" * 90 + " ") * 9,
+            "مرحبا بكم في هذا الاجتماع " * 9, "\U0001f600 emoji \u4f60\u597d\u4e16\u754c " * 14,
+        ]
+        view = QListWidget()
+        self.addCleanup(view.deleteLater)
+        for points in (7.0, 10.0, 17.0):
+            font = QFont(view.font())
+            font.setPointSizeF(points)
+            metrics = QFontMetrics(font)
+            for count in (1, 2, 4):
+                delegate = widgets.RowDelegate(view, lines=count)
+                for width in (80, 137, 300, 611):
+                    for text in samples:
+                        with self.subTest(points=points, count=count, width=width,
+                                          text=text[:20]):
+                            lines, left = [], text.split()
+                            while left and len(lines) < count:
+                                line = left.pop(0)
+                                while left and metrics.horizontalAdvance(
+                                        f"{line} {left[0]}") <= width:
+                                    line += " " + left.pop(0)
+                                lines.append(line)
+                            self.assertEqual(delegate._wrapped(text, metrics, width),
+                                             (lines, left))
+                            if left:
+                                lines[-1] = metrics.elidedText(
+                                    " ".join([lines[-1], *left]),
+                                    Qt.TextElideMode.ElideRight, width)
+                            self.assertEqual(delegate._body_lines(text, metrics, width), lines)
+
+    def test_invisible_characters_do_not_make_a_row_slow(self):
+        from PyQt6.QtWidgets import QListWidget
+        from dikte import widgets
+        view = QListWidget()
+        self.addCleanup(view.deleteLater)
+        seen = []
+
+        def advance(text):
+            seen.append(len(text))
+            return 7 * sum(c != "\u200b" for c in text)
+
+        metrics = mock.Mock(averageCharWidth=lambda: 7, horizontalAdvance=advance)
+        text = "\u200b" * 70 + " " + "x" * 60 + " " + "ab " * 7000
+        lines, rest = widgets.RowDelegate(view, lines=4)._wrapped(text, metrics, 300)
+        self.assertEqual(len(lines), 4)
+        self.assertEqual(" ".join([*lines, *rest]), " ".join(text.split()))
+        self.assertLess(sum(seen), 50_000)
+
     def test_keys_and_a_double_click_copy_the_selection(self):
         from PyQt6.QtGui import QKeySequence
         from PyQt6.QtTest import QTest
@@ -1112,6 +1189,18 @@ class OwnerRound(HomeFixture):
         self.assertEqual(history.currentRow(), 1)
         self.assertEqual([item.text() for item in history.selectedItems()],
                          [history.item(1).text()])
+
+    def test_the_history_search_reads_every_turkish_i_as_the_same_letter(self):
+        cfg.append_history({"ts": "2026-09-09 14:32:00", "text": "İstanbul'da ışık yandı"})
+        cfg.append_history({"ts": "2026-09-09 14:33:00", "text": "Ankara"})
+        self.window.show_mode("history")
+        history = self.settings.history
+        for typed in ("istanbul", "ISTANBUL", "IŞIK"):
+            self.settings.history_search.setText(typed)
+            shown = [history.item(i).text() for i in range(history.count())
+                     if not history.item(i).isHidden()]
+            self.assertEqual(len(shown), 1, typed)
+            self.assertIn("İstanbul", shown[0])
 
 
 class LatestEdits(HomeFixture):

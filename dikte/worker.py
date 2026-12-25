@@ -374,8 +374,13 @@ class Pipeline(QObject):
             level = self._silence(rms_values)
             if level is not None:
                 self._discard(wav_path)
-                self.failed.emit(t("No speech detected ({level} dB)",
-                                   level=round(level)))
+                # Above the absolute floor the level is not what dropped it, and
+                # "no speech" next to a loud one reads as a broken microphone.
+                self.failed.emit(
+                    t("No speech detected ({level} dB)", level=round(level))
+                    if level < conf["silence_db"] else
+                    t("No speech above the background noise ({level} dB)",
+                      level=round(level)))
                 return
 
         try:

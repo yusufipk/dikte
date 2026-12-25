@@ -9,12 +9,18 @@ import os
 _lang = "en"
 
 
+def _system_language():
+    from PyQt6.QtCore import QLocale
+    languages = QLocale.system().uiLanguages()
+    return languages[0] if languages else ""
+
+
 def resolve(code):
-    """'auto' -> language guessed from the locale environment."""
+    """'auto' -> the locale environment's language, or else the system's."""
     if code in ("tr", "en"):
         return code
     env = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES")
-           or os.environ.get("LANG") or "")
+           or os.environ.get("LANG") or _system_language())
     return "tr" if env.lower().startswith("tr") else "en"
 
 
@@ -176,6 +182,8 @@ TR = {
         "Her tuşa basışı ikiye katlıyordu.",
     "No speech detected": "Ses algılanmadı",
     "No speech detected ({level} dB)": "Ses algılanmadı ({level} dB)",
+    "No speech above the background noise ({level} dB)":
+        "Konuşma gürültüden ayırt edilemedi ({level} dB)",
     "Discarded a stock phrase: “{text}”": "Kalıp cümle atıldı: “{text}”",
     "Discard stock phrases models invent for near-silent audio":
         "Sessize yakın seste modelin uydurduğu kalıp cümleleri at",
@@ -183,13 +191,29 @@ TR = {
         "Kayıt durumu değiştiğinde sesli uyarı çal",
     "A short pattern marks recording start, stop, completion and failure.":
         "Kısa bir ses deseni kaydın başlamasını, bitmesini, tamamlanmasını ve başarısız olmasını belirtir.",
+    "Mute the speakers while recording":
+        "Kayıt sırasında hoparlörü sustur",
+    "Music or a video playing nearby is otherwise transcribed too. The "
+    "sound comes back when the recording ends, and is never muted while "
+    "a meeting is being recorded.":
+        "Yoksa yakında çalan müzik ya da video da yazıya geçer. Ses kayıt "
+        "bitince geri gelir; toplantı kaydedilirken hiç susturulmaz.",
+    "The speakers could not be unmuted. Turn the sound back on in the "
+    "system's sound settings.":
+        "Hoparlörün sesi geri açılamadı. Sesi sistemin ses ayarlarından açın.",
+    "The speakers could not be unmuted, so the meeting was not recorded.":
+        "Hoparlörün sesi geri açılamadı, bu yüzden toplantı kaydedilmedi.",
+    "An output muted for a recording is still muted. Start Dikte again, or "
+    "turn it back on in the system's sound settings.":
+        "Kayıt için susturulan bir ses çıkışı hâlâ kapalı. Dikte'yi yeniden "
+        "başlatın ya da sesi sistemin ses ayarlarından açın.",
     "Whisper answers silence with things like “Thanks for watching”.":
         "Whisper sessizliğe “Altyazı M.K.” gibi şeylerle karşılık verir.",
-    "Speech also has to rise {margin} dB above the recording's own noise "
+    "Speech also has to rise clearly above the recording's own noise "
     "floor, so this absolute floor rarely needs touching. Lower it if quiet "
     "speech gets dropped; raise it if noise still gets through.":
-        "Konuşmanın ayrıca kaydın kendi gürültü tabanının {margin} dB üstüne "
-        "çıkması gerekir; bu mutlak taban nadiren değiştirilir. Kısık konuşma "
+        "Konuşmanın ayrıca kaydın kendi gürültü tabanının belirgin şekilde "
+        "üstüne çıkması gerekir; bu mutlak taban nadiren değiştirilir. Kısık konuşma "
         "eleniyorsa düşür, gürültü hâlâ geçiyorsa yükselt.",
     "Recording too short, speak for at least 0.3 s": "Ses çok kısa, en az 0,3 saniye konuş",
     "Unexpected error: {error}": "Beklenmeyen hata: {error}",
@@ -327,6 +351,13 @@ TR = {
     # --- updates --------------------------------------------------------
     "Updates": "Güncelleme",
     "Look for a newer version once a day": "Günde bir kez yeni sürüm var mı diye bak",
+    "Start Dikte when I log in": "Oturum açınca Dikte'yi başlat",
+    "Could not change starting at login: {error}":
+        "Oturum açılışında başlatma ayarı değiştirilemedi: {error}",
+    "If Dikte is also listed under Open at Login in System Settings, remove it "
+    "there: that entry always opens the window.":
+        "Dikte, Sistem Ayarları'ndaki Oturum Açıldığında Aç "
+        "listesinde de varsa oradan kaldır: o kayıt pencereyi her zaman açar.",
     "Start in the tray when I log in": "Oturum açınca tepside başlat",
     "Only the start at login. Opening Dikte from the menu always shows the "
     "window, and so does a first start that still needs setting up.":
@@ -550,12 +581,12 @@ TR = {
     "combination also reaches the focused application.":
         "Anında çalışır, oturum yenilemek gerekmez. Tek farkı: tuş kombinasyonu "
         "odaktaki uygulamaya da iletilir.",
-    "KWin only reads shortcut settings at startup. After 'Install' the shortcut "
-    "shows up under System Settings → Shortcuts, but it will not fire until you "
-    "log out and back in. Until then, use the built-in listener.":
-        "KWin, kısayol ayarlarını yalnızca açılışta okur. 'Kur' dedikten sonra kısayol "
-        "Sistem Ayarları → Kısayollar altında görünür ama oturumu yeniden açana kadar "
-        "tetiklenmez. O zamana kadar yerleşik dinleyiciyi kullanabilirsin.",
+    "If KDE cannot take a shortcut while it is running, the message after "
+    "'Install' says so and the shortcut waits for your next login. Until then, "
+    "use the built-in listener.":
+        "KDE çalışırken bir kısayolu alamazsa 'Kur' dedikten sonra çıkan mesaj bunu "
+        "söyler ve kısayol bir sonraki oturum açılışını bekler. O zamana kadar "
+        "yerleşik dinleyiciyi kullanabilirsin.",
     "The shortcut starts working as soon as it is installed.":
         "Kısayol kurulur kurulmaz çalışmaya başlar.",
     "Dikte asks macOS for these combinations itself, while it is running. "
@@ -583,12 +614,26 @@ TR = {
     "Shortcut conflict": "Kısayol çakışması",
     "{shortcut} is also used by:\n\n{list}\n\nInstall anyway?":
         "{shortcut} şu girdilerde de kullanılıyor:\n\n{list}\n\nYine de kurulsun mu?",
-    "Shortcut saved: {shortcut}\nKWin only reads this file at startup, so it "
-    "will not fire until you log out and back in. To use it right away, turn on "
-    "the built-in listener.":
+    "Shortcut saved: {shortcut}\nKWin only reads this file at startup, so "
+    "{shortcut} will not fire until you log out and back in. To use it right "
+    "away, turn on the built-in listener.":
         "Kısayol kaydedildi: {shortcut}\nKWin bu dosyayı yalnızca açılışta okuduğu için "
-        "oturumu yeniden açana kadar tetiklenmez. Hemen kullanmak istersen "
+        "{shortcut} oturumu yeniden açana kadar tetiklenmez. Hemen kullanmak istersen "
         "yerleşik dinleyiciyi aç.",
+    "Until you log out and back in, {shortcut} still looks for Dikte in its "
+    "previous location.":
+        "Oturumu yeniden açana kadar {shortcut}, Dikte'yi eski konumunda arar.",
+    "KDE would not give Dikte {shortcut}; it is already used by: {holder}. "
+    "Free it in System Settings → Shortcuts or pick another combination, then "
+    "install it again.":
+        "KDE, {shortcut} kısayolunu Dikte'ye vermedi; bu tuşları kullanan: {holder}. "
+        "Sistem Ayarları → Kısayollar'dan boşa çıkar ya da başka bir kombinasyon "
+        "seç, sonra yeniden kur.",
+    "{shortcut} is also used by: {holder}. If that opens instead of Dikte, "
+    "free it in System Settings → Shortcuts.":
+        "{shortcut} kısayolunu kullanan başka bir girdi var: {holder}. Dikte "
+        "yerine o açılırsa Sistem Ayarları → Kısayollar'dan boşa çıkar.",
+    "another shortcut": "başka bir kısayol",
     "Could not write the desktop file: {error}": "Desktop dosyası yazılamadı: {error}",
     "Could not write kglobalshortcutsrc: {error}": "kglobalshortcutsrc yazılamadı: {error}",
     "Could not parse the shortcut: {shortcut}": "Kısayol çözümlenemedi: {shortcut}",
@@ -858,6 +903,33 @@ TR = {
     "Sound": "Ses",
     "Same as dictation": "Diktedekiyle aynı",
     "Current output": "Geçerli çıkış",
+    "Windows meeting recording needs soundcard and numpy. Run pip install soundcard==0.4.6 numpy.":
+        "Windows'ta toplantı kaydı için soundcard ve numpy gerekiyor. "
+        "pip install soundcard==0.4.6 numpy komutunu çalıştır.",
+    "Select a connected microphone in Settings → Meeting.":
+        "Ayarlar → Toplantı'dan bağlı bir mikrofon seç.",
+    "Select a connected output in Settings → Meeting.":
+        "Ayarlar → Toplantı'dan bağlı bir ses çıkışı seç.",
+    "Audio device disconnected.": "Ses aygıtının bağlantısı kesildi.",
+    "The audio device's format is not supported.":
+        "Ses aygıtının biçimi desteklenmiyor.",
+    "Microphone disconnected. The gap will be marked.":
+        "Mikrofonun bağlantısı kesildi. Eksik süre tutanakta işaretlenecek.",
+    "Speaker output disconnected or changed. The gap will be marked.":
+        "Ses çıkışının bağlantısı kesildi ya da çıkış değişti. "
+        "Eksik süre tutanakta işaretlenecek.",
+    "The output Windows uses for calls disconnected or cannot be recorded. If "
+    "your call plays there, part of the other side will be missing.":
+        "Windows'un aramalar için kullandığı ses çıkışının bağlantısı kesildi ya "
+        "da çıkış kaydedilemiyor. Görüşmen oradan çalıyorsa karşı tarafın bir "
+        "bölümü eksik olacak.",
+    "Microphone disconnected. Record with {name} instead? "
+    "Otherwise Dikte will wait for the original microphone.":
+        "Mikrofonun bağlantısı kesildi. Kayda {name} ile devam edilsin mi? "
+        "Hayır dersen Dikte ilk mikrofonun yeniden bağlanmasını bekler.",
+    "Recording gap ({channel}) from {start} to {end}.":
+        "{start} ile {end} arasında kayıt eksik ({channel}).",
+    "Speaker output": "Ses çıkışı",
     "The other participants": "Karşı tarafın sesi",
     "macOS does not offer what the speakers are playing as something to "
     "record. Install BlackHole or Loopback, send the meeting's sound through "
@@ -995,6 +1067,10 @@ TR = {
     "be used.":
         "İşlemciye yüklendi: ekran kartı açık, ama kullanılamadı.",
     "Not installed.": "Kurulu değil.",
+    "Install it with: {command}": "Şununla kur: {command}",
+    "Copy command": "Komutu kopyala",
+    "Run the command in Terminal, then reopen Settings.":
+        "Komutu Terminal'de çalıştır, sonra Ayarlar'ı yeniden aç.",
     "Installed on the system: {path}": "Sistemde kurulu: {path}",
     "Using custom build: {path}": "Özel derleme kullanılıyor: {path}",
     "Download again": "Yeniden indir",
@@ -1118,6 +1194,8 @@ TR = {
         "kopya, bu ne derse desin işlemcide çalışır.",
     "whisper.cpp is not installed. Settings → API and models → Download.":
         "whisper.cpp kurulu değil. Ayarlar → API ve modeller → İndir.",
+    "whisper.cpp is not installed. Install it with: {command}":
+        "whisper.cpp kurulu değil. Şununla kur: {command}",
     "llama.cpp is not installed. Settings → API and models → Download.":
         "llama.cpp kurulu değil. Ayarlar → API ve modeller → İndir.",
     "No whisper model has been downloaded yet. Settings → API and models → "
@@ -1189,8 +1267,7 @@ TR = {
     # Local processing and verified device selection.
     "A specific graphics card can only be selected with Dikte's managed Vulkan program. Choose Automatic or Processor in Settings.": "Belirli bir ekran kartı yalnızca Dikte'nin yönettiği Vulkan programıyla seçilebilir. Ayarlar'dan Otomatik veya İşlemci'yi seç.",
     "Advanced": "Gelişmiş",
-    "Automatic (whisper.cpp default)": "Otomatik (whisper.cpp varsayılanı)",
-    "Automatic lets whisper.cpp choose a graphics card through Metal, CUDA, ROCm or Vulkan when its build supports one. Processor keeps all speech recognition on the CPU.": "Otomatik seçeneği, kullanılan derleme destekliyorsa Metal, CUDA, ROCm veya Vulkan üzerinden bir ekran kartını whisper.cpp'nin seçmesini sağlar. İşlemci seçeneğinde tüm konuşma tanıma işlemi CPU üzerinde yapılır.",
+    "On Linux with Dikte's own Vulkan build, Automatic prefers a dedicated graphics card that can load the model. Elsewhere whisper.cpp chooses, through Metal, CUDA, ROCm or Vulkan. Processor keeps all speech recognition on the CPU.": "Otomatik seçeneği, Linux'ta Dikte'nin kendi Vulkan derlemesiyle modeli yükleyebilen harici ekran kartını tercih eder. Diğer durumlarda seçimi Metal, CUDA, ROCm veya Vulkan üzerinden whisper.cpp yapar. İşlemci seçeneğinde tüm konuşma tanıma işlemi CPU üzerinde yapılır.",
     "CPU threads": "İşlemci iş parçacıkları",
     "CPU-thread limit available to this process: {count}. Automatic lets whisper.cpp choose. More threads are not always faster.": "Bu işlem için kullanılabilir iş parçacığı sınırı: {count}. Otomatik seçeneğinde sayıyı whisper.cpp belirler. Daha fazla iş parçacığı her zaman daha hızlı değildir.",
     "Custom program unavailable: {path}": "Özel program kullanılamıyor: {path}",
@@ -1500,8 +1577,8 @@ TR = {
         "{desktop} kısayolu henüz etkin değilken işe yarar. Oturumu yeniden "
         "başlatmadan hemen çalışır. Tek fark, tuş kombinasyonu odaktaki "
         "uygulamaya da ulaşır.",
-    "Installed shortcuts start working after you log in again.":
-        "Kurulan kısayollar yeniden oturum açınca çalışmaya başlar.",
+    "Installed shortcuts normally work right away.":
+        "Kurulan kısayollar normalde hemen çalışır.",
     "Dikte holds these combinations while it runs.": "Dikte bu kombinasyonları çalıştığı sürece tutar.",
     "Dikte listens for these combinations while it runs.": "Dikte bu kombinasyonları çalıştığı sürece dinler.",
     "Desktop command": "Masaüstü komutu",
@@ -1540,6 +1617,7 @@ TR = {
         "Kayıt saklandı; seçip Tekrar dene'ye bas.",
     "Nothing from this publisher runs here. Choose another one.":
         "Bu yayıncının hiçbir modeli burada çalışmıyor. Başka birini seç.",
+    "The program above is missing.": "Yukarıdaki program yok.",
     "The program above is missing. Download it first.":
         "Yukarıdaki program yok. Önce onu indir.",
     "Not available from this publisher. Pick another model.":

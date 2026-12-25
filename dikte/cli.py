@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -312,8 +313,23 @@ def cmd_session(opts):
 
 def cmd_transcribe(opts):
     path = os.path.expanduser(opts.file)
-    if not os.path.isfile(path):
+    try:
+        source = os.stat(path)
+    except OSError:
+        source = None
+    if source is None or not stat.S_ISREG(source.st_mode):
         return fail(opts, f"no such file: {path}")
+
+    written = os.path.expanduser(opts.out) if opts.out else ""
+    if written:
+        conflict = "choose an --out path different from the input file"
+        try:
+            if os.path.samestat(source, os.stat(written)):
+                return fail(opts, conflict)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            return fail(opts, exc)
 
     conf = cfg.Config()
     # This runs here rather than in the instance, so the local servers have to
@@ -357,11 +373,16 @@ def cmd_transcribe(opts):
         return fail(opts, "no timestamped lines to turn into subtitles")
 
     body = srt or text
-    written = ""
-    if opts.out:
-        written = os.path.expanduser(opts.out)
+    if written:
         try:
-            with open(written, "w", encoding="utf-8") as fh:
+            # A long run gives the recording time to move. Open without
+            # truncating so we can check the file we actually got.
+            with open(written, "a", encoding="utf-8") as fh:
+                dest = os.fstat(fh.fileno())
+                if os.path.samestat(source, dest):
+                    return fail(opts, conflict)
+                if stat.S_ISREG(dest.st_mode):
+                    fh.truncate(0)
                 fh.write(body if body.endswith("\n") else body + "\n")
         except OSError as exc:
             return fail(opts, exc)
@@ -1264,7 +1285,7 @@ def build_parser():
     # --- a file -----------------------------------------------------------
     transcribe = leaf(subs, "transcribe", "transcribe an audio or video file")
     transcribe.add_argument("file")
-    transcribe.add_argument("-o", "--out", help="write here instead of stdout")
+    transcribe.add_argument("-o", "--out", help="write to a separate file instead of stdout")
     transcribe.add_argument("--srt", action="store_true",
                             help="subtitles rather than plain text")
     transcribe.add_argument("--wrap", action=argparse.BooleanOptionalAction,
@@ -1390,7 +1411,7 @@ def build_parser():
                          choices=tuple(hotkey.SHORTCUTS))
     install.add_argument("--combo", help="e.g. Ctrl+Alt+Space")
     install.add_argument("--force", action="store_true",
-                         help="install it even if something else uses it")
+                         help="install it even if another entry lists the same keys")
     install.set_defaults(func=cmd_shortcut)
     remove = leaf(inner, "remove", "unregister one")
     remove.add_argument("which", nargs="?", default="toggle",

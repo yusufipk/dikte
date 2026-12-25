@@ -34,6 +34,7 @@ from . import hardware
 from . import hotkey
 from . import hub
 from . import i18n
+from . import integrate
 from . import ipc
 from . import meeting
 from . import overlay
@@ -300,6 +301,7 @@ class WrappedLabel(QLabel):
 
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setWordWrap(True)
 
     def setText(self, text):
@@ -422,8 +424,16 @@ class LocalModelBox(QGroupBox):
         self.program_label = WrappedLabel()
         self.install_button = QPushButton(t("Download"))
         self.install_button.clicked.connect(self._install_program)
+        # Stands in for Download where there is nothing to download.
+        self.command_button = QPushButton(t("Copy"))
+        self.command_button.setToolTip(
+            t("Run the command in Terminal, then reopen Settings."))
+        self.command_button.clicked.connect(
+            lambda: QGuiApplication.clipboard().setText(
+                ggml.install_command(self.program)))
         form.addRow(t("Speech engine") if program is ggml.WHISPER else t("Program"),
-                    self._side_by_side(self.program_label, self.install_button))
+                    self._side_by_side(self.program_label, self.install_button,
+                                       self.command_button))
 
         self.automatic_button = QPushButton(t("Use automatic selection"))
         self.automatic_button.clicked.connect(self._use_automatic_program)
@@ -578,6 +588,12 @@ class LocalModelBox(QGroupBox):
     def _program_path(self):
         return ggml.program_path(self.program, self.custom_binary)
 
+    def refresh_program(self):
+        """Look again: it may have been installed outside Dikte meanwhile."""
+        if self.install_button.isEnabled():     # not in the middle of a download
+            self._show_program()
+            self._refresh_buttons()
+
     def _show_program(self):
         # The row, not just the button: a hidden button in a visible row
         # still leaves a row's worth of gap under the program.
@@ -587,13 +603,19 @@ class LocalModelBox(QGroupBox):
         # Installed and selected are independent: a download never changes an
         # explicit override, and automatic resolution still prefers PATH.
         self.install_button.setText(t("Download again") if installed else t("Download"))
-        self.install_button.setVisible(bool(self.custom_binary)
-                                       or not ggml.system_program(self.program))
+        command = ggml.install_command(self.program)
+        self.install_button.setVisible(not command and (
+            bool(self.custom_binary) or not ggml.system_program(self.program)))
+        self.command_button.hide()
         if not path:
-            self.program_label.setText(
-                t("Custom program unavailable: {path}", path=self.custom_binary)
-                if self.custom_binary else t("Not installed."))
-            self.install_button.setVisible(True)
+            missing = (t("Custom program unavailable: {path}", path=self.custom_binary)
+                       if self.custom_binary else t("Not installed."))
+            # A custom path that broke can hide a copy that is already there,
+            # and then automatic selection is the way out, not the command.
+            if command and not ggml.system_program(self.program):
+                missing += "\n" + t("Install it with: {command}", command=command)
+                self.command_button.show()
+            self.program_label.setText(missing)
             return
         managed = bool(installed and pathlib.Path(path).resolve()
                        == pathlib.Path(installed).resolve())
@@ -1017,7 +1039,8 @@ class LocalModelBox(QGroupBox):
         if not name or not ggml.have_model(self._model_path(name)):
             return
         if QMessageBox.question(self, t("Delete model"),
-                                t("Delete {name} from this machine?", name=name)) \
+                                widgets.plain_tip(
+                                    t("Delete {name} from this machine?", name=name))) \
                 != QMessageBox.StandardButton.Yes:
             return
         try:
@@ -1062,9 +1085,12 @@ class LocalModelBox(QGroupBox):
         elif here and not self._program_path():
             # The model alone runs nothing, and "Ready" over a missing program
             # reads as though it does.
-            self.status.warn(t("The program above is missing. Download it first."),
-                             t("{name} is here, but the program above is "
-                               "not. Download it first.", name=name))
+            if ggml.install_command(self.program):
+                self.status.warn(t("The program above is missing."))
+            else:
+                self.status.warn(t("The program above is missing. Download it first."),
+                                 t("{name} is here, but the program above is "
+                                   "not. Download it first.", name=name))
         elif here:
             self.status.setText(t("Ready: {name}.", name=name))
         elif item is None:
@@ -1191,6 +1217,33 @@ def key_check(provider, key, base=""):
 def _retryable(row):
     """A failed dictation whose kept recording is still on disk."""
     return bool(row.get("failed")) and worker.is_kept_recording(row.get("audio"))
+
+
+def _only_words(document):
+    """Leave the words of a picture in the minutes and take the picture out,
+    and the titles of links with it. Showing a picture opens the address it
+    has, on a network share as well, a title is drawn as markup when the
+    pointer rests on its link, and a model can be talked into writing both."""
+    pictures, block = [], document.begin()
+    while block.isValid():
+        part = block.begin()
+        while not part.atEnd():
+            piece = part.fragment()
+            if piece.charFormat().isImageFormat():
+                words = piece.charFormat().stringProperty(QTextFormat.Property.ImageAltText)
+                # The same picture twice in a row is one piece, two long.
+                pictures.append((piece.position(), piece.length(), words * piece.length()))
+            part += 1
+        block = block.next()
+    cursor = QTextCursor(document)
+    for start, length, words in reversed(pictures):
+        cursor.setPosition(start)
+        cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+        cursor.insertText(words, QTextCharFormat())
+    untitled = QTextCharFormat()
+    untitled.setToolTip("")
+    cursor.select(QTextCursor.SelectionType.Document)
+    cursor.mergeCharFormat(untitled)
 
 
 class SettingsWindow(QDialog):
@@ -1574,6 +1627,9 @@ class SettingsWindow(QDialog):
             self._load()
             self._saved_form = self._form_values()
             self._show_dirty()
+        else:
+            for box in (self.local_whisper, self.local_llm):
+                box.refresh_program()
 
     def refresh_sources(self):
         """Discover new devices without replacing an in-progress selection."""
@@ -1883,11 +1939,9 @@ class SettingsWindow(QDialog):
         self.silence_db.setRange(-80, -20)
         self.silence_db.setSuffix(" dB")
         self.silence_db.setToolTip(t(
-            "Speech also has to rise {margin} dB above the recording's own noise "
+            "Speech also has to rise clearly above the recording's own noise "
             "floor, so this absolute floor rarely needs touching. Lower it if quiet "
-            "speech gets dropped; raise it if noise still gets through.",
-            margin=10,
-        ))
+            "speech gets dropped; raise it if noise still gets through."))
 
         self.filter_hallucinations = QCheckBox(t("Remove phrases invented during silence"))
         self.filter_hallucinations.setToolTip(
@@ -1901,6 +1955,17 @@ class SettingsWindow(QDialog):
             "A short pattern marks recording start, stop, completion and failure."
         ))
         form.addRow("", self.audio_cues)
+
+        self.mute_output = QCheckBox(t("Mute the speakers while recording"))
+        self.mute_output.setToolTip(t(
+            "Music or a video playing nearby is otherwise transcribed too. The "
+            "sound comes back when the recording ends, and is never muted while "
+            "a meeting is being recorded."
+        ))
+        form.addRow("", self.mute_output)
+        # Hidden rather than greyed out where there is no way to do it: there
+        # is nothing a user could change to make it work.
+        form.setRowVisible(self.mute_output, audio.can_mute_output())
 
         self.keep_audio = QCheckBox(t("Keep the audio files"))
         self.keep_audio.setToolTip(t("Saved in {path}", path=str(cfg.RECORDINGS_DIR)))
@@ -1939,12 +2004,21 @@ class SettingsWindow(QDialog):
             self.ui_language.addItem(t(label), code)
         form.addRow(t("Interface language"), self.ui_language)
 
+        self.start_at_login = QCheckBox(t("Start Dikte when I log in"))
+        form.addRow("", self.start_at_login)
+        # In a checkout that entry belongs to install.sh and install.ps1.
+        form.setRowVisible(self.start_at_login, integrate.packaged())
+        self._loaded_login = False
+
         self.start_in_tray = QCheckBox(t("Start in the tray when I log in"))
-        self.start_in_tray.setToolTip(
-            t("Only the start at login. Opening Dikte from the menu always "
-              "shows the window, and so does a first start that still needs "
-              "setting up.")
-        )
+        tooltip = t("Only the start at login. Opening Dikte from the menu always "
+                    "shows the window, and so does a first start that still "
+                    "needs setting up.")
+        if sys.platform == "darwin":
+            tooltip += " " + t("If Dikte is also listed under Open at Login in "
+                               "System Settings, remove it there: that entry "
+                               "always opens the window.")
+        self.start_in_tray.setToolTip(tooltip)
         form.addRow("", self.start_in_tray)
 
         self.history_limit = QSpinBox()
@@ -2146,6 +2220,7 @@ class SettingsWindow(QDialog):
         test = QPushButton(t("Test"))
         test.clicked.connect(lambda: self._test_preset(role))
         answer = QLabel("")
+        answer.setTextFormat(Qt.TextFormat.PlainText)  # a server's own words
         answer.setObjectName("muted")
         answer.setWordWrap(True)
         answer.hide()
@@ -2181,7 +2256,9 @@ class SettingsWindow(QDialog):
         self._share_preset_key(role)
         rows = self._preset_widgets[role]
         name = rows["preset"].currentData() or "other"
-        key = rows["key"].text().strip() or self.conf.api_key(cfg.PRESETS[name].key)
+        # Not the stored key for an emptied field: it belongs to the address
+        # it was saved with, and another may be typed here by now.
+        key = rows["key"].text().strip() or cfg.key_from_environment(cfg.PRESETS[name].key)
         base = rows["url"].text().strip()
         self.__dict__.setdefault("_preset_tested", {})[role] = name
         self._test_key(f"preset:{role}", lambda: key_check(name, key, base))
@@ -2263,7 +2340,9 @@ class SettingsWindow(QDialog):
         self._share_preset_key(role)
         rows = self._preset_widgets[role]
         name = rows["preset"].currentData()
-        key = rows["key"].text().strip() or self.conf.api_key(cfg.PRESETS[name].key)
+        # Not the stored key for an emptied field: it belongs to the address
+        # it was saved with, and another may be typed here by now.
+        key = rows["key"].text().strip() or cfg.key_from_environment(cfg.PRESETS[name].key)
         base = rows["url"].text().strip()
         button = self.refresh_transcribe_models if role == "transcribe" else rows["fetch"]
         button.setEnabled(False)
@@ -2289,7 +2368,7 @@ class SettingsWindow(QDialog):
             if role == "transcribe":
                 self._say_transcribe(t("Could not fetch the list: {error}", error=error))
             else:
-                QMessageBox.warning(self, t("Custom server"), error)
+                QMessageBox.warning(self, t("Custom server"), widgets.plain_tip(error))
             return
         combo = self._preset_model(role)
         current = combo.currentText()
@@ -2398,15 +2477,16 @@ class SettingsWindow(QDialog):
         self.models_dir_row = self._row(self.local_models_dir, choose_models_dir)
 
         self.local_device = QComboBox()
-        self.local_device.addItem(t("Automatic (whisper.cpp default)"), "auto")
+        self.local_device.addItem(t("Automatic"), "auto")
         self.local_device.addItem(t("Processor (CPU)"), "cpu")
         self._graphics_devices = ()
         self._selectable_graphics_devices = ()
         LocalModelBox._fit_popup(self.local_device)
         self.local_device.setToolTip(t(
-            "Automatic lets whisper.cpp choose a graphics card through Metal, "
-            "CUDA, ROCm or Vulkan when its build supports one. Processor keeps "
-            "all speech recognition on the CPU."
+            "On Linux with Dikte's own Vulkan build, Automatic prefers a "
+            "dedicated graphics card that can load the model. Elsewhere "
+            "whisper.cpp chooses, through Metal, CUDA, ROCm or Vulkan. "
+            "Processor keeps all speech recognition on the CPU."
         ))
         self.local_device.currentIndexChanged.connect(
             self._processing_device_changed
@@ -2935,10 +3015,6 @@ class SettingsWindow(QDialog):
                   "to record. Install BlackHole or Loopback, send the meeting's "
                   "sound through it, and pick it above.")))
         elif not audio.sound().meetings:
-            # Windows is the system this is written for: it offers nothing that
-            # captures what the speakers are playing, and there is no driver to
-            # install that would put an entry in the list above. Left unsaid,
-            # the box is simply empty and the Record button fails at the press.
             sources_form.addRow("", widgets.Notice(
                 t("Meetings cannot be recorded on this system."),
                 t("This system offers nothing that records what the speakers are "
@@ -3108,6 +3184,8 @@ class SettingsWindow(QDialog):
         self.minutes_list.setProperty("card", True)
 
         self.minutes_status = QLabel("")
+        # It says a title the model gave, or what a server answered.
+        self.minutes_status.setTextFormat(Qt.TextFormat.PlainText)
         self.minutes_status.setObjectName("muted")
         self.minutes_status.setWordWrap(True)
 
@@ -3365,12 +3443,11 @@ class SettingsWindow(QDialog):
             self.evdev_enabled.hide()
 
         if hotkey.shortcut_needs_restart():
-            line = t("Installed shortcuts start working after you log in again.")
+            line = t("Installed shortcuts normally work right away.")
             explanation = t(
-                "KWin only reads shortcut settings at startup. After 'Install' the "
-                "shortcut shows up under System Settings → Shortcuts, but it will "
-                "not fire until you log out and back in. Until then, use the "
-                "built-in listener."
+                "If KDE cannot take a shortcut while it is running, the message "
+                "after 'Install' says so and the shortcut waits for your next "
+                "login. Until then, use the built-in listener."
             )
         elif hotkey.installs_shortcuts():
             line = explanation = t("The shortcut starts working as soon as it is installed.")
@@ -3626,6 +3703,7 @@ class SettingsWindow(QDialog):
         button = QPushButton(t("Test"))
         button.clicked.connect(tester)
         answer = QLabel("")
+        answer.setTextFormat(Qt.TextFormat.PlainText)  # a server's own words
         answer.setObjectName("muted")
         answer.setWordWrap(True)
         answer.hide()
@@ -3811,8 +3889,12 @@ class SettingsWindow(QDialog):
         self.silence_db.setValue(int(conf["silence_db"]))
         self.filter_hallucinations.setChecked(conf["filter_hallucinations"])
         self.audio_cues.setChecked(conf["audio_cues"])
+        self.mute_output.setChecked(conf["mute_output_while_recording"])
         self.keep_audio.setChecked(conf["keep_audio"])
         self.update_check.setChecked(conf["update_check"])
+        if integrate.packaged():
+            self._loaded_login = integrate.starts_at_login()
+            self.start_at_login.setChecked(self._loaded_login)
         self.start_in_tray.setChecked(conf["start_in_tray"])
         self._show_update(update.pending())
 
@@ -4003,6 +4085,7 @@ class SettingsWindow(QDialog):
         conf["silence_db"] = float(self.silence_db.value())
         conf["filter_hallucinations"] = self.filter_hallucinations.isChecked()
         conf["audio_cues"] = self.audio_cues.isChecked()
+        conf["mute_output_while_recording"] = self.mute_output.isChecked()
         conf["keep_audio"] = self.keep_audio.isChecked()
         conf["update_check"] = self.update_check.isChecked()
         conf["start_in_tray"] = self.start_in_tray.isChecked()
@@ -4194,6 +4277,16 @@ class SettingsWindow(QDialog):
             cfg.trim_history(conf["history_limit"])
         except OSError as exc:
             print(f"dikte: could not trim the history ({exc})")
+        # Only a box the user moved: saving something else leaves the entry be.
+        login = self.start_at_login.isChecked()
+        if login != self._loaded_login:
+            try:
+                integrate.set_start_at_login(login)
+            except OSError as exc:
+                QMessageBox.warning(self, "Dikte",
+                                    t("Could not change starting at login: {error}",
+                                      error=exc))
+        # Also puts the box back to what the system actually says.
         self._load()
         self._saved_form = self._form_values()
         self._show_dirty()
@@ -4265,7 +4358,7 @@ class SettingsWindow(QDialog):
         self._selectable_graphics_devices = tuple(managed)
         self.local_device.blockSignals(True)
         self.local_device.clear()
-        self.local_device.addItem(t("Automatic (whisper.cpp default)"), "auto")
+        self.local_device.addItem(t("Automatic"), "auto")
         self.local_device.addItem(t("Processor (CPU)"), "cpu")
         for device in managed:
             if device.identifier:
@@ -4808,7 +4901,11 @@ class SettingsWindow(QDialog):
             combo, ipc.command_for(spec.verb), name=spec.name,
             desktop_id=spec.desktop_id,
         )
-        QMessageBox.information(self, t("Shortcut"), message)
+        # The message can quote the name another program gave its shortcut.
+        note = QMessageBox(QMessageBox.Icon.Information, t("Shortcut"), message, parent=self)
+        note.setTextFormat(Qt.TextFormat.PlainText)
+        note.exec()
+        note.deleteLater()
         if ok:
             self.conf[spec.setting] = combo
             try:
@@ -4817,6 +4914,9 @@ class SettingsWindow(QDialog):
                 QMessageBox.warning(self, "Dikte",
                                     t("Could not save the settings: {error}",
                                       error=exc))
+        else:
+            # Left in the box, the next Save would store it all the same.
+            box.setCurrentText(self.conf[spec.setting])
         self._refresh_shortcut_status(which)
 
     def _remove_shortcut(self, which):
@@ -5138,6 +5238,7 @@ class SettingsWindow(QDialog):
         # Raw HTML in the model's text stays text; Markdown links still render.
         document.setMarkdown(text, QTextDocument.MarkdownFeature.MarkdownDialectGitHub
                              | QTextDocument.MarkdownFeature.MarkdownNoHTML)
+        _only_words(document)
         base = font.pointSizeF() if font.pointSizeF() > 0 else 10.0
         # Points from pixels at the 96 dpi the stylesheet's px assume.
         sizes = {1: 15.0, 2: 11.75, 3: max(base, 10.5)}
@@ -5268,7 +5369,7 @@ class SettingsWindow(QDialog):
             # The list says when and which profile in a few words.
             item.setData(widgets.META_ROLE, history_brief(row))
             # The full header, program and seconds and all, for whoever hovers.
-            item.setToolTip(header)
+            item.setToolTip(widgets.plain_tip(header))
             # A failure's row says what failed; why is on the line under it.
             item.setData(widgets.BODY_ROLE, history_title(row))
             item.setData(widgets.KIND_ROLE, history_kind(row))
@@ -5279,10 +5380,10 @@ class SettingsWindow(QDialog):
         self._sync_history_actions()
 
     def _filter_history(self, *_):
-        needle = self.history_search.text().strip().casefold()
+        needle = profiles.fold(self.history_search.text().strip())
         for index in range(self.history.count()):
             item = self.history.item(index)
-            hidden = bool(needle) and needle not in item.text().casefold()
+            hidden = bool(needle) and needle not in profiles.fold(item.text())
             item.setHidden(hidden)
             if hidden:
                 item.setSelected(False)

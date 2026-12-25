@@ -71,8 +71,9 @@ Windows da aynı şekilde çalışıyor, Dikte açıkken kombinasyonu sistemin k
 kısayol servisi üzerinden tutuyor. Sürümler sayfasındaki kurulum kaydın
 istediği ffmpeg'i de taşıyor ve yönetici istemiyor; checkout'tan ise `winget
 install Gyan.FFmpeg`, `pip install PyQt6`, sonra `python -m dikte`, Başlat
-Menüsü girdisi ve `dikte` komutu için de isteğe bağlı `install.ps1`. Orada
-toplantı kaydı henüz yok, ayrıntılar [Windows README](../README.windows.md)'sinde.
+Menüsü girdisi ve `dikte` komutu için de isteğe bağlı `install.ps1`. Checkout'ta
+toplantı kaydı iki paket daha istiyor, onlar da
+[Windows README](../README.windows.md#requirements)'sinde.
 
 `install.sh` `dikte` komutunu, menü girdisini, oturum açılışında otomatik
 başlatmayı ve iki global kısayolu kurar; tuşları iki argümanı, argüman
@@ -98,10 +99,10 @@ Linux'ta `~/.config/dikte` (tanımlıysa `$XDG_CONFIG_HOME/dikte`), macOS'ta
 `~/Library/Application Support/Dikte`, Windows'ta `%APPDATA%\Dikte` altında.
 Linux ve macOS'ta dosya 600 izinleriyle yazılır.
 
-## Global kısayollar ve KDE'nin istediği oturum kapatma
+## Global kısayollar ve KDE'nin isteyebileceği oturum kapatma
 
-KWin `kglobalshortcutsrc` dosyasını yalnızca açılışta okur, yani `install.sh`'ın
-yazdığı kısayollar oturumu yeniden açana kadar tetiklenmez. O zamana kadar Ayarlar →
+KDE'de `install.sh`'ın yazdığı kısayollar normalde hemen çalışır. Yeni bir oturum
+gerektiğini söylerse KWin onları o zaman okur. O zamana kadar Ayarlar →
 Kısayollar → **yerleşik dinleyici** `/dev/input` üzerinden kombinasyonu kendisi
 yakalar. Tek farkı: tuşu yutmaz, yani `Ctrl+Space` odaktaki uygulamaya da iletilir
 (bazı editörlerde otomatik tamamlama açılabilir). Dinleyici kullanıcının `input`

@@ -27,6 +27,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
@@ -138,6 +139,7 @@ class EvdevHotkey(QObject):
 
     EVENT_FMT = "llHHi"
     EVENT_SIZE = struct.calcsize(EVENT_FMT)
+    RESCAN_SECONDS = 1.0   # how long a keyboard plugged in later goes unheard
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -189,45 +191,77 @@ class EvdevHotkey(QObject):
         self._thread = None
         _REGISTERED.clear()
 
-    def _open_devices(self):
-        fds = []
+    def _open_devices(self, known=()):
+        """{path: fd} for every readable device whose path is not in `known`."""
+        devices = {}
         for path in sorted(glob.glob("/dev/input/event*")):
+            if path in known:
+                continue
             try:
-                fds.append(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+                devices[path] = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
             except OSError:
                 continue
-        return fds
+        return devices
 
-    def _loop(self, fds):
-        held = set()
+    def _loop(self, devices):
+        held = {}   # path -> the modifiers down on that device
+        next_scan = time.monotonic() + self.RESCAN_SECONDS
         try:
             while not self._stop.is_set():
                 # Short enough that stop() does not stall its caller waiting for
                 # the read to come back around.
-                ready, _, _ = select.select(fds, [], [], 0.15)
-                for fd in ready:
+                ready, _, _ = select.select(list(devices.values()), [], [], 0.15)
+                for path, fd in list(devices.items()):
+                    if fd not in ready:
+                        continue
                     try:
                         data = os.read(fd, self.EVENT_SIZE * 64)
-                    except (BlockingIOError, OSError):
+                    except BlockingIOError:
                         continue
-                    for offset in range(0, len(data) - self.EVENT_SIZE + 1, self.EVENT_SIZE):
-                        _s, _us, etype, code, value = struct.unpack(
-                            self.EVENT_FMT, data[offset:offset + self.EVENT_SIZE]
-                        )
-                        if etype != EV_KEY:
-                            continue
-                        if code in ALL_MOD_CODES:
-                            held.add(code) if value else held.discard(code)
-                        elif value == 1:
-                            for mods, name in self._bindings.get(code, ()):
-                                if self._mods_match(held, mods):
-                                    self.triggered.emit(name)
+                    except OSError:
+                        data = b""
+                    if not data:
+                        # Unplugged. select() calls such a device readable for
+                        # ever, so keeping it would spin this loop flat out.
+                        # The modifiers go with it: no release is coming.
+                        del devices[path]
+                        held.pop(path, None)
+                        self._close(fd)
+                        continue
+                    self._read_events(data, held, held.setdefault(path, set()))
+                # A device that comes back is a new node, often under the same
+                # name, and has to be opened again. udev grants access to it a
+                # moment after it appears, so one that will not open is simply
+                # tried again on the next round.
+                if time.monotonic() >= next_scan:
+                    devices.update(self._open_devices(devices))
+                    next_scan = time.monotonic() + self.RESCAN_SECONDS
         finally:
-            for fd in fds:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
+            for fd in devices.values():
+                self._close(fd)
+
+    def _read_events(self, data, held, own):
+        """`own` is the set in `held` belonging to the device `data` is from."""
+        for offset in range(0, len(data) - self.EVENT_SIZE + 1, self.EVENT_SIZE):
+            _s, _us, etype, code, value = struct.unpack(
+                self.EVENT_FMT, data[offset:offset + self.EVENT_SIZE]
+            )
+            if etype != EV_KEY:
+                continue
+            if code in ALL_MOD_CODES:
+                own.add(code) if value else own.discard(code)
+            elif value == 1:
+                down = set().union(*held.values())
+                for mods, name in self._bindings.get(code, ()):
+                    if self._mods_match(down, mods):
+                        self.triggered.emit(name)
+
+    @staticmethod
+    def _close(fd):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
     @staticmethod
     def _mods_match(held, wanted):
@@ -806,10 +840,11 @@ def installs_shortcuts():
 
 
 def shortcut_needs_restart():
-    """Whether an installed shortcut waits for the next login before it works.
+    """Whether an installed shortcut may have to wait for the next login.
 
-    KWin reads kglobalshortcutsrc once, when it starts. GNOME picks a binding
-    up as it is written, and the others never had one to write.
+    KDE is asked to take the key at once, but where it cannot be reached only
+    kglobalshortcutsrc is left, and KWin reads that once, when it starts. GNOME
+    picks a binding up as it is written, and the others never had one to write.
     """
     return backend() == KDE
 
@@ -876,17 +911,238 @@ def desktop_name():
 
 # --- KDE ------------------------------------------------------------------
 
+KDE_GLOBALACCEL_SERVICE = "org.kde.kglobalaccel"
+KDE_GLOBALACCEL_PATH = "/kglobalaccel"
+KDE_GLOBALACCEL_INTERFACE = "org.kde.KGlobalAccel"
+KDE_SET_PRESENT = 0x2
+KDE_NO_AUTOLOADING = 0x4
+KDE_DBUS_TIMEOUT_MS = 2000
+# KDE looks for new desktop files at most once every 1.5 seconds.
+KDE_APP_LIST_SECONDS = 1.6
+# KConfig writes the tab between two keys of one action as a backslash and a t.
+KDE_KEY_SEPARATOR = re.compile(r"\\t|\t")
+
+# Where a key stands in the running session.
+KDE_LIVE = "live"
+KDE_FREE = "free"
+KDE_SHARED = "shared"
+KDE_REFUSED = "refused"
+KDE_UNREACHABLE = "unreachable"
+
+
+def kde_keycode(shortcut):
+    """'Ctrl+Space' -> 67108896 (Qt combined keycode), or None when unusable."""
+    text = str(shortcut or "").strip()
+    if not text:
+        return None
+    normalized = re.sub(r"(?i)\bcontrol\b", "Ctrl", text)
+    normalized = re.sub(r"(?i)\bsuper\b", "Meta", normalized)
+    try:
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QKeySequence
+    except Exception:
+        return None
+    seq = QKeySequence(normalized)
+    if seq.count() != 1:
+        return None
+    combo = seq[0]
+    modifier_keys = {
+        Qt.Key.Key_unknown, Qt.Key.Key_Control, Qt.Key.Key_Shift,
+        Qt.Key.Key_Alt, Qt.Key.Key_Meta, Qt.Key.Key_AltGr,
+        Qt.Key.Key_Super_L, Qt.Key.Key_Super_R,
+    }
+    if combo.key() in modifier_keys:
+        return None
+    return int(combo.toCombined())
+
+
+def _kde_session_bus():
+    """The session D-Bus connection, loaded lazily so non-Linux imports stay clean."""
+    try:
+        from PyQt6.QtDBus import QDBusConnection
+        return QDBusConnection.sessionBus()
+    except Exception:
+        return None
+
+
+def _kglobalaccel_call(method, typed_args):
+    """Call a method on org.kde.KGlobalAccel with explicit D-Bus signatures.
+
+    PyQt6 marshals Python lists as `av` and Python ints as `i`, which KGlobalAccel
+    rejects where its signature expects `as`, `ai` or `u`. Wrapping those through
+    QDBusArgument sends the exact wire types.
+    """
+    bus = _kde_session_bus()
+    if bus is None or not bus.isConnected():
+        return False, None
+    try:
+        from PyQt6.QtCore import QMetaType
+        from PyQt6.QtDBus import QDBus, QDBusArgument, QDBusMessage
+
+        packed = []
+        for dbus_type, value in typed_args:
+            if dbus_type == "as":
+                arg = QDBusArgument()
+                arg.beginArray(QMetaType.Type.QString.value)
+                for item in value:
+                    arg.add(str(item))
+                arg.endArray()
+                packed.append(arg)
+            elif dbus_type == "ai":
+                arg = QDBusArgument()
+                arg.beginArray(QMetaType.Type.Int.value)
+                for item in value:
+                    arg.add(int(item), QMetaType.Type.Int.value)
+                arg.endArray()
+                packed.append(arg)
+            elif dbus_type == "u":
+                arg = QDBusArgument()
+                arg.add(int(value), QMetaType.Type.UInt.value)
+                packed.append(arg)
+            else:
+                packed.append(value)
+
+        message = QDBusMessage.createMethodCall(
+            KDE_GLOBALACCEL_SERVICE, KDE_GLOBALACCEL_PATH,
+            KDE_GLOBALACCEL_INTERFACE, method,
+        )
+        message.setArguments(packed)
+        reply = bus.call(message, QDBus.CallMode.Block, KDE_DBUS_TIMEOUT_MS)
+        if reply.type() != QDBusMessage.MessageType.ReplyMessage:
+            return False, None
+        return True, reply.arguments()
+    except Exception:
+        return False, None
+
+
+def _kde_key_state(keycode, desktop_id):
+    """Where the key stands now, asked without changing anything.
+
+    KDE_LIVE when a press already reaches our action, KDE_SHARED when our
+    action has the key next to an older holder, KDE_REFUSED when only something
+    else holds it, KDE_FREE when it can be claimed, and KDE_UNREACHABLE when the
+    session gave no usable answer. Comes with the name KDE has for the holder,
+    empty when it gave none.
+    """
+    if keycode is None:
+        return KDE_UNREACHABLE, ""
+    # From 6.7 on several actions can hold one key. This names the oldest of
+    # them, even while its program is not running.
+    ok, reply = _kglobalaccel_call("action", [("i", keycode)])
+    if not ok:
+        return KDE_UNREACHABLE, ""
+    action = list(reply[0] or ()) if reply else []
+    if action[:2] == [desktop_id, "_launch"]:
+        return KDE_LIVE, ""
+    ok, reply = _kglobalaccel_call("isGlobalShortcutAvailable", [
+        ("i", keycode), ("s", desktop_id),
+    ])
+    if not ok or not reply:
+        return KDE_UNREACHABLE, ""
+    if reply[0]:
+        return KDE_FREE, ""
+    # The program's name and the action's, which are the same for a command.
+    # Both are free text from that program, so only printable characters stay.
+    names = (" ".join("".join(char if char.isprintable() else " " for char in name).split())
+             for name in action[2:4])
+    holder = " → ".join(dict.fromkeys(filter(None, names)))
+    # A press goes to the oldest holder whose program is running, which can
+    # still be us.
+    ok, reply = _kglobalaccel_call("shortcut", [
+        ("as", [desktop_id, "_launch", "Dikte", "Dikte"]),
+    ])
+    ours = reply[0] if ok and reply else None
+    if isinstance(ours, (list, tuple)) and keycode in ours:
+        return KDE_SHARED, holder
+    return KDE_REFUSED, holder
+
+
+def _claim_kde_key(keycode, name, desktop_id):
+    """Give our action a free key, in place of any key it had.
+
+    Returns KDE_LIVE only when KGlobalAccel confirms that our keycode was
+    assigned, KDE_REFUSED when the key was taken in the meantime, and
+    KDE_UNREACHABLE when only the next login can bring it.
+    """
+    action_id = [desktop_id, "_launch", "Dikte", name]
+    for wait in (0, KDE_APP_LIST_SECONDS):
+        time.sleep(wait)
+        ok, _ = _kglobalaccel_call("doRegister", [("as", action_id)])
+        if not ok:
+            return KDE_UNREACHABLE
+        ok, reply = _kglobalaccel_call("setShortcut", [
+            ("as", action_id),
+            ("ai", [keycode]),
+            ("u", KDE_SET_PRESENT | KDE_NO_AUTOLOADING),
+        ])
+        if not ok or not reply or not isinstance(reply[0], (list, tuple)):
+            return KDE_UNREACHABLE
+        if keycode in reply[0]:
+            return KDE_LIVE
+        if reply[0]:
+            # The key it had is gone by now, so no entry may claim otherwise.
+            remove_kde_shortcut(desktop_id)
+            return KDE_REFUSED
+        # No keys at all means the action is unknown there: the desktop file
+        # is newer than the list of applications it is looked up in.
+    return KDE_UNREACHABLE
+
+
+def _unregister_kde_live(desktop_id):
+    """Drop the action from the running KGlobalAccel session, if reachable."""
+    _kglobalaccel_call("unregister", [("s", desktop_id), ("s", "_launch")])
+
+
+def _write_kde_entry(shortcut, desktop_id):
+    """Put the key into kglobalshortcutsrc. Returns None, or what went wrong."""
+    try:
+        subprocess.run(
+            ["kwriteconfig6", "--notify", "--file", "kglobalshortcutsrc",
+             "--group", "services", "--group", desktop_id,
+             "--key", "_launch", shortcut],
+            capture_output=True, text=True, timeout=10, check=True,
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        return t("Could not write kglobalshortcutsrc: {error}", error=exc)
+    return None
+
+
+def _kde_refusal(shortcut, holder):
+    """The answer for a key that something else holds, in one line."""
+    return False, t(
+        "KDE would not give Dikte {shortcut}; it is already used by: {holder}. "
+        "Free it in System Settings → Shortcuts or pick another combination, "
+        "then install it again.",
+        shortcut=shortcut, holder=holder or t("another shortcut"),
+    )
+
+
 def install_kde_shortcut(shortcut, exec_command, name="Dikte: start/stop recording",
                          desktop_id=DESKTOP_ID):
-    """Write the desktop file and the kglobalshortcutsrc entry.
+    """Write the desktop file, persist kglobalshortcutsrc, and register live.
 
-    KWin only reads that file at startup, so the entry goes live after the next
-    login. Returns (True, message) or (False, error).
+    When KGlobalAccel accepts the D-Bus registration the shortcut works in the
+    current session. A key something else holds is an error that changes nothing;
+    otherwise KWin picks the file up at the next login.
+    Returns (True, message) or (False, error).
     """
+    keycode = kde_keycode(shortcut)
+    state, holder = _kde_key_state(keycode, desktop_id)
+    if state == KDE_REFUSED:
+        return _kde_refusal(shortcut, holder)
+
     desktop_file = APPLICATIONS_DIR / desktop_id
     try:
+        before = re.search(r"^Exec=(.*)$", desktop_file.read_text(encoding="utf-8"), re.M)
+    except (OSError, ValueError):
+        before = None
+    try:
         desktop_file.parent.mkdir(parents=True, exist_ok=True)
-        desktop_file.write_text(
+        # Swapped in rather than written over: KDE looks at the time of the
+        # folder to tell whether its list of applications is out of date, and
+        # would start the old command after the next login too.
+        fresh = desktop_file.with_name(f"{desktop_id}.tmp")
+        fresh.write_text(
             "[Desktop Entry]\n"
             f"Exec={exec_command}\n"
             f"Name={name}\n"
@@ -896,23 +1152,44 @@ def install_kde_shortcut(shortcut, exec_command, name="Dikte: start/stop recordi
             "X-KDE-GlobalAccel-CommandShortcut=true\n",
             encoding="utf-8",
         )
+        fresh.replace(desktop_file)
     except OSError as exc:
         return False, t("Could not write the desktop file: {error}", error=exc)
 
-    try:
-        subprocess.run(
-            ["kwriteconfig6", "--notify", "--file", "kglobalshortcutsrc",
-             "--group", "services", "--group", desktop_id,
-             "--key", "_launch", shortcut],
-            capture_output=True, text=True, timeout=10, check=True,
-        )
-    except (subprocess.SubprocessError, OSError) as exc:
-        return False, t("Could not write kglobalshortcutsrc: {error}", error=exc)
+    # A live key can still be missing from the file, which decides at the next
+    # login. One that is there stays as it is, next to any second key.
+    if state in (KDE_FREE, KDE_UNREACHABLE) or (
+            state in (KDE_LIVE, KDE_SHARED)
+            and keycode not in map(kde_keycode, _kde_entry_keys(desktop_id))):
+        error = _write_kde_entry(shortcut, desktop_id)
+        if error:
+            return False, error
+    if state == KDE_FREE:
+        state = _claim_kde_key(keycode, name, desktop_id)
 
+    if state == KDE_REFUSED:
+        return _kde_refusal(shortcut, holder)
+    # install.sh prints whatever follows the first line, once for both keys, so
+    # each note names the key it is about.
+    if state in (KDE_LIVE, KDE_SHARED):
+        lines = [t("Shortcut saved: {shortcut}", shortcut=shortcut)]
+        if before and before[1] != exec_command:
+            # KGlobalAccel goes on using the desktop file it read when it first
+            # met the action, also when the key changes. Only the install that
+            # changes the command can tell; the next one finds the new file.
+            lines.append(t(
+                "Until you log out and back in, {shortcut} still looks for Dikte "
+                "in its previous location.", shortcut=shortcut))
+        if state == KDE_SHARED:
+            lines.append(t(
+                "{shortcut} is also used by: {holder}. If that opens instead of "
+                "Dikte, free it in System Settings → Shortcuts.",
+                shortcut=shortcut, holder=holder or t("another shortcut")))
+        return True, "\n".join(lines)
     return True, t(
-        "Shortcut saved: {shortcut}\nKWin only reads this file at startup, so it "
-        "will not fire until you log out and back in. To use it right away, turn "
-        "on the built-in listener.",
+        "Shortcut saved: {shortcut}\nKWin only reads this file at startup, so "
+        "{shortcut} will not fire until you log out and back in. To use it right "
+        "away, turn on the built-in listener.",
         shortcut=shortcut,
     )
 
@@ -922,6 +1199,7 @@ def remove_kde_shortcut(desktop_id=DESKTOP_ID):
         (APPLICATIONS_DIR / desktop_id).unlink(missing_ok=True)
     except OSError:
         pass
+    _unregister_kde_live(desktop_id)
     # kwriteconfig6 deletes keys rather than groups, so both of the ones KDE
     # keeps in there go and the empty group is left behind harmlessly.
     for key in ("_launch", "_k_friendly_name"):
@@ -936,25 +1214,40 @@ def remove_kde_shortcut(desktop_id=DESKTOP_ID):
             pass
 
 
+def _kde_entry_keys(desktop_id):
+    """The keys kglobalshortcutsrc has for our action."""
+    try:
+        text = SHORTCUTS_FILE.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    section = f"[services][{desktop_id}]"
+    in_section = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_section = stripped == section
+            continue
+        if in_section and stripped.startswith("_launch="):
+            keys = KDE_KEY_SEPARATOR.split(stripped.partition("=")[2])
+            return [key.strip() for key in keys
+                    if key.strip().lower() not in ("", "none")]
+    return []
+
+
 def kde_shortcut_status(desktop_id=DESKTOP_ID):
     """The registered shortcut, or None."""
     if not (APPLICATIONS_DIR / desktop_id).exists():
         return None
-    try:
-        text = SHORTCUTS_FILE.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    match = re.search(
-        r"\[services\]\[" + re.escape(desktop_id) + r"\]\n_launch=([^\n]*)", text
-    )
-    if not match:
-        return None
-    value = match.group(1).split("\t")[0].strip()
-    return value or None
+    return next(iter(_kde_entry_keys(desktop_id)), None)
 
 
 def conflicting_shortcuts(shortcut, desktop_id=DESKTOP_ID):
-    """Names of other KDE entries bound to the same combination."""
+    """Names of other KDE entries bound to the same combination.
+
+    Empty when the running session refuses the key, since installing it anyway
+    is not possible then, and when our action already has it next to another one.
+    Either way the answer to the install names the holder.
+    """
     if backend() != KDE:
         # Nowhere else has a list to read. macOS and Windows answer the question
         # by refusing the registration, which their listeners report when they
@@ -974,7 +1267,11 @@ def conflicting_shortcuts(shortcut, desktop_id=DESKTOP_ID):
         if "=" not in line or desktop_id in section:
             continue
         key, _, value = line.partition("=")
+        # What follows the first comma is the default and the action's name.
         if any(shortcut.lower() == part.strip().lower()
-               for part in re.split(r"[,\t]", value)):
+               for part in KDE_KEY_SEPARATOR.split(value.partition(",")[0])):
             hits.append(f"{section} → {key}")
+    if hits and _kde_key_state(kde_keycode(shortcut), desktop_id)[0] in (
+            KDE_REFUSED, KDE_SHARED):
+        return []
     return hits

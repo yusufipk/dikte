@@ -73,8 +73,8 @@ service while Dikte runs. The setup on the releases page carries the ffmpeg
 recording needs and asks for no administrator; from a checkout it is `winget
 install Gyan.FFmpeg`, `pip install PyQt6`, then `python -m dikte`, with an
 optional `install.ps1` for the Start Menu entry and the `dikte` command.
-Meetings are not supported there yet; the details are in the
-[Windows README](../README.windows.md).
+Meetings from a checkout need two more packages, listed in the
+[Windows README](../README.windows.md#requirements).
 
 `install.sh` adds the `dikte` command, a menu entry, an autostart entry and the
 two global shortcuts, whose keys are its two arguments, or the ones already in
@@ -101,10 +101,10 @@ Settings and any keys entered in the app are saved in `config.json`: under
 `~/Library/Application Support/Dikte` on macOS, and `%APPDATA%\Dikte` on
 Windows. On Linux and macOS, the file is written with mode 600.
 
-## The global shortcuts, and the logout KDE needs
+## The global shortcuts, and the logout KDE may need
 
-KWin only reads `kglobalshortcutsrc` at startup, so the shortcuts `install.sh`
-writes will not fire until you log out and back in. Until then, Settings →
+On KDE the shortcuts `install.sh` writes normally work at once. If it asks
+for a new login, KWin reads them then; until that login, Settings →
 Shortcuts → **built-in listener** reads `/dev/input` and catches the combination
 itself. The difference: it does not swallow the key, so `Ctrl+Space` also reaches
 the focused application (some editors will pop up autocomplete). The listener

@@ -16,6 +16,7 @@ from unittest import mock
 
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PyQt6.QtGui import QHideEvent, QShowEvent, QWheelEvent
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QLabel,
                              QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
                              QSpinBox, QVBoxLayout, QWidget)
@@ -70,6 +71,7 @@ CHANGED = {
     "silence_db": -42.0,
     "filter_hallucinations": False,
     "audio_cues": True,
+    "mute_output_while_recording": True,
     "keep_audio": True,
     "start_in_tray": False,
     "openai_api_key": "sk-test-key",
@@ -185,6 +187,7 @@ class Settings(DikteTest):
         self.enterContext(mock.patch.dict(
             os.environ, {"XDG_CURRENT_DESKTOP": self.desktop}))
         self.enterContext(mock.patch.object(QMessageBox, "information"))
+        self.enterContext(mock.patch.object(QMessageBox, "exec"))
         self.enterContext(mock.patch.object(settings_ui.SettingsWindow,
                                             "_load_models"))
         self.enterContext(mock.patch.object(settings_ui.SettingsWindow,
@@ -1015,6 +1018,30 @@ class Settings(DikteTest):
                          hotkey.CANCEL_DESKTOP_ID)
         self.assertEqual(conf["cancel_shortcut"], "Meta+Shift+Space")
 
+    def test_a_refused_key_is_not_stored_by_install_or_by_a_later_save(self):
+        conf = cfg.Config()
+        conf["cancel_shortcut"] = "Meta+X"
+        window = self.window(conf)
+        window._shortcut_rows["cancel"][0].setCurrentText("Ctrl+Space")
+        with mock.patch.object(settings_ui.hotkey, "install_shortcut",
+                               return_value=(False, "taken")):
+            window._install_shortcut("cancel")
+        self.assertEqual(conf["cancel_shortcut"], "Meta+X")
+        window._save()
+        self.assertEqual(conf["cancel_shortcut"], "Meta+X")
+
+    def test_a_name_from_another_program_is_shown_as_plain_text(self):
+        window = self.window(cfg.Config())
+        window._shortcut_rows["cancel"][0].setCurrentText("Ctrl+Space")
+        message = 'used by: <a href="https://example.org">free the key</a>'
+        shown = []
+        with mock.patch.object(settings_ui.hotkey, "install_shortcut",
+                               return_value=(False, message)), \
+                mock.patch.object(QMessageBox, "exec", lambda box: shown.append(
+                    (box.text(), box.textFormat()))):
+            window._install_shortcut("cancel")
+        self.assertEqual(shown, [(message, Qt.TextFormat.PlainText)])
+
     def test_a_prompt_left_at_its_default_is_stored_as_empty(self):
         """So that switching the interface language switches the prompt too."""
         conf = cfg.Config()
@@ -1119,6 +1146,75 @@ class Settings(DikteTest):
         self.assertEqual(answer.text(), "✓ it works")
         self.assertTrue(button.isEnabled())
         self.assertEqual(window._testers["openai"][1].text(), "")
+
+    def test_a_stored_key_is_not_sent_to_an_address_typed_later(self):
+        window = self.window(self.config(cleanup_provider="custom", custom_api_key="for-the-old-one",
+                                         custom_base_url="https://old.invalid/v1"))
+        rows = window._preset_widgets["cleanup"]
+        rows["key"].setText("")
+        rows["url"].setText("https://new.invalid/v1")
+        for environment, sent in (({}, ""), ({"CUSTOM_API_KEY": "from-outside"}, "from-outside")):
+            with mock.patch.dict(os.environ, environment), \
+                    mock.patch.object(window, "_test_key") as test, \
+                    mock.patch.object(settings_ui, "key_check") as check:
+                window._test_preset("cleanup")
+                test.call_args.args[1]()
+            check.assert_called_once_with("other", sent, "https://new.invalid/v1")
+            with mock.patch.dict(os.environ, environment), \
+                    mock.patch.object(settings_ui.threading, "Thread") as thread, \
+                    mock.patch.object(settings_ui.api, "preset_models", return_value=[]) as models:
+                window._load_preset_models("cleanup")
+                thread.call_args.kwargs["target"]()
+            self.assertEqual(models.call_args.args, ("other", sent, "https://new.invalid/v1"))
+
+    def test_what_a_server_or_a_model_wrote_is_never_drawn_as_markup(self):
+        picture = '<img src="//host.invalid/share/x.png">'
+        window = self.window(self.config())
+        window._on_minutes_finished("20260731-090000", picture)
+        self.assertEqual(window.minutes_status.textFormat(), Qt.TextFormat.PlainText)
+        name = window._preset_widgets["cleanup"]["preset"].currentData()
+        with mock.patch.object(QMessageBox, "warning") as warning:
+            window._on_preset_models_loaded("cleanup", name, [], picture)
+        self.assertNotIn("<img", warning.call_args.args[2])
+        self.assertIn("&lt;img", warning.call_args.args[2])
+        notice = widgets.Notice("Saved.", picture)
+        file = widgets.FileName(picture)
+        for part in (notice, notice.label, file):
+            self.addCleanup(part.deleteLater)
+            self.assertNotIn("<img", part.toolTip())
+        self.assertEqual(widgets.plain_tip("a & b\nc"), "a & b\nc")
+        self.assertIn("&amp;lt;", widgets.plain_tip("a &lt; b"))
+        # Every line that can carry an answer, an error or a name.
+        lines = [window.update_status, window.file_status, window.local_whisper.program_label]
+        lines += [answer for _button, answer, *_rest in window._testers.values()]
+        for line in lines:
+            line = getattr(line, "line", line)
+            if isinstance(line, QLabel):
+                self.assertEqual(line.textFormat(), Qt.TextFormat.PlainText, line.objectName())
+
+    def test_minutes_show_the_words_of_a_picture_and_open_nothing(self):
+        window = self.window(self.config())
+        window._set_minutes_text(
+            "# Plan\n\nBefore ![a chart](file://host.invalid/share/x.png) after, "
+            "![][far] and [a page](https://example.com).\n\n* ![second](//host.invalid/y.png)\n\n"
+            "[far]: file://host.invalid/share/z.png\n", markdown=True)
+        shown = window.minutes_view.toHtml()
+        self.assertNotIn("<img", shown)
+        self.assertNotIn("host.invalid", shown)
+        self.assertIn("https://example.com", shown)
+        text = window.minutes_view.toPlainText()
+        self.assertIn("Before a chart after,", text)
+        window._set_minutes_text("A ![one](h/1.png)![one](h/1.png) b", markdown=True)
+        self.assertIn("A oneone b", window.minutes_view.toPlainText())
+        # The title of a link is a tooltip, and a tooltip is drawn as markup.
+        window._set_minutes_text(
+            "[Plan](https://example.com '<img src=\"//host.invalid/x.png\">')", markdown=True)
+        shown = window.minutes_view.toHtml()
+        self.assertIn("https://example.com", shown)
+        self.assertNotIn("title=", shown)
+        self.assertNotIn("host.invalid", shown)
+        self.assertIn("second", text)
+        self.assertNotIn("\ufffc", text)
 
     def test_the_preset_test_button_asks_the_preset_shown(self):
         window = self.window(self.config(cleanup_provider="custom",
@@ -1344,7 +1440,7 @@ class MacSettings(Settings):
 
 
 class KdeSettings(Settings):
-    """The same window on the one desktop that keeps a registry and makes you
+    """The same window on the one desktop that keeps a registry and may make you
     wait for it. Nothing here is about KDE: it is the rest of the window,
     checked on the platform where Install, Remove and the listener's own
     checkbox are all on screen."""
@@ -1355,15 +1451,33 @@ class KdeSettings(Settings):
     def test_the_shortcut_tab_talks_about_this_session_and_no_other(self):
         window = self.window(cfg.Config())
         text = self.shortcut_tab_text(window)
-        self.assertIn("KWin only reads shortcut settings at startup", text)
+        self.assertIn("Installed shortcuts normally work right away.", text)
+        self.assertIn("the message after 'Install' says so", text)
+        self.assertNotIn("after you log in again", text)
         self.assertIn("Install as a KDE shortcut", text)
         self.assertNotIn("keeps no shortcut registry", text)
         self.assertNotIn(ipc.command_for("toggle"), text)
-        # Here it is a choice: the wait for the next login, or the key press
+        # Here it is a choice: a possible wait for the next login, or the key press
         # reaching the focused application as well.
         self.assertFalse(window.evdev_enabled.isHidden())
 
-
+    def test_a_key_the_session_refuses_is_not_offered_to_install_anyway(self):
+        self.path("kglobalshortcutsrc").write_text(
+            "[kwin]\nOverview=Meta+W,Meta+W,Toggle Overview\n", encoding="utf-8")
+        answers = {"action": [["kwin", "Overview", "KWin", "Toggle Overview"]],
+                   "isGlobalShortcutAvailable": [False], "shortcut": [[]]}
+        window = self.window(cfg.Config())
+        window._shortcut_rows["cancel"][0].setCurrentText("Meta+W")
+        shown = []
+        with mock.patch.object(settings_ui.hotkey, "_kglobalaccel_call",
+                               lambda method, _args: (True, answers[method])), \
+                mock.patch.object(QMessageBox, "question") as question, \
+                mock.patch.object(QMessageBox, "exec",
+                                  lambda box: shown.append(box.text())):
+            window._install_shortcut("cancel")
+        question.assert_not_called()
+        self.assertEqual(len(shown), 1)
+        self.assertIn("KWin → Toggle Overview", shown[0])
 
 
 class FakeAppKit:
@@ -1651,6 +1765,13 @@ class EveryRecordingProtectsTheFront(DikteTest):
             lambda *_a: self.order.append("microphone"))
         dikte.meeting_recorder.start.side_effect = (
             lambda *_a: self.order.append("microphone"))
+        # Nothing muted, so a cue plays at once.
+        dikte._muted, dikte._unmuting, dikte._meeting_pending = False, 0, False
+        dikte.output_mute.holding.return_value = False
+        dikte._cue = lambda name: self.dikte.Dikte._cue(dikte, name)
+        dikte._play = lambda name, run: self.dikte.Dikte._play(dikte, name, run)
+        dikte._start_meeting_now = (
+            lambda: self.dikte.Dikte._start_meeting_now(dikte))
         return dikte
 
     def test_a_dictation_notes_the_front_before_the_indicator_is_even_shown(self):
@@ -1747,6 +1868,10 @@ class TheStartCueWaitsForSound(DikteTest):
         dikte.conf = self.config(mic_target="", max_seconds=60)
         dikte._begin_recording = (
             lambda owner: self.dikte.Dikte._begin_recording(dikte, owner))
+        # Nothing muted, so a cue plays at once.
+        dikte._muted, dikte._unmuting, dikte._meeting_pending = False, 0, False
+        dikte._cue = lambda name: self.dikte.Dikte._cue(dikte, name)
+        dikte._play = lambda name, run: self.dikte.Dikte._play(dikte, name, run)
         return dikte
 
     def test_pressing_the_key_plays_nothing_yet(self):
@@ -2188,6 +2313,53 @@ class Overlay(DikteTest):
         self.assertFalse(widget.muted)
 
 
+class MicrophoneChange(DikteTest):
+    def test_a_replacement_needs_an_explicit_yes(self):
+        from dikte import app, wasapi
+        controller = mock.Mock(meeting_state=app.M_RECORDING, _mic_prompt=None)
+        offer = app.Dikte._offer_microphone.__get__(controller)
+        buttons = QMessageBox.StandardButton
+        for answer in (buttons.No, buttons.Yes):
+            proposal = wasapi.Replacement(mock.Mock(id="other"))
+            proposal.name = "Desk microphone"
+            offer(proposal)
+            box = controller._mic_prompt
+            self.assertIn(proposal.name, box.text())
+            self.assertEqual(box.defaultButton(), box.button(buttons.No))
+            # Stop and Cancel in the home window have to stay clickable.
+            self.assertTrue(box.isVisible())
+            self.assertFalse(box.isModal())
+            self.assertFalse(proposal.approved.is_set())
+            box.button(answer).click()
+            self.assertEqual(proposal.approved.is_set(), answer == buttons.Yes)
+        offer(None)
+        self.assertIsNone(controller._mic_prompt)
+
+    def test_keeping_what_was_captured_is_said_only_if_there_is_any(self):
+        from dikte import app
+        for kept in (True, False):
+            controller = mock.Mock(meeting_state=app.M_RECORDING)
+            controller.meeting_recorder.has_sound.return_value = kept
+            app.Dikte._on_meeting_died(controller)
+            self.assertEqual(controller.tray.showMessage.called, kept)
+            controller.stop_meeting.assert_called_once()
+
+    def test_typing_does_not_answer_the_offer(self):
+        from dikte import app, wasapi
+        controller = mock.Mock(meeting_state=app.M_RECORDING, _mic_prompt=None)
+        proposal = wasapi.Replacement(mock.Mock(id="other"))
+        proposal.name = "Desk microphone"
+        app.Dikte._offer_microphone(controller, proposal)
+        box = controller._mic_prompt
+        self.addCleanup(box.close)
+        self.assertTrue(box.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating))
+        for key in (Qt.Key.Key_Y, Qt.Key.Key_N):
+            QTest.keyClick(box, key)
+            QTest.qWait(200)  # Qt presses the button of a letter for 100 ms
+            self.assertTrue(box.isVisible())
+        self.assertFalse(proposal.approved.is_set())
+
+
 class MeetingSources(DikteTest):
     """What the Meeting tab says about the far side, per sound system.
 
@@ -2227,6 +2399,68 @@ class MeetingSources(DikteTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StartAtLogin(DikteTest):
+    """The one box whose truth is the system's login entry, not the config."""
+
+    def setUp(self):
+        super().setUp()
+        self.entry = False
+        for name in ("_load_transcribe_models", "_load_models",
+                     "_load_codex_models", "_load_agy_models",
+                     "_load_hosted_models", "_refresh_processing_devices"):
+            self.enterContext(mock.patch.object(settings_ui.SettingsWindow, name))
+        self.enterContext(mock.patch.object(settings_ui.LocalModelBox, "_fetch_models"))
+        self.enterContext(mock.patch.object(audio, "list_sources", return_value=[]))
+        self.enterContext(mock.patch.object(QMessageBox, "information"))
+        self.warning = self.patch_attr(QMessageBox, "warning", mock.Mock())
+        self.patch_attr(settings_ui.integrate, "starts_at_login", lambda: self.entry)
+        self.set = self.patch_attr(settings_ui.integrate, "set_start_at_login",
+                                   mock.Mock(side_effect=self._set))
+
+    def _set(self, on):
+        self.entry = on
+
+    def window(self, packaged=True):
+        self.patch_attr(settings_ui.integrate, "packaged", lambda: packaged)
+        window = settings_ui.SettingsWindow(cfg.Config())
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        return window
+
+    def test_a_checkout_has_no_box_and_never_writes(self):
+        window = self.window(packaged=False)
+        self.assertTrue(window.start_at_login.isHidden())
+        window._save()
+        self.set.assert_not_called()
+
+    def test_saving_something_else_leaves_the_entry_alone(self):
+        self.entry = True
+        window = self.window()
+        self.assertFalse(window.start_at_login.isHidden())
+        self.assertTrue(window.start_at_login.isChecked())
+        window.start_in_tray.setChecked(True)
+        window._save()
+        self.set.assert_not_called()
+
+    def test_a_moved_box_is_written_once(self):
+        window = self.window()
+        window.start_at_login.setChecked(True)
+        self.assertTrue(window.apply_button.isEnabled())
+        window._save()
+        window._save()
+        self.set.assert_called_once_with(True)
+
+    def test_a_refusal_is_said_and_the_rest_is_still_saved(self):
+        self.set.side_effect = PermissionError("denied")
+        window = self.window()
+        window.start_at_login.setChecked(True)
+        window.start_in_tray.setChecked(True)
+        window._save()
+        self.assertIn("denied", self.warning.call_args.args[2])
+        self.assertFalse(window.start_at_login.isChecked())
+        self.assertTrue(cfg.Config()["start_in_tray"])
 
 
 class LocalModels(DikteTest):
@@ -2467,6 +2701,8 @@ class LocalModels(DikteTest):
         mine.write_text("#!/bin/sh\n")
         mine.chmod(0o755)
         self.patch_attr(ggml.shutil, "which", lambda name: None)
+        # As on a machine there is a download for; on a Mac there is none.
+        self.patch_attr(ggml, "install_command", lambda program: "")
         box = self.window(self.config(local_binary=str(mine))).local_whisper
         self.assertIn("Using custom build:", box.program_label.text())
         self.assertIn(str(mine.resolve()), box.program_label.text())
@@ -3378,6 +3614,14 @@ class LocalModels(DikteTest):
         self.assertNotIn("Selected: Present but unmappable GPU",
                          window.local_whisper.machine_label.text())
 
+    def test_the_automatic_device_is_described_as_what_it_does(self):
+        window = self.window(self.config())
+        self.assertEqual(window.local_device.itemText(0), "Automatic")
+        window._set_processing_devices((), ())
+        self.assertEqual(window.local_device.itemText(0), "Automatic")
+        self.assertIn("prefers a dedicated graphics card",
+                      window.local_device.toolTip())
+
     def test_a_managed_vulkan_card_is_an_explicit_processing_choice(self):
         identifier = "vulkan:00112233445566778899aabbccddeeff"
         device = hardware.GraphicsDevice(
@@ -3476,6 +3720,8 @@ class LocalModels(DikteTest):
         self.path("bin/whisper/installed.json").write_text(json.dumps(
             {"tag": "v1.9.3", "binary": str(binary)}))
         self.patch_attr(ggml.shutil, "which", lambda name: None)
+        # As on a machine there is a download for; on a Mac there is none.
+        self.patch_attr(ggml, "install_command", lambda program: "")
         box = self.window(cfg.Config()).local_whisper
         self.assertTrue(box.install_button.isVisibleTo(box))
         self.assertEqual(box.install_button.text(), t("Download again"))
@@ -3485,6 +3731,78 @@ class LocalModels(DikteTest):
         self.patch_attr(ggml.shutil, "which", lambda name: "/usr/bin/" + name)
         box = self.window(cfg.Config()).local_whisper
         self.assertFalse(box.install_button.isVisibleTo(box))
+
+    def test_a_mac_offers_the_command_where_there_is_no_download(self):
+        self.patch_attr(sys, "platform", "darwin")
+        path = ggml.whisper_model_path("ggml-small.bin")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"not really a model")
+        box = self.window(self.config(local_model="ggml-small.bin")).local_whisper
+        self.assertFalse(box.install_button.isVisibleTo(box))
+        self.assertTrue(box.command_button.isVisibleTo(box))
+        self.assertIn("brew install whisper.cpp", box.program_label.text())
+        self.assertNotIn("Download", box.status.text())
+        QApplication.clipboard().clear()
+        box.command_button.click()
+        self.assertEqual(QApplication.clipboard().text(), "brew install whisper.cpp")
+
+    def test_the_command_goes_once_the_program_is_found(self):
+        self.patch_attr(sys, "platform", "darwin")
+        box = self.window(cfg.Config()).local_whisper
+        self.assertTrue(box.command_button.isVisibleTo(box))
+        self.patch_attr(ggml, "_macos_homebrew_program",
+                        lambda program: "/opt/homebrew/opt/whisper.cpp/bin/whisper-server")
+        box.load("")
+        self.assertFalse(box.command_button.isVisibleTo(box))
+        self.assertFalse(box.install_button.isVisibleTo(box))
+        self.assertNotIn("brew install", box.program_label.text())
+
+    def test_the_command_goes_on_reopening_with_unsaved_edits_too(self):
+        self.patch_attr(sys, "platform", "darwin")
+        window = self.window(cfg.Config())
+        window.cleanup_enabled.toggle()
+        self.assertNotEqual(window._form_values(), window._saved_form)
+        edited = window._form_values()
+        self.patch_attr(ggml, "_macos_homebrew_program",
+                        lambda program: "/opt/homebrew/opt/whisper.cpp/bin/whisper-server")
+        window.refresh_configuration()
+        box = window.local_whisper
+        self.assertFalse(box.command_button.isVisibleTo(box))
+        self.assertNotIn("brew install", box.program_label.text())
+        self.assertEqual(window._form_values(), edited)
+
+    def test_a_custom_build_on_a_mac_offers_no_download_either(self):
+        self.patch_attr(sys, "platform", "darwin")
+        own = self.path("whisper-server")
+        own.write_text("#!/bin/sh\n", encoding="utf-8")
+        own.chmod(0o755)
+        box = self.window(self.config(local_binary=str(own))).local_whisper
+        self.assertIn("Using custom build", box.program_label.text())
+        self.assertFalse(box.install_button.isVisibleTo(box))
+        self.assertFalse(box.command_button.isVisibleTo(box))
+        self.assertTrue(box.automatic_button.isVisibleTo(box))
+
+    def test_a_broken_custom_path_on_a_mac_leads_to_the_copy_that_is_there(self):
+        self.patch_attr(sys, "platform", "darwin")
+        self.patch_attr(ggml, "_macos_homebrew_program",
+                        lambda program: "/opt/homebrew/opt/whisper.cpp/bin/whisper-server")
+        box = self.window(self.config(local_binary="/nowhere/server")).local_whisper
+        self.assertIn("/nowhere/server", box.program_label.text())
+        self.assertNotIn("brew install", box.program_label.text())
+        self.assertFalse(box.command_button.isVisibleTo(box))
+        self.assertFalse(box.install_button.isVisibleTo(box))
+        self.assertTrue(box.automatic_button.isVisibleTo(box))
+
+    def test_a_missing_program_with_a_download_keeps_its_button(self):
+        for platform, name in (("linux", "local_whisper"), ("win32", "local_whisper"),
+                               ("linux", "local_llm"), ("darwin", "local_llm")):
+            with self.subTest(platform=platform, box=name):
+                box = getattr(self.window(cfg.Config()), name)
+                with mock.patch.object(sys, "platform", platform):
+                    box._show_program()
+                self.assertTrue(box.install_button.isVisibleTo(box))
+                self.assertFalse(box.command_button.isVisibleTo(box))
+                self.assertEqual(box.program_label.text(), "Not installed.")
 
     def test_only_the_chosen_transcriber_is_on_screen(self):
         window = self.window(self.config(transcribe_provider="openai"))

@@ -460,6 +460,67 @@ class Linux(Home):
             integrate.remove()
         self.assertTrue(command.is_symlink())
 
+    def login(self, appimage, on=None):
+        with Frozen("/tmp/.mount_x/usr/bin/dikte", appimage=str(appimage),
+                    home=self.home, platform="linux"):
+            if on is not None:
+                integrate.set_start_at_login(on)
+            return integrate.starts_at_login()
+
+    def test_the_login_switch_touches_only_the_login_entry(self):
+        appimage = self.home / "My Programs" / "Dikte.AppImage"
+        appimage.parent.mkdir(parents=True)
+        appimage.touch()
+        self.install(appimage)
+        menu = self.applications / "dikte.desktop"
+        theirs = menu.read_text(encoding="utf-8") + "X-Edited=true\n"
+        menu.write_text(theirs, encoding="utf-8")
+        command = self.home / ".local/bin/dikte"
+        entry = self.autostart / "dikte.desktop"
+        written = entry.read_bytes()
+
+        self.assertFalse(self.login(appimage, on=False))
+        self.assertFalse(entry.exists())
+        self.assertEqual(menu.read_text(encoding="utf-8"), theirs)
+        self.assertTrue(command.is_symlink())
+        with Frozen("/tmp/.mount_x/usr/bin/dikte", appimage=str(appimage),
+                    home=self.home, platform="linux"):
+            integrate.ensure()
+        self.assertFalse(entry.exists())
+
+        self.assertTrue(self.login(appimage, on=True))
+        self.assertEqual(entry.read_bytes(), written)
+        self.assertEqual(menu.read_text(encoding="utf-8"), theirs)
+
+    def test_a_quote_in_the_path_still_reads_back(self):
+        for folder in ("Tom's", 'The "new" one'):
+            appimage = self.home / folder / "Dikte.AppImage"
+            self.assertTrue(self.login(appimage, on=True), folder)
+
+    def test_a_disabled_entry_is_off_until_turned_on_again(self):
+        appimage = self.home / "Dikte.AppImage"
+        entry = self.autostart / "dikte.desktop"
+        self.login(appimage, on=True)
+        clean = entry.read_text(encoding="utf-8")
+        for line in ("Hidden=true", "X-GNOME-Autostart-enabled=false"):
+            disabled = clean.replace("X-GNOME-Autostart-enabled=true\n", "") + line + "\n"
+            entry.write_text(disabled, encoding="utf-8")
+            self.assertFalse(self.login(appimage), line)
+            self.assertFalse(self.login(appimage, on=False), line)
+            self.assertEqual(entry.read_text(encoding="utf-8"), disabled)
+            self.assertTrue(self.login(appimage, on=True), line)
+            self.assertEqual(entry.read_text(encoding="utf-8"), clean)
+
+    def test_another_installations_login_entry_is_not_ours_to_delete(self):
+        self.autostart.mkdir(parents=True)
+        entry = self.autostart / "dikte.desktop"
+        for content in (b"[Desktop Entry]\nExec=/other/Dikte.AppImage --autostart\n",
+                        b"\xff\xfe"):
+            entry.write_bytes(content)
+            self.assertFalse(self.login(self.home / "Dikte.AppImage"))
+            self.assertFalse(self.login(self.home / "Dikte.AppImage", on=False))
+            self.assertEqual(entry.read_bytes(), content)
+
     def test_a_home_it_cannot_write_to_is_not_a_reason_to_refuse_to_start(self):
         appimage = self.home / "Dikte.AppImage"
         appimage.touch()
@@ -570,6 +631,47 @@ class MacOS(Home):
         self.assertFalse(self.agent().exists())
         self.assertFalse(command.exists())
 
+    def login(self, app, on=None):
+        with Frozen(str(app / "Contents/MacOS/Dikte"), home=self.home,
+                    platform="darwin"), \
+             mock.patch("subprocess.run") as run:
+            if on is not None:
+                integrate.set_start_at_login(on)
+            state = integrate.starts_at_login()
+        run.assert_not_called()
+        return state
+
+    def test_the_login_switch_touches_only_the_login_item(self):
+        app = self.home / "Applications" / "Dikte.app"
+        (app / "Contents/MacOS").mkdir(parents=True)
+        self.assertTrue(self.login(app, on=True))
+        plist = plistlib.loads(self.agent().read_bytes())
+        self.assertEqual(plist["ProgramArguments"][-1], "--autostart")
+        command = self.home / ".local/bin/dikte"
+        self.assertFalse(command.exists())
+
+        self.install(app)
+        wrapper = command.read_bytes()
+        self.assertFalse(self.login(app, on=False))
+        self.assertFalse(self.agent().exists())
+        self.assertEqual(command.read_bytes(), wrapper)
+        with Frozen(str(app / "Contents/MacOS/Dikte"), home=self.home,
+                    platform="darwin"):
+            self.assertEqual(integrate.ensure(), [])
+        self.assertFalse(self.agent().exists())
+
+    def test_another_installations_login_item_is_not_ours_to_delete(self):
+        app = self.home / "Applications" / "Dikte.app"
+        agent = self.agent()
+        agent.parent.mkdir(parents=True)
+        for content in (plistlib.dumps({"ProgramArguments": ["/other/Dikte.app"]}),
+                        plistlib.dumps(["not", "a", "dict"]),
+                        b"<?xml version='1.0'?><plist><dict>", b"garbage"):
+            agent.write_bytes(content)
+            self.assertFalse(self.login(app))
+            self.assertFalse(self.login(app, on=False))
+            self.assertEqual(agent.read_bytes(), content)
+
     def test_removing_leaves_another_installers_command_alone(self):
         command = self.home / ".local/bin/dikte"
         command.parent.mkdir(parents=True)
@@ -629,6 +731,35 @@ class Windows(unittest.TestCase):
     def remove(self):
         with Frozen(str(self.app), platform="win32"):
             return integrate.remove()
+
+    def login(self, on=None):
+        with Frozen(str(self.app), platform="win32"):
+            if on is not None:
+                integrate.set_start_at_login(on)
+            return integrate.starts_at_login()
+
+    def test_the_login_switch_writes_and_deletes_the_run_value(self):
+        self.assertTrue(self.login(on=True))
+        self.assertEqual(self.value, f'"{self.app}" --autostart')
+        self.assertFalse(self.login(on=False))
+        self.assertEqual(self.value, "")
+        self.assertEqual(self.install(), [])
+
+    def test_a_run_value_in_another_case_is_still_this_build(self):
+        self.value = f'"{str(self.app).upper()}" --autostart'
+        self.assertTrue(self.login())
+
+    def test_the_login_switch_leaves_another_installations_value(self):
+        self.value = '"D:\\Dikte\\Dikte.exe" --autostart'
+        self.assertFalse(self.login())
+        self.assertFalse(self.login(on=False))
+        self.assertEqual(self.value, '"D:\\Dikte\\Dikte.exe" --autostart')
+
+    def test_a_value_that_will_not_delete_is_an_error(self):
+        self.login(on=True)
+        with mock.patch.object(integrate, "_delete_run_entry", return_value=False), \
+             self.assertRaises(OSError):
+            self.login(on=False)
 
     def test_the_windowed_executable_is_what_starts_at_sign_in(self):
         """The console one is what the `dikte` command runs, and a sign-in that

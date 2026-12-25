@@ -101,7 +101,7 @@ elif [[ -n "$PY" ]] && "$PY" -c 'import PyQt6.QtWidgets' 2>/dev/null; then
   case "$(PYTHONPATH="$DIR" "$PY" -c 'from dikte import hotkey; print(hotkey.backend())' 2>/dev/null)" in
     kde)
       ok  "Global shortcuts unregistered"
-      say "KWin reads that file at startup, so the keys are free after your next login."
+      say "If a key still does not reach other programs, it is free after your next login."
       ;;
     gnome) ok "Global shortcuts unregistered" ;;
     *) say "Nothing to unregister: Dikte listened for the keys itself, and they stop with it." ;;

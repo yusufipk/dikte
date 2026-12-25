@@ -34,6 +34,7 @@ import os
 import re
 import secrets
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -90,8 +91,49 @@ OPENAI_DIARIZE = frozenset({"gpt-4o-transcribe-diarize"})
 MAI_CLEAN_MODELS = ("microsoft/mai-transcribe-2.5", "microsoft/mai-transcribe-2")
 
 
+# The OpenRouter models that take the dictionary as `keyterms`, and how many
+# terms each accepts. Every one was seen to answer with the field: the models API
+# lists it for OpenAI's as well, and those refuse it. A model that cannot use it
+# answers with a 400, so one missing from here is sent no terms, and one that
+# stops taking them is asked again without.
+OPENROUTER_KEYTERMS = {
+    "assemblyai/universal-3-5-pro": 100,
+    "assemblyai/universal-3-6-pro": 100,
+    "deepgram/nova-3": 1000,
+    "elevenlabs/scribe-v2": 1000,
+    "elevenlabs/scribe-v2-medical": 1000,
+    "google/gemini-3.5-transcribe": 1000,
+    "meta/muse-voice-transcribe-1.0": 1000,
+    "microsoft/azure-llm-speech": 1000,
+    "microsoft/mai-transcribe-1.5": 1000,
+    "microsoft/mai-transcribe-2": 1000,
+    "microsoft/mai-transcribe-2.5": 1000,
+    "mistralai/voxtral-mini-transcribe": 1000,
+    "mistralai/voxtral-mini-transcribe-3-0": 1000,
+    "mistralai/voxtral-small-transcribe-3-0": 1000,
+    "nvidia/nemotron-3.5-transcribe": 1000,
+    "x-ai/grok-stt-2.0": 1000,
+}
+
+
 def supports_mai_clean(provider, model):
     return provider == "openrouter" and model in MAI_CLEAN_MODELS
+
+
+# Requests OpenRouter answered with a 400 and took without the dictionary, and
+# when, so a refusal costs one more upload and not one on every dictation. Only
+# for a while: a passing fault answers the same way.
+_REFUSED_DICTIONARIES = {}
+REFUSED_DICTIONARY_SECONDS = 3600
+
+
+def keyterms(target, prompt):
+    """The dictionary hint as the list of terms OpenRouter takes, or []."""
+    if target.provider != "openrouter":
+        return []
+    limit = OPENROUTER_KEYTERMS.get(target.model, 0)
+    terms = (" ".join(piece.split()) for piece in re.split(r"[,\r\n]", prompt or ""))
+    return list(dict.fromkeys(term for term in terms if term))[:limit]
 
 
 def diarize_model(target):
@@ -380,9 +422,35 @@ class _TrackedHTTP(urllib.request.HTTPHandler):
         return conn
 
 
+# How long one TLS context serves before the machine's certificates are read
+# again, so that a certificate added or withdrawn reaches a running Dikte.
+TLS_CONTEXT_SECONDS = 600
+_tls = (0.0, None)   # when it was made, and the context
+
+
+def _tls_context():
+    """The context urllib would make for a request, kept for the next one.
+
+    Making one parses every certificate the machine trusts, which takes longer
+    than anything else done here before a request leaves, and a dictation sends
+    two. Only the settings are shared: each request still opens a connection
+    of its own and checks who answers it.
+    """
+    global _tls
+    made, context = _tls
+    if context is None or time.monotonic() - made > TLS_CONTEXT_SECONDS:
+        context = ssl.create_default_context()
+        # The two things http.client adds to a context it makes itself.
+        context.set_alpn_protocols(["http/1.1"])
+        if context.post_handshake_auth is not None:
+            context.post_handshake_auth = True
+        _tls = (time.monotonic(), context)
+    return context
+
+
 class _TrackedHTTPS(urllib.request.HTTPSHandler):
     def __init__(self, sockets):
-        super().__init__()
+        super().__init__(context=_tls_context())
         self._sockets = sockets
 
     def https_open(self, req):
@@ -695,10 +763,12 @@ def local_failure(service, server, exc):
                     exc.status, retryable=exc.retryable)
 
 
-def _mai_clean_body(fields, audio_path):
+def _mai_clean_body(fields, audio_path, terms=()):
     # OpenRouter documents nested provider options on JSON requests. Clean
     # is a transcription preference and may leave fillers in the result.
     payload = dict(fields)
+    if terms:
+        payload["keyterms"] = list(terms)
     with open(audio_path, "rb") as audio:
         payload["input_audio"] = {
             "data": base64.b64encode(audio.read()).decode("ascii"),
@@ -733,17 +803,29 @@ def _transcribe_request(target, audio_path, language, prompt, response_format,
         # sweep for the run that asked for it, so it is switched back on here,
         # per request, and reported in the verbose_json answer.
         fields.append(("no_language_probabilities", "false"))
-    # OpenRouter takes the hint field and throws it away, so spare it the bytes.
-    # The same words still reach the cleanup model as a glossary. whisper.cpp
-    # takes it as the initial prompt, the way OpenAI does.
-    if prompt and target.provider != "openrouter":
+    # whisper.cpp takes the hint as the initial prompt, the way OpenAI does, and
+    # so do OpenAI's models behind OpenRouter. The others there ignore the field,
+    # and some take the same words as a list of terms instead. For a model that
+    # takes neither they still reach the cleanup model as a glossary.
+    asked = (target.model, prompt, language, mai_clean)
+    refused = _REFUSED_DICTIONARIES.get(asked)
+    if (target.provider == "openrouter" and refused is not None
+            and time.monotonic() - refused < REFUSED_DICTIONARY_SECONDS):
+        prompt = ""
+    terms = keyterms(target, prompt)
+    hinted = bool(terms)
+    if prompt and (target.provider != "openrouter"
+                   or target.model.startswith("openai/")):
         fields.append(("prompt", prompt))
+        hinted = target.provider == "openrouter"
     for level in granularity or ():
         fields.append(("timestamp_granularities[]", level))
     fields.extend(extra)
     if mai_clean and supports_mai_clean(target.provider, target.model):
-        body, ctype = _mai_clean_body(fields, audio_path)
+        body, ctype = _mai_clean_body(fields, audio_path, terms)
     else:
+        # One part per term: a list inside a single part is read as one term.
+        fields.extend(("keyterms[]", term) for term in terms)
         body, ctype = _multipart(fields, "file", audio_path)
     # An hour of meeting takes the local server a while, and the idle unload has
     # to count that as the model being used rather than as nobody wanting it.
@@ -759,6 +841,18 @@ def _transcribe_request(target, audio_path, language, prompt, response_format,
     except ApiError as exc:
         if target.provider == "local":
             raise local_failure(target.service, ggml.whisper, exc) from None
+        if hinted and exc.status == 400:
+            # A provider has limits of its own on the dictionary, and a model can
+            # stop taking it. Spelling is not worth losing the words over.
+            print(f"dikte: asking {target.model} again without the dictionary: {exc}",
+                  file=sys.stderr)
+            data = _transcribe_request(
+                target, audio_path, language, "", response_format,
+                granularity=granularity, timeout=timeout, aborter=aborter,
+                detect_language=detect_language, extra=extra, mai_clean=mai_clean)
+            # Only now is it known that the dictionary was what it refused.
+            _REFUSED_DICTIONARIES[asked] = time.monotonic()
+            return data
         raise explain(exc, target.service) from None
 
 
