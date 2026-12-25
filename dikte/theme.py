@@ -348,15 +348,16 @@ QPlainTextEdit#original { background: @base; color: @muted; border-color: @borde
 QFrame#notice { background: @warn_tint; border: 1px solid @warn; border-radius: 8px; }
 QFrame#noticeDanger { background: @danger_tint; border: 1px solid @danger; border-radius: 8px; }
 QFrame#noticeInfo { background: @surface; border: 1px solid @outline; border-radius: 8px; }
+/* The one compact button: 24 px, as tall as the strip's badge. */
 QFrame#notice QPushButton#link, QFrame#noticeInfo QPushButton#link,
 QFrame#noticeDanger QPushButton#link {
     background: transparent; border: 1px solid @outline; border-radius: 6px;
-    padding: 1px 8px; color: @text; text-decoration: none;
+    padding: 2px 8px; color: @text; text-decoration: none;
 }
 QFrame#notice QPushButton#link:hover, QFrame#noticeInfo QPushButton#link:hover,
 QFrame#noticeDanger QPushButton#link:hover { background: @hover; }
 QFrame#notice QPushButton#link:focus, QFrame#noticeInfo QPushButton#link:focus,
-QFrame#noticeDanger QPushButton#link:focus { border: 2px solid @text; padding: 0 7px; }
+QFrame#noticeDanger QPushButton#link:focus { border: 2px solid @text; padding: 1px 7px; }
 QGroupBox#flat { border: none; margin-top: 0; padding: 0; }
 QFrame#rule { background: @border; max-height: 1px; min-height: 1px; border: none; }
 QFrame#vrule { background: @border; max-width: 1px; min-width: 1px; border: none; }

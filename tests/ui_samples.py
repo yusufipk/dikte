@@ -106,6 +106,7 @@ MEETINGS = (
 )
 
 FILE_NAME = "podcast-bölüm-12.m4a"
+FILE_SECONDS = 2536
 FILE_TRANSCRIPT = """[00:00] Merhaba, Mutfak Sohbetleri'nin on ikinci bölümüne hoş geldiniz.
 [00:05] Bu hafta ekşi mayayı konuşuyoruz, yani herkesin bir kere deneyip bıraktığı şeyi.
 [00:12] Yanımda da on yıldır aynı mayayı besleyen bir konuk var.

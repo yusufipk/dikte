@@ -713,6 +713,46 @@ class Settings(DikteTest):
         self.assertEqual([combo.itemText(i) for i in range(combo.count())],
                          settings_ui.ASSISTANT_OR_MODELS)
 
+    def test_a_missing_key_is_said_where_it_is_needed(self):
+        window = self.window(self.config(
+            openrouter_api_key="", transcribe_provider="openrouter", cleanup_enabled=True,
+            cleanup_provider="openrouter", meeting_provider="openrouter",
+            assistant_provider="claude"))
+        need, notes = window._key_needs["openrouter"], window._key_notes
+        # Under its field in the words of the job there, and elsewhere as a
+        # line with the way to that field.
+        self.assertEqual((need.isHidden(), need.text()),
+                         (False, "Dictation does not work without a key."))
+        self.assertFalse(notes["cleanup"].isHidden())
+        self.assertFalse(notes["minutes"].isHidden())
+        self.assertTrue(notes["assistant"].isHidden())
+        row = [name for name, *_ in settings_ui.PAGES].index("api")
+        self.assertIn("a key is missing", window.nav.item(row).toolTip())
+        window.show_page("meeting")
+        notes["minutes"].link.click()
+        self.assertEqual(window.current_page(), "api")
+        window.openrouter_key.setText("sk-or-new")
+        self.assertTrue(need.isHidden())
+        self.assertTrue(all(note.isHidden() for note in notes.values()))
+        self.assertNotIn("a key is missing", window.nav.item(row).toolTip())
+
+    def test_a_key_dictation_does_not_need_is_asked_for_by_the_job_that_does(self):
+        window = self.window(self.config(
+            openrouter_api_key="", transcribe_provider="local", cleanup_enabled=True,
+            cleanup_provider="openrouter", meeting_provider="openrouter"))
+        need, notes = window._key_needs["openrouter"], window._key_notes
+        self.assertEqual(need.text(), "Texts are not cleaned up without a key.")
+        self.assertTrue(notes["cleanup"].isHidden())
+        self.assertFalse(notes["minutes"].isHidden())
+        row = [name for name, *_ in settings_ui.PAGES].index("api")
+        self.assertNotIn("a key is missing", window.nav.item(row).toolTip())
+        # Off, cleanup asks for nothing; the environment's key is one as well.
+        window.cleanup_enabled.setChecked(False)
+        self.assertTrue(need.isHidden())
+        with mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "sk-or-env"}):
+            window._show_missing_keys()
+            self.assertTrue(notes["minutes"].isHidden())
+
     def test_no_key_no_call_home_at_open(self):
         """Opening Settings is not consent to be talked about to two vendors."""
         window = self.window(self.config())

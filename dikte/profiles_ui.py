@@ -227,9 +227,10 @@ class DictionaryEditor(QWidget):
 
     FILTERS = (("All", ""), ("Auto-added", dictionary.AUTO),
                ("Manually added", dictionary.MANUAL))
-    # The rows the list grows to before it scrolls: fewer when it is stacked
-    # above the instructions, and more in a column of its own (set_max_rows).
-    MAX_ROWS = 8
+    # The rows the list grows to before it scrolls: few enough stacked for the
+    # cleanup model under it to be in view as the page opens, and more in a
+    # column of its own (set_max_rows).
+    MAX_ROWS = 5
     WIDE_ROWS = 11
     # How far the marked row reaches past the words on either side: the list's
     # edge and the padding of its rows. Everything else is set in by as much,
@@ -326,7 +327,7 @@ class DictionaryEditor(QWidget):
         self.learning = QCheckBox(t("Learn names and terms from my dictations"))
         self.learning.toggled.connect(lambda *_: self.changed.emit())
         learn = QHBoxLayout()
-        learn.setContentsMargins(*inset)
+        learn.setContentsMargins(self.INSET, 10, self.INSET, 0)
         learn.addWidget(self.learning, 1)
         layout.addLayout(learn)
         layout.addStretch(1)
@@ -557,8 +558,8 @@ class DictionaryEditor(QWidget):
                 self.list.setMaximumHeight(16777215)
                 return
             rows = [self.list.sizeHintForRow(i) for i in range(self.list.count())]
-            chrome = self.list.frameWidth() * 2 + 10
-            self.list.setFixedHeight(chrome + sum(rows[:self.max_rows]) if rows else chrome)
+            # Where it scrolls it ends on a whole row, with no strip of the next.
+            self.list.setFixedHeight(self.list.frameWidth() * 2 + sum(rows[:self.max_rows]))
         except RuntimeError:
             pass  # the editor went while the timer ran
 
@@ -663,8 +664,8 @@ class ProfilesEditor(QWidget):
         self.use.activated.connect(self._use_chosen)
         # First on the page, over the list and the editor: what holds for
         # dictation as a whole, whichever profile is open for editing. Where
-        # one of the switches being off greys out a part of that profile, the
-        # part says so (_off_note).
+        # one of the switches being off leaves a part of that profile unused,
+        # a line in its place says so (_off_note).
         self.in_use, self.use_form = widgets.section(t("Profile in use"))
         self.use_form.addRow(t("Profile"), self.use)
         self.use_form.addRow(self.use_style)
@@ -707,11 +708,19 @@ class ProfilesEditor(QWidget):
         # box has left over it goes under the button.
         side.inside.insertWidget(0, self.list, FILL)
         side.inside.insertSpacing(1, 8)
-        under = QHBoxLayout()
-        under.setContentsMargins(14, 0, 0, 0)
+        # With Default alone the box says what a profile is for, in the middle
+        # of the room left, over the same button (_show_invitation).
+        self.invitation = _label(t("Choose a writing style for each program."))
+        self.invitation.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.invitation.setContentsMargins(14, 0, 14, 8)
+        side.inside.insertStretch(2, 0)
+        side.inside.insertWidget(3, self.invitation)
+        under = self._add_row = QHBoxLayout()
+        under.setContentsMargins(14, 0, 14, 0)
+        under.addStretch(0)
         under.addWidget(self.add_button)
         under.addStretch(1)
-        side.inside.insertLayout(2, under)
+        side.inside.insertLayout(4, under)
         # The rows bring a margin of their own, so the marked one can be wider
         # than its words; the button lines up with their badges.
         side.inside.setContentsMargins(6, 6, 6, 12)
@@ -802,15 +811,16 @@ class ProfilesEditor(QWidget):
         form.addRow(self.sites_label, self.sites_box)
         self.editor_form = form
 
-        # How the text of this profile reads, under the profile's name. A
-        # switch over every profile that is off greys its fields out, and the
-        # line under them says so and turns it back on.
+        # How the text of this profile reads, under the profile's name. While
+        # a switch over every profile is off its fields do nothing: a line
+        # says so in their place and turns it back on.
         self.writing, form = widgets.section("")
         self.editor_title = self.writing.heading
         self.editor_title.setTextFormat(Qt.TextFormat.PlainText)
         self.editor_title.setWordWrap(True)
         self.style_off = self._off_note(t("Profile styles are off."), self.use_style)
         self.translation_off = self._off_note(t("Translation is off."), self.translation)
+        form.addRow(self.style_off)
         self.style_boxes = {}
         for key, (title, values) in STYLE_LABELS.items():
             box = QComboBox()
@@ -827,14 +837,13 @@ class ProfilesEditor(QWidget):
         self.instruction.setFixedHeight(2 * self.instruction.fontMetrics().lineSpacing() + 24)
         self.instruction.textChanged.connect(self._edited)
         form.addRow(t("Extra instructions"), self.instruction)
-        form.addRow(QLabel(), self.style_off)
         self.target = QComboBox()
         self.target.addItem(t("Off"), "")
         for code, english, _turkish in profiles.LANGUAGES:
             self.target.addItem(t(english), code)
         self.target.currentIndexChanged.connect(self._edited)
         form.addRow(t("Translate into"), self.target)
-        form.addRow(QLabel(), self.translation_off)
+        form.addRow(self.translation_off)
         self.learned = _muted()
         self.reset_learned = QPushButton(t("Reset learned style"))
         self.reset_learned.clicked.connect(self.reset_learned_style)
@@ -847,21 +856,32 @@ class ProfilesEditor(QWidget):
         self.teach = QWidget()
         teach = QVBoxLayout(self.teach)
         teach.setContentsMargins(0, 0, 0, 0)
+
+        def titled(words, field):
+            """`field` under its name, which stays when something is typed."""
+            name = QLabel(words)
+            name.setBuddy(field)
+            field.setAccessibleName(words)
+            column = QVBoxLayout()
+            column.setSpacing(4)
+            column.addWidget(name)
+            column.addWidget(field)
+            return column
         self.examples = QPlainTextEdit()
-        self.examples.setPlaceholderText(t("Examples of your own writing"))
+        self.examples.setPlaceholderText(t("e.g. an email you wrote"))
         self.examples.setToolTip(t("Paste your own writing; only the preferences "
                                    "found in it are kept."))
         self.examples.setMaximumHeight(90)
-        teach.addWidget(self.examples)
+        teach.addLayout(titled(t("Examples of your own writing"), self.examples))
         self.before = QPlainTextEdit()
-        self.before.setPlaceholderText(t("What Dikte wrote (optional)"))
+        self.before.setPlaceholderText(t("Optional"))
         self.before.setMaximumHeight(60)
         self.after = QPlainTextEdit()
-        self.after.setPlaceholderText(t("What you corrected it to (optional)"))
+        self.after.setPlaceholderText(t("Optional"))
         self.after.setMaximumHeight(60)
         pair = QHBoxLayout()
-        pair.addWidget(self.before)
-        pair.addWidget(self.after)
+        pair.addLayout(titled(t("What Dikte wrote"), self.before))
+        pair.addLayout(titled(t("What you corrected it to"), self.after))
         teach.addLayout(pair)
         self.learn_button = QPushButton(t("Learn from these"))
         self.learn_button.clicked.connect(self.learn_from_examples)
@@ -1335,9 +1355,17 @@ class ProfilesEditor(QWidget):
             self._list_item(item, profile)
             self.list.addItem(item)
         self.list.blockSignals(with_signals)
+        self._show_invitation()
         self._queue_align()
         self.list.setCurrentRow(max(0, min(row, len(self._named))))
         self._selected(self.list.currentRow())
+
+    def _show_invitation(self):
+        """What a profile is for, while there is none besides Default."""
+        first = not self._named
+        self.invitation.setVisible(first)
+        self.side.inside.setStretch(2, int(first))
+        self._add_row.setStretch(0, int(first))
 
     def _arranged(self, wide):
         """Side by side or stacked: the list sized again."""
@@ -1561,8 +1589,7 @@ class ProfilesEditor(QWidget):
         self.writing_form.setRowVisible(self.translation_off, not self.translation.isChecked())
         for field, switch in [(field, self.use_style) for field in (
                 *self.style_boxes.values(), self.instruction)] + [(self.target, self.translation)]:
-            field.setEnabled(switch.isChecked())
-            self.writing_form.labelForField(field).setEnabled(switch.isChecked())
+            self.writing_form.setRowVisible(field, switch.isChecked())
         self.teach.setEnabled(self.style_learning.isChecked())
 
     def _row_actions(self, index):

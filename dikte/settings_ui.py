@@ -11,12 +11,14 @@ import shutil
 import sys
 import threading
 
-from PyQt6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, QUrl, QSignalBlocker, pyqtSignal
+from PyQt6.QtCore import QElapsedTimer, QEvent, QObject, QRect, QSize, Qt, QTimer, QUrl, \
+    QSignalBlocker, pyqtSignal
 from PyQt6.QtGui import (QAction, QColor, QDesktopServices, QFont, QGuiApplication, QKeySequence,
                          QShortcut, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat,
                          QTextListFormat)
 from PyQt6.QtWidgets import (
-    QAbstractButton, QAbstractItemView, QAbstractSpinBox, QButtonGroup, QCheckBox, QComboBox, QDialog,
+    QAbstractButton, QAbstractItemView, QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox,
+    QComboBox, QDialog,
     QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTabWidget,
@@ -1271,7 +1273,7 @@ def history_title(row):
         return t("Dictation stopped")
     if row.get("failed"):
         return (t("Assistant request failed") if row.get("mode") == "ask"
-                else t("Dictation failed"))
+                else t("Transcription failed"))
     return (row.get("text") or "").replace("\n", " ")
 
 
@@ -1409,6 +1411,8 @@ class SettingsWindow(QDialog):
     _hosted_models_loaded = pyqtSignal(str, list)
     # Which key was tested, whether it worked, and what to write under it.
     _test_done = pyqtSignal(str, bool, str)
+    # How long the file just chosen is, in seconds.
+    _file_measured = pyqtSignal(str, float)
     # The release that was found, or None, and what went wrong instead.
     _update_checked = pyqtSignal(object, str)
     _processing_devices_loaded = pyqtSignal(object, object, int)
@@ -1447,6 +1451,11 @@ class SettingsWindow(QDialog):
         self._testers = {}
         self._key_links = {}
         self._key_ways = {}
+        # The lines saying that a key is missing (_show_missing_keys): under
+        # each key field, and under the provider of each job.
+        self._key_needs = {}
+        self._key_notes = {}
+        self._blocked_pages = set()
         self._keys_tested = {}
         self._keys_refused = set()
         self._testing = set()
@@ -1457,6 +1466,7 @@ class SettingsWindow(QDialog):
         # has named one, and the page that redirects to the newest until then.
         self._release_url = update.RELEASES_PAGE
         self.transcriber = FileTranscriber(conf, self)
+        self._file_measured.connect(self._on_file_measured)
         self._file_source = ""
         self.file_result_source = ""
         self.setWindowTitle(t("Dikte Settings"))
@@ -1859,6 +1869,7 @@ class SettingsWindow(QDialog):
             self._dirty_pages = pages
             self._paint_nav()
         self._show_models_used()
+        self._show_missing_keys()
 
     # ---- navigation ------------------------------------------------------
 
@@ -1902,6 +1913,10 @@ class SettingsWindow(QDialog):
     def eventFilter(self, watched, event):
         if watched is getattr(self, "file_options", None) and event.type() == QEvent.Type.Resize:
             QTimer.singleShot(0, self._hold_file_card)
+        if watched is getattr(self, "file_stop", None) and event.type() in (
+                QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
+            return (self._run_started.isValid()
+                    and self._run_started.elapsed() < QApplication.doubleClickInterval())
         if event.type() in (QEvent.Type.Move, QEvent.Type.Resize, QEvent.Type.Show):
             area = self.tabs.currentWidget()
             if isinstance(area, QScrollArea) and area.widget() is watched:
@@ -1916,16 +1931,18 @@ class SettingsWindow(QDialog):
             badge.restyle()
 
     def _paint_nav(self):
-        """The sidebar's glyphs, with a dot on every page holding an edit."""
+        """The sidebar's glyphs, with a dot on every page holding an edit, and
+        in the colour of a warning where a key is missing."""
         colors = theme.palette(self.property("dikte_theme") or theme.DEFAULT)
         dirty = getattr(self, "_dirty_pages", set())
         for row, (name, _title, short, glyph) in enumerate(PAGES):
             item = self.nav.item(row)
-            changed = name in dirty
-            item.setIcon(widgets.glyph(glyph, colors["muted"], 18,
-                                       dot=colors["accent"] if changed else None,
-                                       aside=True, selected=colors["accent"]))
-            item.setToolTip(t("{page} (unsaved changes)", page=t(short)) if changed
+            changed, blocked = name in dirty, name in self._blocked_pages
+            item.setIcon(widgets.glyph(glyph, colors["warn" if blocked else "muted"], 18,
+                                       dot=colors["accent"] if changed else None, aside=True,
+                                       selected=colors["warn" if blocked else "accent"]))
+            item.setToolTip(t("{page} (a key is missing)", page=t(short)) if blocked
+                            else t("{page} (unsaved changes)", page=t(short)) if changed
                             else t(short))
 
     def _set_compact(self, compact):
@@ -2341,6 +2358,8 @@ class SettingsWindow(QDialog):
         key_column.setContentsMargins(0, 0, 0, 0)
         key_column.setSpacing(4)
         key_column.addWidget(self._row(key, self._test_or_get(f"preset:{role}", test)))
+        need = self._key_needs[f"preset:{role}"] = self._key_need()
+        key_column.addWidget(need)
         key_column.addWidget(answer)
         self._testers[f"preset:{role}"] = (test, answer)
         url = QLineEdit()
@@ -2659,7 +2678,8 @@ class SettingsWindow(QDialog):
         # Only says something for a provider that is a program on this
         # machine: where it was found, or that it was not.
         self.models_label = widgets.StatusLine()
-        orr_form.addRow(t("Provider"), widgets.under(self.cleanup_provider, self.models_label))
+        orr_form.addRow(t("Provider"), widgets.under(
+            self.cleanup_provider, self.models_label, self._key_note("cleanup")))
         self.cleanup_key_slot = self._key_slot()
         orr_form.addRow(t("Key"), self.cleanup_key_slot)
 
@@ -3031,7 +3051,8 @@ class SettingsWindow(QDialog):
         )
         self.assistant_found = widgets.StatusLine()
         how_form.addRow(t("Provider"),
-                        widgets.under(self.assistant_provider, self.assistant_found))
+                        widgets.under(self.assistant_provider, self.assistant_found,
+                                      self._key_note("assistant")))
 
         self.assistant_dir = QLineEdit()
         self.assistant_dir.setPlaceholderText(os.path.expanduser("~"))
@@ -3338,7 +3359,8 @@ class SettingsWindow(QDialog):
             model_layout.addWidget(field)
         self.meeting_models_label = widgets.StatusLine()
         model_layout.addWidget(self.meeting_models_label)
-        models_form.addRow(t("Provider"), self.meeting_provider)
+        models_form.addRow(t("Provider"), widgets.under(
+            self.meeting_provider, self._key_note("minutes")))
         models_form.addRow(t("Model"), self.meeting_model_fields)
         self.meeting_form = models_form
 
@@ -3496,7 +3518,7 @@ class SettingsWindow(QDialog):
         # The one being written up now.
         self.minutes_working = widgets.EmptyState(
             "history", t("You can close this window; the minutes will show up here."),
-            action=t("Cancel"), callback=self._stop_minutes, framed=False)
+            action=t("Stop the minutes"), callback=self._stop_minutes, framed=False)
         self.minutes_working.button.setToolTip(
             t("Stops here. The recording is kept, so the minutes can be written later."))
         self.minutes_reader.addWidget(self.minutes_working)
@@ -3618,7 +3640,10 @@ class SettingsWindow(QDialog):
         self.file_progress.setFixedHeight(6)
         self.file_progress.setAccessibleName(t("Progress"))
         self.file_progress.hide()
-        # How a run goes on is read before the button that stops it.
+        # One place for both buttons, and how a run goes on after it. A
+        # second click meant for the first must not stop the run it started.
+        self._run_started = QElapsedTimer()
+        self.file_stop.installEventFilter(self)
         going = QVBoxLayout()
         going.setSpacing(6)
         going.addStretch(1)
@@ -3626,8 +3651,8 @@ class SettingsWindow(QDialog):
         going.addWidget(self.file_progress)
         going.addStretch(1)
         run_row.addWidget(self.file_run, 0, Qt.AlignmentFlag.AlignVCenter)
-        run_row.addLayout(going, 1)
         run_row.addWidget(self.file_stop, 0, Qt.AlignmentFlag.AlignVCenter)
+        run_row.addLayout(going, 1)
         layout.addWidget(self.file_actions)
         # Where the finished text went, and the way there.
         self.file_saved = widgets.Notice(tone="success")
@@ -4102,6 +4127,7 @@ class SettingsWindow(QDialog):
         button.clicked.connect(tester)
         field.textChanged.connect(lambda *_: self._key_typed(provider))
         answer = self._key_answer(provider)
+        need = self._key_needs[provider] = self._key_need()
         holder = QWidget()
         column = QVBoxLayout(holder)
         column.setContentsMargins(0, 0, 0, 0)
@@ -4109,6 +4135,7 @@ class SettingsWindow(QDialog):
         if above is not None:
             column.addWidget(above)
         column.addWidget(self._row(field, self._test_or_get(provider, button)))
+        column.addWidget(need)
         column.addWidget(answer)
         home = QWidget()
         row = QHBoxLayout(home)
@@ -4131,6 +4158,88 @@ class SettingsWindow(QDialog):
         self._key_homes[provider] = (home, slot)
         self._sync_test(provider)
         return field
+
+    @staticmethod
+    def _key_need():
+        """The line under an empty key field: what waits for it."""
+        need = QLabel()
+        need.setObjectName("warning")
+        need.setTextFormat(Qt.TextFormat.PlainText)
+        need.setWordWrap(True)
+        need.hide()
+        return need
+
+    def _key_note(self, job):
+        """The line under the provider of a job whose key is typed on another
+        page, while there is none, with the way there."""
+        note = QWidget()
+        row = QHBoxLayout(note)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        words = QLabel(t("No key for this provider."))
+        words.setObjectName("warning")
+        add = QPushButton(t("Add a key"))
+        add.setObjectName("link")
+        add.setAutoDefault(False)
+        add.setCursor(Qt.CursorShape.PointingHandCursor)
+        add.clicked.connect(lambda: self._go_to_key(self._job_key(job)))
+        row.addWidget(words)
+        row.addWidget(add)
+        row.addStretch(1)
+        note.hide()
+        self._key_notes[job] = note
+        note.link = add
+        return note
+
+    def _go_to_key(self, key):
+        if key:
+            field = self._key_field(key)
+            self._go_to(self._page_of(field), field, field=field)
+
+    def _job_key(self, job):
+        """Which key a job asks for with the provider chosen for it on
+        screen, as the key rows are filed, or "" where it needs none."""
+        box = {"transcribe": self.transcribe_provider, "cleanup": self.cleanup_provider,
+               "minutes": self.meeting_provider, "assistant": self.assistant_provider}[job]
+        provider = box.currentData() or ""
+        if job == "cleanup" and not self.cleanup_enabled.isChecked():
+            return ""
+        if provider == "custom":
+            # Minutes on a server of your own use the one set for cleanup.
+            return f"preset:{'cleanup' if job == 'minutes' else job}"
+        return provider if provider in self._key_fields else ""
+
+    # What does not work without its key, in the order it matters, and the
+    # page each job is set up on.
+    KEY_JOBS = (("transcribe", "api", "Dictation does not work without a key."),
+                ("cleanup", "editing", "Texts are not cleaned up without a key."),
+                ("minutes", "meeting", "Minutes cannot be written without a key."),
+                ("assistant", "assistant", "The assistant does not work without a key."))
+
+    def _show_missing_keys(self):
+        """Say where a key is missing: under its field on the page of the job
+        that needs it, under the job's provider where the field is on another
+        page, and for dictation, which nothing works without, in the sidebar."""
+        if not hasattr(self, "assistant_provider"):
+            return
+        needs, blocked = {}, set()
+        for job, page, words in self.KEY_JOBS:
+            key = self._job_key(job)
+            missing = bool(key) and not self._key_at_hand(key)
+            here = missing and self._page_of(self._key_field(key)) == page
+            if here:
+                needs.setdefault(key, words)
+            if job in self._key_notes:
+                self._key_notes[job].setVisible(missing and not here)
+            if missing and job == "transcribe":
+                blocked.add(page)
+        for key, line in self._key_needs.items():
+            words = t(needs[key]) if key in needs else ""
+            line.setText(words)
+            line.setVisible(bool(words))
+        if blocked != self._blocked_pages:
+            self._blocked_pages = blocked
+            self._paint_nav()
 
     def _test_or_get(self, provider, test):
         """The place after a key field: Test, or while there is no key to try,
@@ -5140,20 +5249,22 @@ class SettingsWindow(QDialog):
         environment supplies for an empty field."""
         if provider not in self._testers:
             return
-        if provider.startswith("preset:"):
-            rows = self._preset_widgets[provider.split(":", 1)[1]]
-            name = self._key_service(provider)
-            field = rows["key"]
-            # A server of your own may well do without one.
-            free, setting = name == "other", cfg.PRESETS[name].key
-        else:
-            field, free = self._key_fields[provider], False
-            setting = cfg.TRANSCRIBERS[provider].key
-        key = bool(free or field.text().strip() or cfg.key_from_environment(setting))
+        key = self._key_at_hand(provider)
         self._testers[provider][0].setEnabled(provider not in self._testing and key)
         get = not key and self._key_service(provider) in KEY_PAGES
         self._testers[provider][0].setHidden(get)
         self._key_links[provider].setVisible(get)
+
+    def _key_at_hand(self, provider):
+        """Whether there is a key in the field or in the environment, or none
+        is needed: a server of your own may well do without one."""
+        if provider.startswith("preset:"):
+            name = self._key_service(provider)
+            free, setting = name == "other", cfg.PRESETS[name].key
+        else:
+            free, setting = False, cfg.TRANSCRIBERS[provider].key
+        return bool(free or self._key_field(provider).text().strip()
+                    or cfg.key_from_environment(setting))
 
     def _test_key(self, provider, ask):
         """Run `ask` off the interface thread and write its answer under the key.
@@ -5282,11 +5393,26 @@ class SettingsWindow(QDialog):
             return
         self.file_path = path
         self.file_label.setText(os.path.basename(path))
+        self.file_drop.set_length()
+        if os.path.isfile(path):
+            threading.Thread(target=self._measure_file, args=(path,), daemon=True).start()
         if path != self.file_result_source or self.file_failure:
             self._file_say("")
         self._sync_file_actions()
         self.conf["file_last_dir"] = os.path.dirname(path)
         self._remember_file_choices()
+
+    def _measure_file(self, path):
+        """Off the interface thread: ffmpeg opens the file to tell."""
+        seconds = filetranscribe.media_seconds(path)
+        try:
+            self._file_measured.emit(path, seconds)
+        except RuntimeError:
+            pass  # the window went meanwhile
+
+    def _on_file_measured(self, path, seconds):
+        if path == getattr(self, "file_path", ""):
+            self.file_drop.set_length(seconds)
 
     def _remember_file_choices(self):
         """Keep this tab's choices without waiting for the Save button.
@@ -5317,6 +5443,7 @@ class SettingsWindow(QDialog):
         self.file_run.hide()
         self.file_stop.setEnabled(True)
         self.file_stop.show()
+        self._run_started.start()
         self._sync_file_actions()
         if at_button:
             # The keyboard stays with the button that took the pressed one's place.
@@ -6217,6 +6344,8 @@ class SettingsWindow(QDialog):
             self.history_empty.say(t("No results for “{text}”.",
                                      text=self.history_search.text().strip()), action=True,
                                    glyph="search")
+        # What starts a recording is a pill, here as on the other tabs.
+        self.history_empty.button.setProperty("live", not self.history.count())
         widgets.set_role(self.history_empty.button, "" if self.history.count() else "primary")
         # Nothing recorded, nothing to search; a search typed already stays.
         self.history_search.setVisible(bool(self.history.count()

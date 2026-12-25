@@ -3,7 +3,7 @@ history shows about a row made under a profile."""
 
 from unittest import mock
 
-from PyQt6.QtWidgets import QApplication, QPushButton, QScrollArea
+from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QScrollArea
 
 from dikte import config as cfg
 from dikte import dictionary
@@ -223,8 +223,8 @@ class Profiles(DikteTest):
         conf = self.config(profile_style=False, profile_by_app=False,
                            translation_enabled=False, style_learning=True)
         editor = self.editor(conf)
-        self.assertFalse(editor.style_boxes["formality"].isEnabled())
-        self.assertFalse(editor.target.isEnabled())
+        self.assertFalse(editor.writing_form.isRowVisible(editor.style_boxes["formality"]))
+        self.assertFalse(editor.writing_form.isRowVisible(editor.target))
         self.assertTrue(editor.teach.isEnabled())
         conf2 = self.config()
         editor.store(conf2)
@@ -509,19 +509,21 @@ class ActiveProfile(DikteTest):
                    for row in range(editor.list.count())]
         self.assertEqual(letters, ["Default", "Mail", "chat"])
 
-    def test_a_switch_that_greys_out_fields_is_named_beside_them(self):
+    def test_a_switch_that_is_off_is_named_in_the_place_of_its_fields(self):
         editor = self.editor(self.config(
             profiles=[{"name": "Mail", "translate_to": "de"}], profile_style=False,
             translation_enabled=False))
+        form = editor.writing_form
         for note, fields, switch in (
-                (editor.style_off, editor.style_boxes["formality"], editor.use_style),
-                (editor.translation_off, editor.target, editor.translation)):
-            self.assertFalse(note.isHidden())
-            self.assertFalse(fields.isEnabled())
+                (editor.style_off, (*editor.style_boxes.values(), editor.instruction),
+                 editor.use_style),
+                (editor.translation_off, (editor.target,), editor.translation)):
+            self.assertTrue(form.isRowVisible(note))
+            self.assertFalse(any(form.isRowVisible(field) for field in fields))
             note.findChild(QPushButton).click()
             self.assertTrue(switch.isChecked())
-            self.assertTrue(note.isHidden())
-            self.assertTrue(fields.isEnabled())
+            self.assertFalse(form.isRowVisible(note))
+            self.assertTrue(all(form.isRowVisible(field) for field in fields))
         conf = self.config()
         editor.store(conf)
         self.assertTrue(conf["profile_style"] and conf["translation_enabled"])
@@ -716,11 +718,30 @@ class ProgramNames(DikteTest):
         self.assertEqual(widgets.fitting(parts, Metrics, 22), "Thunderbird, KMail +2")
         self.assertEqual(widgets.fitting(parts, Metrics, 3), "Thunderbird")
 
-    def test_a_switch_that_is_off_greys_the_labels_too(self):
+    def test_the_first_profile_is_invited_in_the_box_that_lists_them(self):
+        editor = profiles_ui.ProfilesEditor()
+        self.addCleanup(editor.deleteLater)
+        editor.load(self.config())
+        self.assertFalse(editor.invitation.isHidden())
+        editor.add_profile("Mail")
+        self.assertTrue(editor.invitation.isHidden())
+        editor.remove_current()
+        self.assertFalse(editor.invitation.isHidden())
+
+    def test_a_field_for_examples_keeps_its_name_once_it_is_filled(self):
+        editor = profiles_ui.ProfilesEditor()
+        self.addCleanup(editor.deleteLater)
+        names = {label.buddy(): label.text() for label in editor.teach.findChildren(QLabel)
+                 if label.buddy()}
+        for field in (editor.examples, editor.before, editor.after):
+            self.assertEqual(names[field], field.accessibleName())
+            self.assertTrue(names[field])
+
+    def test_a_switch_that_is_off_takes_the_labels_too(self):
         editor = profiles_ui.ProfilesEditor()
         self.addCleanup(editor.deleteLater)
         editor.load(self.config())
         for on in (False, True):
             editor.use_style.setChecked(on)
             label = editor.writing_form.labelForField(editor.instruction)
-            self.assertEqual(label.isEnabled(), on)
+            self.assertEqual(label.isHidden(), not on)

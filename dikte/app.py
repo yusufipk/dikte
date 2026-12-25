@@ -1898,8 +1898,9 @@ class Dikte:
             newest = next(iter(cfg.read_history(1)), {})
             kept = (newest.get("failed") and (newest.get("error") or "") in message
                     and worker.is_kept_recording(newest.get("audio")))
-            self._report(message, self.overlay, t("Dictation failed"),
-                         t("Try again from History.") if kept else "")
+            # In the words the window and the history have for it.
+            self._report(message, self.overlay, t("Transcription failed"),
+                         t("Try again in the Dikte window.") if kept else "")
         self._transcript_settled({"ok": False, "error": message})
 
     def _on_dictation_stopped(self):

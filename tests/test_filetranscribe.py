@@ -262,6 +262,26 @@ class Ffmpeg(DikteTest):
         self.assertEqual(kwargs["errors"], "replace")
 
 
+class MediaSeconds(unittest.TestCase):
+    def seconds(self, said):
+        with mock.patch.object(ft.subprocess, "run",
+                               return_value=mock.Mock(stderr=said)) as run:
+            return ft.media_seconds("/tmp/talk.m4a"), run
+
+    def test_the_length_is_read_off_what_ffmpeg_says_about_the_file(self):
+        seconds, run = self.seconds(
+            "Input #0, mov, from '/tmp/Duration: 09:00:00.m4a':\n"
+            "  Duration: 01:02:03.50, start: 0.000000, bitrate: 128 kb/s\n")
+        self.assertEqual(seconds, 3723.5)
+        self.assertIn("/tmp/talk.m4a", run.call_args[0][0])
+
+    def test_a_length_that_cannot_be_told_is_none(self):
+        self.assertEqual(self.seconds("  Duration: N/A, bitrate: N/A\n")[0], 0)
+        self.assertEqual(self.seconds("talk.m4a: Invalid data found\n")[0], 0)
+        with mock.patch.object(ft.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertEqual(ft.media_seconds("/tmp/talk.m4a"), 0)
+
+
 class Chunks(DikteTest):
     """What each provider is handed, and in how many pieces."""
 

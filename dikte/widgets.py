@@ -338,6 +338,10 @@ def _draw(painter, name, color):
         p.drawPath(path)
         for y in (11, 14.5, 18):
             p.drawLine(QPointF(9, y), QPointF(15.5, y))
+    elif name == "audio":
+        # A sound's outline, louder in the middle.
+        for x, half in ((4, 2), (8, 5.5), (12, 8.5), (16, 4.5), (20, 2)):
+            p.drawLine(QPointF(x, 12 - half), QPointF(x, 12 + half))
     elif name == "folder":
         path = QPainterPath(QPointF(3.5, 19))
         path.lineTo(3.5, 5.5)
@@ -953,7 +957,11 @@ class ModelNames(QObject):
 
 class Notice(QFrame):
     """A one-line notice strip: an icon in a tinted badge, a short text, and
-    the details in the tooltip. `tone` is one of TONES."""
+    the details in the tooltip. `tone` is one of TONES. In a strip narrower
+    than STACK_BELOW the buttons go on a line of their own where the text
+    would wrap beside them."""
+
+    STACK_BELOW = 480
 
     # The look and the glyph of each tone.
     TONES: ClassVar[dict] = {"warning": ("notice", "warning"), "danger": ("noticeDanger", "failed"),
@@ -964,9 +972,12 @@ class Notice(QFrame):
         self.tone = tone
         look, sign = self.TONES[tone]
         self.setObjectName(look)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(8, 5, 10, 5)
+        self.box = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        self.box.setContentsMargins(8, 5, 10, 5)
+        self.box.setSpacing(8)
+        row = QHBoxLayout()
         row.setSpacing(8)
+        self.box.addLayout(row, 1)
         # On a strip washed in the same tone, so the circle is a step darker.
         self.badge = Badge(sign, tone, 24, strength=0.34)
         row.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -974,11 +985,15 @@ class Notice(QFrame):
         self.label.setTextFormat(Qt.TextFormat.PlainText)
         self.label.setWordWrap(True)
         row.addWidget(self.label, 1, Qt.AlignmentFlag.AlignVCenter)
-        self.actions = row
+        self.actions = QHBoxLayout()
+        self.actions.setSpacing(8)
+        self.actions.addStretch(0)
+        self.box.addLayout(self.actions)
         self.set(text, tooltip)
 
     def set(self, text, tooltip=""):
         self.label.setText(text)
+        self.arrange()
         self.setToolTip(tooltip)
         self.label.setToolTip(tooltip)
         self.setAccessibleName(text)
@@ -999,7 +1014,42 @@ class Notice(QFrame):
     def add_action(self, button):
         """A button at the right end of the strip."""
         self.actions.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
+        button.installEventFilter(self)
         return button
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Type.ShowToParent, QEvent.Type.HideToParent):
+            self.arrange()
+        return False
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            QTimer.singleShot(0, self.arrange)
+
+    def stacked(self):
+        """Whether the buttons are under the words."""
+        return self.box.direction() == QBoxLayout.Direction.TopToBottom
+
+    def arrange(self):
+        """The buttons beside the words, or under them."""
+        try:
+            buttons = [self.actions.itemAt(index).widget()
+                       for index in range(1, self.actions.count())]
+            shown = [button for button in buttons if not button.isHidden()]
+            margins = self.box.contentsMargins()
+            room = (self.width() - margins.left() - margins.right() - self.badge.width()
+                    - 2 * self.box.spacing()
+                    - sum(button.sizeHint().width() + self.actions.spacing() for button in shown))
+            words = self.label.fontMetrics().horizontalAdvance(self.label.text())
+            under = bool(shown) and self.width() < self.STACK_BELOW and words > room
+            if under != self.stacked():
+                self.box.setDirection(QBoxLayout.Direction.TopToBottom if under
+                                      else QBoxLayout.Direction.LeftToRight)
+                self.box.setSpacing(4 if under else 8)
+                relayout(self)
+        except RuntimeError:
+            pass  # the window went while the timer ran
 
 
 class StatusLine(QWidget):
@@ -1138,7 +1188,9 @@ class FlowLayout(QLayout):
             x = area.x() + (max(0, area.width() - used) if self.align_right else 0)
             if move:
                 for item, size in line:
-                    item.setGeometry(QRect(x, y, size.width(), size.height()))
+                    # On one middle line, whatever their heights.
+                    item.setGeometry(QRect(x, y + (height - size.height()) // 2,
+                                           size.width(), size.height()))
                     x += size.width() + self._across
             y += height + (self._gap if index < len(lines) - 1 else 0)
         return y - rect.y() + margins.bottom()
@@ -2120,6 +2172,8 @@ class RowDelegate(QStyledItemDelegate):
         # Whether the meta text of an inline row ends at the row's right end
         # rather than starting in its column.
         self.at_end = False
+        # Whether an inline row ends in an arrow: a click on it goes somewhere.
+        self.leads = False
         # What a search looks for: marked wherever a row says it.
         self.needle = ""
         if self.slots:
@@ -2424,6 +2478,10 @@ class RowDelegate(QStyledItemDelegate):
         middle = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         right = rect.right() - self.PAD_H - (
             self._trailing(index) if acting else 24 if self.marks and index.data(CHECK_ROLE) else 0)
+        if self.leads:
+            painter.drawPixmap(QRect(right - 11, rect.center().y() - 7, 16, 16),
+                               glyph_pixmap("chevron", colors["muted"], 16))
+            right -= 20
         tag = index.data(TAG_ROLE) or ""
         if tag:
             font = self._pill_font(body)
@@ -2885,6 +2943,14 @@ class KeyHint(QWidget):
         self.row.addSpacing(4 if keys else 0)
         self.row.addWidget(line, 0, Qt.AlignmentFlag.AlignVCenter)
         self.row.addStretch(1)
+        # A layout counts new labels only once they are shown, which it does
+        # later by itself; the line is measured right after this.
+        for index in range(self.row.count()):
+            label = self.row.itemAt(index).widget()
+            if label:
+                label.ensurePolished()
+                label.show()
+        self.row.invalidate()
         self._plain = " ".join(part for part in (before, " + ".join(keys), words) if part)
         self.setAccessibleName(self._plain)
 
@@ -2984,11 +3050,22 @@ class DropZone(QFrame):
         self.column.addStretch(0)
         self.top = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.top.setSpacing(12)
-        self.badge = Badge("doc", "accent", 36)
+        self.badge = Badge("audio", "accent", 36)
         self.top.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
         self.title = FileName(title, prompt=title)
         self.title.setObjectName("tiletitle")
-        self.top.addWidget(self.title, 1, Qt.AlignmentFlag.AlignVCenter)
+        # Under the name of a file, how long it is, once that is known.
+        self.length = QLabel()
+        self.length.setObjectName("meta")
+        self.length.setTextFormat(Qt.TextFormat.PlainText)
+        self.length.hide()
+        self.words = QWidget()
+        said = QVBoxLayout(self.words)
+        said.setContentsMargins(0, 0, 0, 0)
+        said.setSpacing(0)
+        said.addWidget(self.title)
+        said.addWidget(self.length)
+        self.top.addWidget(self.words, 1, Qt.AlignmentFlag.AlignVCenter)
         self.top.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.column.addLayout(self.top)
         self.column.addStretch(0)
@@ -3015,6 +3092,11 @@ class DropZone(QFrame):
             self._shape()
             self.update()
 
+    def set_length(self, seconds=0):
+        """How long the file is, or nothing while it cannot be told."""
+        self.length.setText(clock(round(seconds)) if seconds else "")
+        self.length.setVisible(bool(seconds))
+
     def set_tall(self, tall):
         """In a column of its own, or over what the file turns into."""
         if tall != self.tall:
@@ -3036,10 +3118,10 @@ class DropZone(QFrame):
         self._arrange(self._stacks())
         self.top.setDirection(QBoxLayout.Direction.TopToBottom if big
                               else QBoxLayout.Direction.LeftToRight)
-        self.top.setStretchFactor(self.title, 0 if big else 1)
+        self.top.setStretchFactor(self.words, 0 if big else 1)
         for part in (self.badge, self.button):
             self.top.setAlignment(part, Qt.AlignmentFlag.AlignCenter)
-        self.top.setAlignment(self.title, Qt.AlignmentFlag(0) if big
+        self.top.setAlignment(self.words, Qt.AlignmentFlag(0) if big
                               else Qt.AlignmentFlag.AlignVCenter)
         self.title.setAlignment(Qt.AlignmentFlag.AlignCenter if big else
                                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)

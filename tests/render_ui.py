@@ -301,6 +301,7 @@ def home_screens(app):
 
     home.show_mode("file")
     settings._use_file(str(Path.home() / "Ses kayıtları" / samples.FILE_NAME))
+    settings._on_file_measured(settings.file_path, samples.FILE_SECONDS)
     yield "file-chosen", home, HOME
     home.show()
     QApplication.setActiveWindow(home)
@@ -430,6 +431,9 @@ def empty_screens(app):
     app.conf["openrouter_api_key"] = ""
     app.settings._discard_changes()
     yield "settings-api-no-key", app.settings, SETTINGS
+    app.settings.show_page("meeting")
+    yield "settings-meeting-no-key", app.settings, (940, None)
+    app.settings.show_page("api")
     app.conf["openrouter_api_key"] = "screenshot-only"
     app.settings._discard_changes()
     app.settings._keys_refused.add("openrouter")
@@ -443,6 +447,7 @@ def setup_screens(app):
     app.home.show_mode("dictation")
     yield "setup", app.home, HOME
     yield "setup-wide", app.home, DESKTOP
+    yield "setup-narrow", app.home, NARROW
     dialog = SetupDialog(app.settings, "cloud", app.home)
     yield "setup-cloud", dialog, None
     # What happens to an open dialog happens to it while it is on screen, so
@@ -585,8 +590,8 @@ def overlay_screens(app):
         yield still("overlay-done", bar)
         bar.show_warning(t("Cleanup failed. Pasted the raw text."))
         yield still("overlay-warning", bar)
-        bar.show_error(t("No answer for {seconds} s.", seconds=60), title=t("Dictation failed"),
-                       remedy=t("Try again from History."))
+        bar.show_error(t("No answer for {seconds} s.", seconds=60), title=t("Transcription failed"),
+                       remedy=t("Try again in the Dikte window."))
         yield still("overlay-error", bar)
         asking.show_recording(asking=True)
         asking.set_note(t("Selected ({count} characters): {preview}", count=len(samples.SELECTION),

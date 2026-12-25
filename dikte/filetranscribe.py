@@ -579,6 +579,23 @@ def _ffmpeg(args, out, aborter=None):
     return out
 
 
+def media_seconds(path):
+    """How long an audio or video file is, as ffmpeg reads it off its header,
+    or 0 where that cannot be told."""
+    try:
+        said = subprocess.run(
+            ["ffmpeg", "-nostdin", "-hide_banner", "-i", path], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=20, creationflags=paths.NO_WINDOW, check=False).stderr
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0.0
+    found = re.search(r"^\s*Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)", said, re.MULTILINE)
+    if not found:
+        return 0.0
+    hours, minutes, seconds = found.groups()
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
 def wav_seconds(wav_path):
     with contextlib.closing(wave.open(wav_path, "rb")) as src:
         return src.getnframes() / (src.getframerate() or RATE)

@@ -1243,6 +1243,14 @@ TR = {
         "Seçili metni geldiği pencerede değiştirir. Buna basmadan hiçbir şey "
         "yapıştırılmaz.",
     "Cancel": "Vazgeç",
+    "Stop the minutes": "Tutanağı durdur",
+    "Dictation does not work without a key.": "Anahtar olmadan dikte çalışmaz.",
+    "Texts are not cleaned up without a key.": "Anahtar olmadan metinler temizlenmez.",
+    "Minutes cannot be written without a key.": "Anahtar olmadan tutanak yazılamaz.",
+    "The assistant does not work without a key.": "Anahtar olmadan asistan çalışmaz.",
+    "No key for this provider.": "Bu sağlayıcı için anahtar yok.",
+    "Add a key": "Anahtar ekle",
+    "{page} (a key is missing)": "{page} (anahtar eksik)",
     "Closes this and leaves the original text alone.":
         "Pencereyi kapatır, asıl metne dokunmaz.",
     "Copy failed": "Kopyalanamadı",
@@ -1319,8 +1327,11 @@ TR = {
     "Learn the style from examples": "Üslubu örneklerden öğren",
     "Paste something you wrote, or a dictation and the way you corrected it. It is read on this computer and not kept: only the preferences found in it are, shown above, and a choice you made yourself always wins over a learned one.": "Yazdığın bir metni ya da bir dikteyi ve onu nasıl düzelttiğini yapıştır. Bu bilgisayarda okunur ve saklanmaz: yalnızca içinden çıkan tercihler saklanır ve yukarıda görünür. Kendi yaptığın bir seçim her zaman öğrenilenin önüne geçer.",
     "Examples of your own writing": "Kendi yazdığın örnekler",
-    "What Dikte wrote (optional)": "Dikte'nin yazdığı (isteğe bağlı)",
-    "What you corrected it to (optional)": "Senin düzelttiğin hali (isteğe bağlı)",
+    "What Dikte wrote": "Dikte'nin yazdığı",
+    "What you corrected it to": "Senin düzelttiğin hali",
+    "Optional": "İsteğe bağlı",
+    "e.g. an email you wrote": "örn. yazdığın bir e-posta",
+    "Choose a writing style for each program.": "Her program için ayrı yazım üslubu seç.",
     "Learn from these": "Bunlardan öğren",
     "Learned: {preferences}": "Öğrenilen: {preferences}",
     "{name}: {value}": "{name}: {value}",
@@ -1464,7 +1475,11 @@ TR = {
     "Dikte listens for these combinations while it runs.": "Dikte bu kombinasyonları çalıştığı sürece dinler.",
     "Desktop command": "Masaüstü komutu",
     "Search the history": "Geçmişte ara",
-    "What should turn your speech into text?": "Konuşmanı ne yazıya çevirsin?",
+    "Where should your speech become text?": "Konuşman nerede yazıya çevrilsin?",
+    "Then press": "Sonra her programda",
+    "to dictate in any program.": "ile dikte edebilirsin.",
+    "Then speak in any program and your words are typed there.":
+        "Sonra her programda konuşarak yazabilirsin.",
     "CLI rules": "CLI kuralları",
     "No commands": "Komut yok",
 
@@ -1579,7 +1594,7 @@ TR = {
     "Saving failed. {reason}": "Kaydedilemedi. {reason}",
     "{model} (default)": "{model} (varsayılan)",
     "Assistant request failed": "Asistan isteği başarısız oldu",
-    "Dictation failed": "Dikte başarısız oldu",
+    "Transcription failed": "Yazıya çevrilemedi",
     "History size": "Geçmiş boyutu",
     "New conversation after inactivity": "Hareketsizlikte yeni konuşma",
     "Enable in Assistant": "Asistan'da aç",
@@ -1687,8 +1702,7 @@ TR = {
     "Select an entry to read it.": "Okumak için bir metin seç.",
     "Copy the whole entry": "Metnin tamamını kopyala",
     "{count} entries": "{count} metin",
-    "Fast; needs a key you get from the service.":
-        "Hızlıdır, sağlayıcıdan alacağın bir anahtar ister.",
+    "Fast, needs the service's key.": "Hızlı, sağlayıcının anahtarını ister.",
     "Cleanup can be set up on this computer later, in Settings.":
         "Temizleme daha sonra Ayarlar'dan bu bilgisayarda kurulabilir.",
     "Custom server and local models use the targets set for cleanup.":
@@ -1710,7 +1724,7 @@ TR = {
     "The meeting failed. {reason}": "Toplantı başarısız oldu. {reason}",
     "Try again from the Meeting tab.": "Toplantı sekmesinden tekrar dene.",
     "The assistant failed": "Asistan başarısız oldu",
-    "Try again from History.": "Geçmişten tekrar dene.",
+    "Try again in the Dikte window.": "Dikte penceresinden tekrar dene.",
     "Stopping here copies the text.": "Buradan durdurursan metin panoya kopyalanır.",
     "Recording discarded.": "Kayıt silindi.",
     "Undo": "Geri al",
@@ -1742,7 +1756,6 @@ TR = {
     "Use the shortcut now": "Kısayolu hemen çalıştır",
     "Hide; the work goes on": "Gizle, iş sürüyor",
     "Does not work without a shortcut.": "Kısayolu olmadan çalışmaz.",
-    "After login": "Oturum açınca",
     "For when the {desktop} shortcut is not active yet. Dikte reads the keys itself, from /dev/input. The only difference: the key combination also reaches the focused application.":
         "{desktop} kısayolu henüz etkin değilken kullanılır. Dikte tuşları /dev/input üzerinden kendisi okur. Tek farkı, tuş kombinasyonunun odaktaki uygulamaya da gitmesidir.",
     "Not assigned": "Atanmamış",

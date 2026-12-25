@@ -424,7 +424,7 @@ class SetupTile(QPushButton):
         row = QHBoxLayout(self)
         row.setContentsMargins(16, 20, 12, 20)
         row.setSpacing(14)
-        row.addWidget(widgets.Badge(glyph, "accent", 44), 0, Qt.AlignmentFlag.AlignTop)
+        row.addWidget(widgets.Badge(glyph, "accent", 44), 0, Qt.AlignmentFlag.AlignVCenter)
         text = QVBoxLayout()
         text.setSpacing(5)
         self.title = _label(title, "tiletitle")
@@ -445,6 +445,8 @@ class SetupTile(QPushButton):
         top = widgets.FlowLayout(spacing=4, across=8)
         top.addWidget(self.title)
         top.addWidget(self.recommended)
+        # The badge, the words and the arrow on one middle line.
+        text.addStretch(1)
         text.addLayout(top)
         text.addWidget(self.line)
         text.addStretch(1)
@@ -1006,12 +1008,12 @@ class HomeWindow(QWidget):
         widgets.roomy(self.setup_shortcut)
         self._key_state = "live"
         self._capture_line = QWidget()
-        hint = QHBoxLayout(self._capture_line)
+        hint = self._hint_row = QBoxLayout(QBoxLayout.Direction.LeftToRight, self._capture_line)
         hint.setContentsMargins(0, 0, 0, 0)
         hint.setSpacing(14)
         hint.addStretch(1)
         for part in (self.capture_hint, self.setup_shortcut):
-            hint.addWidget(part)
+            hint.addWidget(part, 0, Qt.AlignmentFlag.AlignCenter)
         hint.addStretch(1)
         # The line is as tall as the button it can hold, a little over its
         # keycaps, which is part of the distance to the card.
@@ -1026,8 +1028,14 @@ class HomeWindow(QWidget):
         tiles = QVBoxLayout(self.setup_tile)
         tiles.setContentsMargins(0, 0, 0, 0)
         tiles.setSpacing(20)
-        self.welcome = _label(t("What should turn your speech into text?"), "editortitle", True)
-        tiles.addWidget(self.welcome)
+        self.welcome = _label(t("Where should your speech become text?"), "editortitle", True)
+        # What it is for, before the choice: the key, as the page has it later.
+        self.welcome_hint = widgets.KeyHint()
+        asked = QVBoxLayout()
+        asked.setSpacing(8)
+        asked.addWidget(self.welcome)
+        asked.addWidget(self.welcome_hint)
+        tiles.addLayout(asked)
         # A graphics card is what makes a local model keep up with speech.
         # The one that suits this computer comes first.
         graphics = bool(ggml.accelerator())
@@ -1036,7 +1044,7 @@ class HomeWindow(QWidget):
                       t("Free, your voice stays here."),
                       lambda: self._setup("local"), recommended=graphics),
             SetupTile("key", t("Cloud service"),
-                      t("Fast; needs a key you get from the service."),
+                      t("Fast, needs the service's key."),
                       lambda: self._setup("cloud"), recommended=not graphics),
         ]
         if not graphics:
@@ -1095,7 +1103,8 @@ class HomeWindow(QWidget):
         self._copied_timer.setSingleShot(True)
         self._copied_timer.setInterval(1500)
         self._copied_timer.timeout.connect(lambda: self.copy_button.setText(t("Copy")))
-        self.open_button = _button(t("Open"), lambda: self._open_text(self.latest_text.toPlainText()))
+        self.open_button = _button(t("Open"), lambda: self._open_text(
+            self.latest_text.toPlainText(), title=self.latest_time.text()))
         self.open_button.setToolTip(t("Open text"))
         self.revert_button = _button(t("Revert"), self._revert_latest)
         self.revert_button.setToolTip(t("Put the transcript back"))
@@ -1127,7 +1136,7 @@ class HomeWindow(QWidget):
         # line each, as many as fit whole (_fit_latest).
         self.earlier_list = widgets.row_list(QListWidget(), badges=False, inline=True)
         rows = self.earlier_list.itemDelegate()
-        rows.COLUMN, rows.at_end = 0.7, True
+        rows.COLUMN, rows.at_end, rows.leads = 0.7, True, True
         # From the edge the text over them starts at.
         rows.PAD_H = widgets.EDITOR_INSET
         self.earlier_list.setAccessibleName(t("Recent"))
@@ -1168,7 +1177,7 @@ class HomeWindow(QWidget):
         # and the profile chip stands in the corner over it, not halfway down.
         self._chip_corner = QWidget()
         corner = QHBoxLayout(self._chip_corner)
-        corner.setContentsMargins(0, 6, 0, 0)
+        corner.setContentsMargins(0, 0, 0, 0)
         corner.addStretch(1)
         self._chip_corner.hide()
         layout.insertWidget(0, self._chip_corner)
@@ -1228,15 +1237,15 @@ class HomeWindow(QWidget):
         self.meeting_hint = _label("", "muted")
         # Behind that line, the way to call off the minutes being written
         # while another meeting is read; the reader has it otherwise.
-        self.meeting_stop = _button(t("Cancel"), self.settings._stop_minutes, "link")
+        self.meeting_stop = _button(t("Stop the minutes"), self.settings._stop_minutes, "link")
         self.meeting_stop.setToolTip(self.settings.minutes_working.button.toolTip())
         self.meeting_note = QWidget()
         note = QHBoxLayout(self.meeting_note)
         note.setContentsMargins(0, 0, 0, 0)
         note.setSpacing(widgets.GROUP_GAP)
-        note.addWidget(self.meeting_hint, 1)
         note.addWidget(self.meeting_stop)
         note.addStretch(0)
+        note.addWidget(self.meeting_hint, 1)
         # While the minutes are written: how far cannot be told, that it is
         # moving can.
         self.meeting_progress = QProgressBar()
@@ -1488,14 +1497,17 @@ class HomeWindow(QWidget):
         reader_actions = QHBoxLayout()
         reader_actions.setSpacing(widgets.BUTTON_GAP)
         self.history_meta = _label("", "meta")
-        reader_actions.addWidget(self.history_meta, 1)
+        reader_actions.addStretch(1)
         self.history_reader_copy = _button(t("Copy"), self._copy_reader)
         self.history_reader_copy.setToolTip(t("Copy the whole entry"))
         widgets.roomy(self.history_reader_copy)
         reader_actions.addWidget(self.history_reader_copy)
-        # Over the text, which is where a short one ends; at the bottom they
-        # would stand a window's height away from it.
-        self.history_reader = self._card(reader_actions, (self.history_text, 1))
+        # Laid out as the minutes are: what it is over the text, and what can
+        # be done with it under a line at the bottom.
+        rule = QFrame()
+        rule.setObjectName("rule")
+        self.history_reader = self._card(self.history_meta, (self.history_text, 1),
+                                         widgets.under(rule), reader_actions)
         widgets.EdgeFades(self.history_text, "surface")
         self.history_reader.hide()
         self.settings.history.itemSelectionChanged.connect(self._fill_reader)
@@ -1658,7 +1670,8 @@ class HomeWindow(QWidget):
         rows = self.settings._selected_rows()
         if rows:
             self._open_text("\n\n".join(row.get("text", "") for row in rows
-                                         if not row.get("failed")))
+                                         if not row.get("failed")),
+                            title=history_brief(rows[0]) if len(rows) == 1 else "")
 
     def _sync_minutes_open(self):
         """Open goes with Copy, and recording another meeting is not the main
@@ -1893,6 +1906,7 @@ class HomeWindow(QWidget):
         spare = self.width() - 2 * MARGIN - DISC - 2 * self.left_slot.width()
         self._capture_buttons.layout().setSpacing(max(PILL_GAPS[1], min(PILL_GAPS[0], spare // 2)))
         self._frame_ask(self._ask_frame == "card")
+        self._arrange_hint()
         if self.ask_scope.max_width != self._chip_room():
             self.refresh()
 
@@ -2086,6 +2100,10 @@ class HomeWindow(QWidget):
         # First run: the ways to set up, and none of what they unlock yet.
         self.capture_row.setVisible(not first_run)
         self.setup_tile.setVisible(first_run)
+        keys = self._keys()
+        self.welcome_hint.set(keys, t("to dictate in any program.") if keys
+                              else t("Then speak in any program and your words are typed there."),
+                              before=t("Then press") if keys else "")
         if not (recording or busy):
             self._crowded = False
         self.latest_card.setVisible(not first_run and not self._crowded)
@@ -2212,9 +2230,7 @@ class HomeWindow(QWidget):
         goes, or what it still waits for before it works; just after setup,
         the invitation to try it."""
         keys = self._keys()
-        # With the button after it, a narrow window has room for less.
-        waits = {"login": t("works after you log in again") if self.width() >= NARROW
-                 else widgets.lower_first(t("After login")),
+        waits = {"login": t("works after you log in again"),
                  "missing": t("is not installed yet")}.get(self._key_state)
         if keys and waits:
             self.capture_hint.set(keys, waits)
@@ -2226,6 +2242,21 @@ class HomeWindow(QWidget):
         # A key somebody took off on purpose is not asked for again.
         self.setup_shortcut.setVisible(self._key_state != "live" and not recording
                                        and bool(keys or invite))
+        self._arrange_hint()
+
+    def _arrange_hint(self):
+        """The button after the shortcut line, or under it where the two do
+        not fit side by side: the line is a sentence and is never cut."""
+        need = (self.capture_hint.sizeHint().width() + self._hint_row.spacing()
+                + self.setup_shortcut.sizeHint().width())
+        under = not self.setup_shortcut.isHidden() and need > self.width() - 2 * MARGIN
+        way = QBoxLayout.Direction.TopToBottom if under else QBoxLayout.Direction.LeftToRight
+        if self._hint_row.direction() != way:
+            self._hint_row.setDirection(way)
+            self._hint_row.setSpacing(8 if under else 14)
+            for index in (0, self._hint_row.count() - 1):
+                self._hint_row.setStretch(index, 0 if under else 1)
+            widgets.relayout(self._capture_line)
 
     def _set_hint_shown(self, shown, keep=False):
         """Show or hide the shortcut line; with `keep` it holds its height."""
@@ -2596,9 +2627,10 @@ class HomeWindow(QWidget):
         self.meeting_hint.setText(t("You can record again once the minutes are done.") if waits
                                   else hint)
         self.meeting_hint.setToolTip("" if waits else tip)
+        # Right under that button, at its end of the line.
         self.meeting_hint.setWordWrap(not waits)
-        self.meeting_note.layout().setStretch(0, 0 if waits else 1)
-        self.meeting_note.layout().setStretch(2, 1 if waits else 0)
+        for index, share in ((1, int(waits)), (2, int(not waits))):
+            self.meeting_note.layout().setStretch(index, share)
         # Once there are meetings to read, what the button does is its tooltip.
         # With no meeting to list, the card in the middle has it and the button.
         empty = not settings.minutes_list.count()

@@ -261,7 +261,9 @@ class Home(HomeFixture):
         # The question is over the setup tiles; the state title is empty.
         self.assertEqual(self.window.capture_status.text(), "")
         self.assertEqual(self.window.capture_status.accessibleName(), "Set up transcription")
-        self.assertEqual(self.window.welcome.text(), "What should turn your speech into text?")
+        self.assertEqual(self.window.welcome.text(), "Where should your speech become text?")
+        # What it is for stands under the question, with the key it will be.
+        self.assertIn("to dictate in any program", self.window.welcome_hint.accessibleName())
         # The ways to set up, and no microphone that cannot work yet, nor
         # anything left over from a setup that is not there.
         self.assertFalse(self.window.setup_tile.isHidden())
@@ -642,7 +644,7 @@ class Round4(HomeFixture):
         self.window.refresh_results()
         item = self.window.recent_list.item(0)
         from dikte import widgets
-        self.assertEqual(item.data(widgets.BODY_ROLE), "Dictation failed")
+        self.assertEqual(item.data(widgets.BODY_ROLE), "Transcription failed")
         self.assertIn("Timed out", item.data(widgets.META_ROLE))
 
     def test_the_conversation_keeps_its_earlier_turns(self):
@@ -1214,7 +1216,9 @@ class OwnerRound(HomeFixture):
         history.setCurrentRow(0)
         with mock.patch.object(self.window, "_open_text") as opened:
             self.settings.history_open.trigger()
-        opened.assert_called_once_with("Plain words")
+        # The window it opens in is titled by when it was said.
+        row = history.item(0).data(Qt.ItemDataRole.UserRole)
+        opened.assert_called_once_with("Plain words", title=home_ui.history_brief(row))
         asked = []
         self.settings.retry_requested.connect(asked.append)
         history.itemDelegate().actions_for(history.model().index(1, 0))[0][2](1)
@@ -2745,8 +2749,65 @@ class FilePage(HomeFixture):
         self.settle(10)
         self.assertFalse(pane.isVisible())
 
+    def test_stop_stands_where_transcribe_stood(self):
+        settings = self.settings
+        self.window.show_mode("file")
+        settings._use_file("/tmp/talk.m4a")
+        self.settle(10)
+        run = settings.file_run
+        began = QRect(run.mapTo(self.window, QPoint(0, 0)), run.size())
+        with mock.patch.object(settings.transcriber, "start"):
+            settings._run_file()
+        self.settle(10)
+        stop = settings.file_stop
+        self.assertEqual(QRect(stop.mapTo(self.window, QPoint(0, 0)), stop.size()), began)
+        # The second half of a double click is not a wish to stop.
+        with mock.patch.object(settings.transcriber, "stop") as stopped:
+            QTest.mouseClick(stop, Qt.MouseButton.LeftButton)
+            stopped.assert_not_called()
+            with mock.patch.object(settings._run_started, "elapsed", return_value=5000):
+                QTest.mouseClick(stop, Qt.MouseButton.LeftButton)
+            stopped.assert_called_once_with()
 
-    def test_a_run_is_read_before_the_button_that_stops_it(self):
+    def test_the_length_of_a_file_is_the_length_of_the_one_chosen(self):
+        settings, length = self.settings, self.settings.file_drop.length
+        settings._use_file("/tmp/talk.m4a")
+        self.assertTrue(length.isHidden())
+        settings._on_file_measured("/tmp/talk.m4a", 2536.4)
+        self.assertEqual((length.isHidden(), length.text()), (False, "42:16"))
+        settings._use_file("/tmp/other.m4a")
+        self.assertTrue(length.isHidden())
+        # Told late, about the file before.
+        settings._on_file_measured("/tmp/talk.m4a", 2536.4)
+        self.assertTrue(length.isHidden())
+
+    def test_a_narrow_strip_puts_its_buttons_under_the_words(self):
+        self.controller.home_messages["dictation"] = "Failed: No answer for 60 s."
+        for width, under in ((440, True), (720, False)):
+            with self.subTest(width=width):
+                self.window.resize(width, 640)
+                self.window.refresh()
+                self.settle(10)
+                strip, retry = self.window.capture_error.notice, self.window.capture_retry
+                self.assertTrue(retry.isVisible())
+                self.assertEqual(strip.stacked(), under)
+                words = strip.label.geometry()
+                self.assertEqual(retry.geometry().top() > words.bottom(), under)
+
+    def test_the_line_about_the_key_is_whole_in_a_narrow_window(self):
+        window = self.window
+        window.resize(440, 580)
+        with mock.patch.object(self.settings, "shortcut_state", return_value="login"), \
+                mock.patch.object(window, "_keys",
+                                  return_value=["Ctrl", "Alt", "Shift", "Space"]):
+            window._set_up()
+            self.settle(10)
+            hint, button = window.capture_hint, window.setup_shortcut
+            self.assertIn("works after you log in again", hint.accessibleName())
+            self.assertGreaterEqual(hint.width(), hint.sizeHint().width())
+            self.assertGreater(button.geometry().top(), hint.geometry().bottom())
+
+    def test_a_run_is_read_beside_the_button_that_stops_it(self):
         settings = self.settings
         self.window.show_mode("file")
         settings._use_file("/tmp/talk.m4a")
@@ -2760,8 +2821,8 @@ class FilePage(HomeFixture):
                 self.settle(10)
                 bar, stop = settings.file_progress, settings.file_stop
                 self.assertTrue(bar.isVisible())
-                self.assertGreater(stop.mapTo(self.window, QPoint(0, 0)).x(),
-                                   bar.mapTo(self.window, QPoint(bar.width(), 0)).x())
+                self.assertGreater(bar.mapTo(self.window, QPoint(0, 0)).x(),
+                                   stop.mapTo(self.window, QPoint(stop.width(), 0)).x())
                 # On one line: the run does not push the card taller.
                 self.assertLess(abs(settings.file_status.mapTo(self.window, QPoint(0, 0)).y()
                                     - stop.mapTo(self.window, QPoint(0, 0)).y()), stop.height())
