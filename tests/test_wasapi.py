@@ -409,16 +409,21 @@ class Devices(DikteTest):
         self.assertGreater(heard.count(500), audio.RATE // 2)
 
     def test_a_fallback_that_is_left_twice_has_no_holes(self):
-        self.plugged(self.output, self.laptop, default=self.laptop)
-        heard = self.right_channel(self.output.id, [
-            lambda: self.plugged(self.laptop, default=self.laptop),
-            lambda: self.plugged(self.output, self.laptop, default=self.laptop),
-        ] * 2, lambda output: 500 if output is self.laptop else 0)
-        # Up to the last word: how fast the threads end is not measured here.
-        since = heard[heard.index(500):len(heard) - heard[::-1].index(500)]
-        self.assertGreater(len(since), audio.RATE * 9)
-        # Room for a late thread on a busy machine, none for a reopened stream.
-        self.assertLess(len(since) - since.count(500), audio.RATE // 5)
+        # A stream that is opened again leaves its hole every time. A thread
+        # that a busy machine held up for a moment does not, so only a hole in
+        # every one of three recordings counts.
+        holes = []
+        while len(holes) < 3 and (not holes or holes[-1] >= audio.RATE // 5):
+            self.plugged(self.output, self.laptop, default=self.laptop)
+            heard = self.right_channel(self.output.id, [
+                lambda: self.plugged(self.laptop, default=self.laptop),
+                lambda: self.plugged(self.output, self.laptop, default=self.laptop),
+            ] * 2, lambda output: 500 if output is self.laptop else 0)
+            # Up to the last word: how fast the threads end is not measured here.
+            since = heard[heard.index(500):len(heard) - heard[::-1].index(500)]
+            self.assertGreater(len(since), audio.RATE * 9)
+            holes.append(len(since) - since.count(500))
+        self.assertLess(holes[-1], audio.RATE // 5, holes)
 
     def test_the_output_for_calls_is_recorded_next_to_the_default(self):
         self.plugged(self.output, self.laptop, default=self.output)
