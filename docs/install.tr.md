@@ -71,8 +71,9 @@ Windows da aynı şekilde çalışıyor, Dikte açıkken kombinasyonu sistemin k
 kısayol servisi üzerinden tutuyor. Sürümler sayfasındaki kurulum kaydın
 istediği ffmpeg'i de taşıyor ve yönetici istemiyor; checkout'tan ise `winget
 install Gyan.FFmpeg`, `pip install PyQt6`, sonra `python -m dikte`, Başlat
-Menüsü girdisi ve `dikte` komutu için de isteğe bağlı `install.ps1`. Orada
-toplantı kaydı henüz yok, ayrıntılar [Windows README](../README.windows.md)'sinde.
+Menüsü girdisi ve `dikte` komutu için de isteğe bağlı `install.ps1`. Checkout'ta
+toplantı kaydı iki paket daha istiyor, onlar da
+[Windows README](../README.windows.md#requirements)'sinde.
 
 `install.sh` `dikte` komutunu, menü girdisini, oturum açılışında otomatik
 başlatmayı ve iki global kısayolu kurar; tuşları iki argümanı, argüman

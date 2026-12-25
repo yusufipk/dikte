@@ -39,7 +39,8 @@ ve o an yazdığın pencereye yapıştırılır. Linux'ta, macOS'ta ve
 - **Sesli komut.** Claude Code'a, Codex'e ya da Antigravity'ye bir iş söyle,
   cevabı yapıştırılsın; ya da seçtiğin metin hakkında sor.
 - **Toplantılar.** Mikrofonun ve karşı taraf birlikte kaydedilir, yazıya
-  çevrilir ve tutanağa dönüşür. Windows'ta henüz yok.
+  çevrilir ve tutanağa dönüşür. [Windows'ta](README.windows.md#meetings)
+  ikinci kanal WASAPI üzerinden ses çıkışını kaydeder.
 - **Ses ve video dosyaları** metne ya da `.srt` altyazıya çevrilir.
 - **Geçmiş** bütün diktelerini tutar, pencerenin yaptığı her şeyin bir de
   `dikte` komutu var.

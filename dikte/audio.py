@@ -1,8 +1,8 @@
 """Raw PCM capture with a live level meter.
 
 Dictation records one source. A meeting records two of them at once, the
-microphone and what comes out of the speakers, and for that it goes through
-ffmpeg. PulseAudio hands both devices to a single process, which merges them
+microphone and what comes out of the speakers. Windows uses WASAPI loopback.
+PulseAudio hands both devices to a single ffmpeg process, which merges them
 into the two channels of one stream and keeps them aligned itself. AVFoundation
 cannot be asked the same: two of its sessions inside one process starve each
 other, so a Mac captures each device on its own and the two mono streams are
@@ -69,6 +69,9 @@ QUEUE_BLOCKS = int(STALL_SECONDS * RATE / CHUNK_FRAMES) + 8
 # be done about it any more.
 QUIET_MIC_SECONDS = 10
 QUIET_MIC_SHARE = 0.5
+# WASAPI reports a lost microphone by itself, and noise suppressors there hand
+# over zeroes between the words.
+WASAPI_QUIET_MIC_SHARE = 0.95
 
 
 def _interrupt(proc):
@@ -322,11 +325,12 @@ def meeting_commands(mic_target, system_target):
     Which of the two it is stays in the table with everything else the sound
     system decides, and MeetingRecorder reads the count rather than the machine.
     """
-    return sound().meeting(mic_target, system_target)
+    commands = sound().meeting
+    return commands(mic_target, system_target) if commands else []
 
 
 class AudioDeviceError(RuntimeError):
-    """A saved capture device can no longer be selected safely."""
+    """A capture device cannot be opened, or no longer be selected safely."""
 
 
 class MeetingRecorder(QObject):
@@ -341,7 +345,8 @@ class MeetingRecorder(QObject):
 
     levels = pyqtSignal(float, float)      # mine, theirs
     stopped = pyqtSignal(str, float)       # wav path, duration (s)
-    died = pyqtSignal()                    # ffmpeg quit on its own
+    died = pyqtSignal()                    # capture quit on its own
+    microphone_change = pyqtSignal(object)  # proposed replacement, or None
     warned = pyqtSignal(str)               # recorded, but something was wrong
     failed = pyqtSignal(str)
 
@@ -356,6 +361,8 @@ class MeetingRecorder(QObject):
         self._frames = 0
         self._mic_zero_frames = 0
         self._split_inputs = False
+        self._capture = None
+        self.gaps = []
         self._cancelled = False
         self._stopping = False
         self._lock = threading.Lock()
@@ -375,19 +382,21 @@ class MeetingRecorder(QObject):
                                "the speakers are playing, so a meeting cannot "
                                "be recorded on it."))
             return
-        if not shutil.which("ffmpeg"):
+        native = sound().native_meeting
+        if not native and not shutil.which("ffmpeg"):
             self.failed.emit(t("ffmpeg not found. Install it to record a meeting."))
             return
-        if not system_target:
+        if not native and not system_target:
             system_target = default_monitor()
-        if not system_target:
+        if not native and not system_target:
             self.failed.emit(t("Could not work out which speaker output to record. "
                                "Pick one in Settings → Meeting."))
             return
 
         try:
-            commands = meeting_commands(mic_target, system_target)
-        except AudioDeviceError as exc:
+            self._capture = native(mic_target, system_target) if native else None
+            commands = [] if native else meeting_commands(mic_target, system_target)
+        except (AudioDeviceError, OSError) as exc:
             self.failed.emit(str(exc))
             return
 
@@ -422,17 +431,32 @@ class MeetingRecorder(QObject):
             return
 
         self._path = path
+        self.gaps = []
         self._frames = 0
         self._mic_zero_frames = 0
-        self._split_inputs = len(self._procs) == 2
+        self._split_inputs = self._capture is not None or len(self._procs) == 2
         self._cancelled = False
         self._stopping = False
         self._max_frames = int(max_seconds * RATE)
         self._thread = threading.Thread(target=self._pump, daemon=True)
         self._thread.start()
 
+    def has_sound(self):
+        """Whether enough has been captured to be kept."""
+        return self._frames >= MIN_FRAMES
+
     def _pump(self):
-        if self._split_inputs:
+        if self._capture is not None:
+            try:
+                self._capture.run(self._write_chunk, self.warned.emit,
+                                  self.microphone_change.emit)
+            except AudioDeviceError:
+                # One side never opened. What the other one delivered in the
+                # meantime is no meeting, so stop() gives the reason instead.
+                self._frames = 0
+            except (OSError, ValueError, wave.Error) as exc:
+                self._capture.error = str(exc)
+        elif self._split_inputs:
             self._pump_split()
         else:
             self._pump_merged()
@@ -476,7 +500,6 @@ class MeetingRecorder(QObject):
                 frames = min(len(mine), len(theirs)) // SAMPLE_WIDTH
                 mine = mine[:frames * SAMPLE_WIDTH]
                 theirs = theirs[:frames * SAMPLE_WIDTH]
-                self._mic_zero_frames += _zero_samples(mine)
                 if not self._write_chunk(interleave_mono(mine, theirs)):
                     break
         except (OSError, ValueError, wave.Error):
@@ -489,6 +512,8 @@ class MeetingRecorder(QObject):
                 return False
             self._wav.writeframes(chunk)
             self._frames += len(chunk) // (SAMPLE_WIDTH * 2)
+            if self._split_inputs:
+                self._mic_zero_frames += _samples(chunk)[::2].count(0)
             too_long = self._frames >= self._max_frames
         self.levels.emit(mine, theirs)
         if too_long:
@@ -501,6 +526,8 @@ class MeetingRecorder(QObject):
         self._terminate_processes()
 
     def _terminate_processes(self):
+        if self._capture is not None:
+            self._capture.stop.set()
         running = [proc for proc in self._procs if proc.poll() is None]
         for proc in running:
             try:
@@ -532,6 +559,8 @@ class MeetingRecorder(QObject):
                 pass
 
     def _error_tail(self):
+        if self._capture is not None:
+            return self._capture.error
         tails = [_last_log_line(log) for log in self._logs]
         return " | ".join(tail for tail in tails if tail)
 
@@ -540,6 +569,8 @@ class MeetingRecorder(QObject):
         if self._thread:
             self._thread.join(timeout=3)
         self._thread = None
+        if self._capture is not None:
+            self.gaps = self._capture.gaps
         codes = []
         for proc in self._procs:
             code = proc.poll()
@@ -564,19 +595,20 @@ class MeetingRecorder(QObject):
             pass
 
     def stop(self):
-        if not self._procs:
+        if not self._procs and self._capture is None:
             return
         # The count is read after the join: the pump thread is still appending
         # the last blocks up to the moment it ends.
         code = self._finish_process()
         frames = self._frames
+        quiet = QUIET_MIC_SHARE if self._capture is None else WASAPI_QUIET_MIC_SHARE
         if self._cancelled:
             self._drop_log()
             return
 
         # SIGINT is how the recording ends, and ffmpeg reports being interrupted
         # as a failure; only complain when nothing was captured either.
-        if frames < MIN_FRAMES:
+        if not self.has_sound():
             tail = self._error_tail()
             self._drop_log()
             try:
@@ -593,8 +625,10 @@ class MeetingRecorder(QObject):
         # recording is kept anyway: the right one is everyone else, and an hour
         # of them is worth more than an empty channel costs. Only the split
         # capture can starve a device this way; one ffmpeg reading both cannot.
-        if (self._split_inputs and frames >= RATE * QUIET_MIC_SECONDS
-                and self._mic_zero_frames / frames > QUIET_MIC_SHARE):
+        # A gap the user has already been told about is not counted.
+        gaps = RATE * sum(end - start for side, start, end in self.gaps if side == 0)
+        if (frames - gaps >= RATE * QUIET_MIC_SECONDS
+                and self._mic_zero_frames - gaps > quiet * (frames - gaps)):
             self.warned.emit(t(
                 "The microphone handed over almost nothing ({percent}% of the "
                 "recording was empty), so your own side of the meeting will be "
@@ -604,6 +638,7 @@ class MeetingRecorder(QObject):
         self.stopped.emit(self._path, frames / RATE)
 
     def _drop_log(self):
+        self._capture = None
         for log in self._logs:
             _close_log(log)
         self._logs = []
@@ -698,10 +733,6 @@ def _read_exact(stream, size):
             break
         out.extend(chunk)
     return bytes(out)
-
-
-def _zero_samples(chunk):
-    return _samples(chunk).count(0)
 
 
 def _samples(chunk):
@@ -973,7 +1004,7 @@ def _avfoundation_default_output():
 
 # Windows records through DirectShow, the one capture API ffmpeg's Windows
 # builds all ship with. What the speakers are playing is not offered as a
-# device at all, so a meeting has nothing to record the far side from yet.
+# device there, so a meeting goes through WASAPI loopback in wasapi.py instead.
 
 
 # A device entry and the line under it, in the two shapes ffmpeg has printed
@@ -1073,16 +1104,30 @@ def _dshow_record(target):
     ]
 
 
-def _dshow_meeting(mic_target, system_target):
-    return []  # no monitor devices to record the far side from
+def _windows_meeting(mic_target, system_target):
+    # "Same as dictation" uses a DirectShow moniker, even on machines with
+    # several identically named microphones.
+    from . import wasapi
+    device = mic_target or _dshow_first_device()
+    try:
+        return wasapi.Capture(device, system_target)
+    except OSError:
+        # Nobody chose this one: the remembered listing may still start with a
+        # microphone that has been unplugged since.
+        fresh = "" if mic_target else next(iter(_dshow_devices()), ("",))[0]
+        if fresh in ("", device):
+            raise
+    return wasapi.Capture(fresh, system_target)
 
 
-def _dshow_no_outputs():
-    return []
+def _windows_outputs():
+    from . import wasapi
+    return wasapi.outputs()
 
 
-def _dshow_no_default_output():
-    return ""
+def _windows_default_output():
+    from . import wasapi
+    return wasapi.default_output()
 
 
 Sound = collections.namedtuple(
@@ -1095,7 +1140,8 @@ Sound = collections.namedtuple(
     # `meetings` is the sound system's own answer, not this machine's: an empty
     # output list means the tool that lists them is missing, which is a thing a
     # user can go and fix, while False here is a thing they cannot.
-    "record meeting inputs outputs default_output meetings missing",
+    "record meeting inputs outputs default_output meetings missing native_meeting",
+    defaults=[None],
 )
 
 PULSE = Sound(
@@ -1125,13 +1171,12 @@ COREAUDIO = Sound(
 
 DSHOW = Sound(
     record=_dshow_record,
-    meeting=_dshow_meeting,
+    meeting=None,
+    native_meeting=_windows_meeting,
     inputs=_dshow_devices,
-    outputs=_dshow_no_outputs,
-    default_output=_dshow_no_default_output,
-    # Windows offers no capture device for what the speakers are playing, and
-    # there is no driver to install that would add one.
-    meetings=False,
+    outputs=_windows_outputs,
+    default_output=_windows_default_output,
+    meetings=True,
     missing="ffmpeg or a microphone was not found. Install ffmpeg with: "
             "winget install Gyan.FFmpeg",
 )
