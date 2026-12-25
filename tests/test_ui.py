@@ -3361,6 +3361,14 @@ class LocalModels(DikteTest):
         self.assertNotIn("Selected: Present but unmappable GPU",
                          window.local_whisper.machine_label.text())
 
+    def test_the_automatic_device_is_described_as_what_it_does(self):
+        window = self.window(self.config())
+        self.assertEqual(window.local_device.itemText(0), "Automatic")
+        window._set_processing_devices((), ())
+        self.assertEqual(window.local_device.itemText(0), "Automatic")
+        self.assertIn("prefers a dedicated graphics card",
+                      window.local_device.toolTip())
+
     def test_a_managed_vulkan_card_is_an_explicit_processing_choice(self):
         identifier = "vulkan:00112233445566778899aabbccddeeff"
         device = hardware.GraphicsDevice(

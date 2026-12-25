@@ -2363,15 +2363,16 @@ class SettingsWindow(QDialog):
         self.models_dir_row = self._row(self.local_models_dir, choose_models_dir)
 
         self.local_device = QComboBox()
-        self.local_device.addItem(t("Automatic (whisper.cpp default)"), "auto")
+        self.local_device.addItem(t("Automatic"), "auto")
         self.local_device.addItem(t("Processor (CPU)"), "cpu")
         self._graphics_devices = ()
         self._selectable_graphics_devices = ()
         LocalModelBox._fit_popup(self.local_device)
         self.local_device.setToolTip(t(
-            "Automatic lets whisper.cpp choose a graphics card through Metal, "
-            "CUDA, ROCm or Vulkan when its build supports one. Processor keeps "
-            "all speech recognition on the CPU."
+            "On Linux with Dikte's own Vulkan build, Automatic prefers a "
+            "dedicated graphics card that can load the model. Elsewhere "
+            "whisper.cpp chooses, through Metal, CUDA, ROCm or Vulkan. "
+            "Processor keeps all speech recognition on the CPU."
         ))
         self.local_device.currentIndexChanged.connect(
             self._processing_device_changed
@@ -4242,7 +4243,7 @@ class SettingsWindow(QDialog):
         self._selectable_graphics_devices = tuple(managed)
         self.local_device.blockSignals(True)
         self.local_device.clear()
-        self.local_device.addItem(t("Automatic (whisper.cpp default)"), "auto")
+        self.local_device.addItem(t("Automatic"), "auto")
         self.local_device.addItem(t("Processor (CPU)"), "cpu")
         for device in managed:
             if device.identifier:

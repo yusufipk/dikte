@@ -1422,6 +1422,109 @@ class Servers(ServerCase):
         self.assertEqual(len(ports), 1)
         self.assertIn("no such file", str(caught.exception))
 
+    def card_server(self, *on_card, on_default=()):
+        """A server whose Automatic picks a card, and the device of each start."""
+        asked = []
+
+        def build(values):
+            asked.append(values["device"])
+            extra = ["-dev", "1", *on_card] if values["device"] == "auto" \
+                else list(on_default)
+            return [sys.executable, str(self.script), *extra]
+
+        server = ggml.Server(ggml.WHISPER, build, {"device": "auto", "model": "a"})
+        self.addCleanup(server.stop)
+        return server, asked
+
+    def test_a_card_that_cannot_load_the_model_gives_way_to_the_default(self):
+        server, asked = self.card_server("--die")
+        self.assertTrue(server.serve())
+        self.assertTrue(server.running)
+        self.assertEqual(asked, ["auto", "default"])
+        # The next start on the same settings goes straight to what worked.
+        server.stop()
+        server.serve()
+        self.assertEqual(asked, ["auto", "default", "default"])
+        # Another model may well fit.
+        server.configure(model="b")
+        server.serve()
+        self.assertEqual(asked[3:], ["auto", "default"])
+
+    def test_a_card_that_hangs_on_the_model_gives_way_to_the_default(self):
+        launches = iter([("timeout", False), ("ready", True)])
+        server, asked = self.card_server()
+        real = server._wait_ready
+
+        def wait(proc, port):
+            outcome = next(launches)
+            if outcome[0] == "ready":
+                return real(proc, port)
+            server._kill(proc)
+            return outcome
+
+        self.patch_attr(server, "_wait_ready", wait)
+        self.assertTrue(server.serve())
+        self.assertEqual(asked, ["auto", "default"])
+
+    def test_a_model_that_fails_everywhere_is_not_held_against_the_card(self):
+        server, asked = self.card_server("--die", on_default=["--die"])
+        for _ in range(2):
+            with self.assertRaises(ggml.LocalError) as caught:
+                server.serve()
+            self.assertIn("no such file", str(caught.exception))
+        self.assertEqual(asked, ["auto", "default"] * 2)
+
+    def test_a_server_that_died_on_the_card_comes_back_on_the_default(self):
+        server, asked = self.card_server()
+        server.serve()
+        server._proc.kill()
+        server._proc.wait()
+        self.assertTrue(server.serve())
+        self.assertEqual(asked, ["auto", "default"])
+
+    def test_a_closed_terminal_does_not_stop_the_way_back(self):
+        """Both failures are said on stderr, and a write to a terminal that is
+        gone raises."""
+        gone = mock.Mock(**{"write.side_effect": OSError(5, "EIO")})
+        server, asked = self.card_server("--die")
+        with mock.patch.object(sys, "stderr", gone):
+            self.assertTrue(server.serve())
+        self.assertEqual(asked, ["auto", "default"])
+        server, asked = self.card_server()
+        server.serve()
+        server._proc.kill()
+        server._proc.wait()
+        with mock.patch.object(sys, "stderr", gone):
+            self.assertTrue(server.serve())
+        self.assertEqual(asked, ["auto", "default"])
+        self.assertGreaterEqual(gone.write.call_count, 2)
+
+    def test_both_failures_are_said(self):
+        for broken, said in ((["--die"], "did not take the model"), ([], "the server died")):
+            server, _asked = self.card_server(*broken)
+            with self.subTest(said=said), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                server.serve()
+                if not broken:
+                    server._proc.kill()
+                    server._proc.wait()
+                    server.serve()
+                self.assertIn(said, err.getvalue())
+
+    def test_a_stopped_server_keeps_its_card(self):
+        server, asked = self.card_server()
+        server.serve()
+        server.stop()
+        server.serve()
+        self.assertEqual(asked, ["auto", "auto"])
+
+    def test_a_chosen_card_that_fails_is_not_replaced(self):
+        server, asked = self.card_server(on_default=["-dev", "1", "--die"])
+        server.configure(device="vulkan:aa")
+        with self.assertRaises(ggml.LocalError):
+            server.serve()
+        self.assertEqual(asked, ["vulkan:aa"])
+
     def test_an_open_port_with_a_dead_child_is_not_ready(self):
         # Another process winning the bind race leaves the port open while our
         # child exits: the open port alone must not be read as ready.
@@ -1768,6 +1871,16 @@ class Arguments(Local):
                     "threads": 0, "model": self.whisper_model()}
         self.assertNotIn("-dev", ggml._whisper_args(settings))
 
+    def test_the_fallback_asks_for_no_device_and_no_probe(self):
+        settings = {"binary": str(self.binary), "gpu": True, "device": "default",
+                    "threads": 0, "model": self.whisper_model()}
+        with mock.patch.object(ggml, "managed_vulkan_in_use", return_value=True), \
+                mock.patch.object(hardware, "graphics_devices") as inventory:
+            args = ggml._whisper_args(settings)
+        inventory.assert_not_called()
+        self.assertNotIn("-dev", args)
+        self.assertNotIn("-ng", args)
+
     def test_managed_vulkan_device_log_is_parsed_in_backend_order(self):
         log = """\
 load_backend: loaded Vulkan backend\nggml_vulkan: 1 = Intel UHD Graphics (Mesa Intel) | uma: 1 | fp16: 1\nggml_vulkan: malformed\nggml_vulkan: 0 = NVIDIA GeForce RTX 5070 (NVIDIA proprietary) | uma: 0\n"""
@@ -1793,6 +1906,7 @@ ggml_vulkan: 0 = Intel UHD Graphics (Mesa Intel) | uma: 1\nggml_vulkan: 0 = NVID
                     "threads": 0, "device": "auto"}
         server = ggml.Server(ggml.WHISPER, ggml._whisper_args, settings)
         with mock.patch.object(ggml, "managed_vulkan_in_use", return_value=True), \
+                mock.patch.object(hardware, "graphics_devices", return_value=()), \
                 mock.patch.object(ggml, "program_path", return_value=binary), \
                 mock.patch.object(ggml, "whisper_model_path", return_value=model), \
                 mock.patch.object(ggml, "have_model", return_value=True), \
@@ -2029,7 +2143,10 @@ ggml_vulkan: 0 = Intel UHD Graphics (Mesa Intel) | uma: 1\nggml_vulkan: 0 = NVID
             # A listed card, or the probe is skipped on a runner without one.
             ggml.managed_vulkan_devices(str(self.binary), (hardware.GraphicsDevice(
                 "Intel Arc A770", 16 << 30, False, "vulkan:intel"),))
-        self.assertLessEqual(probe.call_args.kwargs["timeout"], 2)
+        # Longer than the 2.5 s a sleeping laptop card needs to wake up, and
+        # still short, since a dictation can be waiting on the answer.
+        self.assertGreater(probe.call_args.kwargs["timeout"], 2.5)
+        self.assertLessEqual(probe.call_args.kwargs["timeout"], 5)
 
     def test_an_external_ggml_vulkan_filter_disables_explicit_choices(self):
         completed = mock.Mock(stdout="", stderr="")
@@ -2068,6 +2185,64 @@ ggml_vulkan: 0 = Intel UHD Graphics (Mesa Intel) | uma: 1\nggml_vulkan: 0 = NVID
         }):
             args = ggml._whisper_args(settings)
         self.assertEqual(args[args.index("-dev") + 1], "1")
+
+    def test_automatic_prefers_a_discrete_card_over_the_igpu(self):
+        igpu = hardware.GraphicsDevice(
+            "AMD Radeon 740M Graphics", 8 << 30, True, "vulkan:aa", 0,
+        )
+        dgpu = hardware.GraphicsDevice(
+            "NVIDIA GeForce RTX 5050 Laptop GPU", 8 << 30, False,
+            "vulkan:bb", 1,
+        )
+        settings = {"binary": str(self.binary), "gpu": True,
+                    "device": "auto", "threads": 0,
+                    "model": self.whisper_model()}
+        with mock.patch.object(ggml, "managed_vulkan_in_use", return_value=True), \
+                mock.patch.object(hardware, "graphics_devices",
+                                  return_value=(igpu, dgpu)), \
+                mock.patch.object(ggml, "managed_vulkan_devices",
+                                  return_value=(igpu, dgpu)):
+            args = ggml._whisper_args(settings)
+        self.assertEqual(args[args.index("-dev") + 1], "1")
+
+    def test_automatic_does_not_name_a_dedicated_card_that_is_the_default(self):
+        dgpu = hardware.GraphicsDevice("NVIDIA GeForce RTX 5070", 12 << 30,
+                                       False, "vulkan:bb", 0)
+        igpu = hardware.GraphicsDevice("Intel UHD Graphics", 8 << 30, True,
+                                       "vulkan:aa", 1)
+        settings = {"binary": str(self.binary), "gpu": True,
+                    "device": "auto", "threads": 0,
+                    "model": self.whisper_model()}
+        with mock.patch.object(ggml, "managed_vulkan_in_use", return_value=True), \
+                mock.patch.object(hardware, "graphics_devices",
+                                  return_value=(dgpu, igpu)), \
+                mock.patch.object(ggml, "managed_vulkan_devices",
+                                  return_value=(dgpu, igpu)):
+            self.assertNotIn("-dev", ggml._whisper_args(settings))
+
+    def test_automatic_probes_only_where_the_answer_could_matter(self):
+        igpu = hardware.GraphicsDevice("Intel UHD Graphics", 8 << 30, True,
+                                       "vulkan:aa")
+        dgpu = hardware.GraphicsDevice("NVIDIA GeForce RTX 5070", 12 << 30,
+                                       False, "vulkan:bb")
+        other = hardware.GraphicsDevice("Intel Arc A770", 16 << 30, False,
+                                        "vulkan:cc")
+        settings = {"binary": str(self.binary), "gpu": True,
+                    "device": "auto", "threads": 0,
+                    "model": self.whisper_model()}
+        for managed, cards, probes in (
+                (True, (), 0), (True, (igpu,), 0), (True, (dgpu,), 0),
+                (True, (dgpu, other), 0), (False, (igpu, dgpu), 0),
+                (True, (igpu, dgpu), 1)):
+            with self.subTest(managed=managed, cards=cards), \
+                    mock.patch.object(ggml, "managed_vulkan_in_use",
+                                      return_value=managed), \
+                    mock.patch.object(hardware, "graphics_devices",
+                                      return_value=cards), \
+                    mock.patch.object(ggml.subprocess, "run",
+                                      side_effect=OSError) as probe:
+                self.assertNotIn("-dev", ggml._whisper_args(settings))
+                self.assertEqual(probe.call_count, probes)
 
     def test_a_custom_binary_cannot_receive_an_unverified_vulkan_index(self):
         identifier = "vulkan:00112233445566778899aabbccddeeff"
