@@ -12,7 +12,7 @@ from PyQt6.QtGui import QHelpEvent, QMouseEvent
 from PyQt6.QtWidgets import QApplication
 
 from dikte import api, app, config as cfg, i18n, overlay, profiles, profiles_ui, theme, worker
-from tests.support import DikteTest
+from tests.support import DikteTest, make_wav, speech
 from tests.test_worker import ChainBase
 
 # One application for the whole run; Qt allows no second one.
@@ -218,6 +218,8 @@ class Row(ChainBase):
         self.conf["profile_default"] = {"style": {"formality": "formal"}}
         for picked, style in (("casual", {"formality": "casual"}), ("", {})):
             with self.subTest(picked=picked):
+                # A failed run takes the recording it was given with it.
+                self.wav = make_wav(self.path("clip.wav"), speech(2.0))
                 choice = profiles.with_formality(profiles.choose(self.conf), picked)
                 self.run_chain(profile=choice, transcribe_error=api.ApiError("bad key"))
                 row = cfg.read_history()[-1]
