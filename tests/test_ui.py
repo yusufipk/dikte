@@ -3589,6 +3589,17 @@ class Round6(Settings):
             links[f"Change: {name}"].click()
             self.assertEqual(window.current_page(), page)
 
+    def test_a_transcript_saved_elsewhere_names_that_folder(self):
+        window = self.window(self.config())
+        window.file_result_source = str(self.path("Podcast") / "episode.m4a")
+        window.file_output.setPlainText("Hello")
+        other = self.path("Notes")
+        other.mkdir()
+        with mock.patch.object(settings_ui.QFileDialog, "getSaveFileName",
+                               return_value=(str(other / "episode.txt"), "")):
+            window._save_transcript()
+        self.assertEqual(window.file_saved.text(), "Saved in Notes.")
+
     def test_written_files_are_said_with_their_folder(self):
         window = self.window(self.config())
         folder = self.path("Podcast")
@@ -3833,6 +3844,10 @@ class Round6(Settings):
         self.assertEqual((plain.word.text(), plain.heard.text()), ("Kubernetes", ""))
         # Opened and saved, a record stays exactly as it was stored.
         self.assertEqual(dialog("PR", "PR").record(), ("PR", "PR"))
+        blank = dialog()
+        blank.word.setText("  ")
+        blank.heard.setText("klod")
+        self.assertEqual(blank.record(), ("klod", ""))
 
     def test_a_length_of_time_is_said_in_minutes(self):
         box = widgets.DurationBox()
@@ -3858,6 +3873,31 @@ class Round6(Settings):
         box.setValue(90)
         self.assertEqual(box.text(), "1 dk 30 sn")
         self.assertEqual(box.valueFromText("2 dk 5 sn"), 125)
+        self.assertEqual(box.valueFromText("1 dk 30"), 90)
+        self.assertEqual(box.valueFromText("1,5 dakika"), 90)
+
+    def test_a_length_of_time_typed_another_way_is_read_as_meant(self):
+        box = widgets.DurationBox()
+        self.addCleanup(box.deleteLater)
+        box.setRange(10, 3600)
+        box.setValue(300)
+        for typed, seconds in (("1 min 30", 90), ("1.5", 90), ("1.5 min", 90), ("0.5", 30),
+                               ("2 minutes", 120), ("30 sec", 30), ("5 30", 330)):
+            self.assertEqual(box.validate(typed, 0)[0], QValidator.State.Acceptable, typed)
+            self.assertEqual(box.valueFromText(typed), seconds, typed)
+        for typed in ("1 min 2 min", "30 s 1 min", "1 min 30 s 5", "9" * 5000):
+            self.assertEqual(box.validate(typed, 0)[0], QValidator.State.Intermediate, typed[:20])
+            self.assertEqual(box.valueFromText(typed), 300, typed[:20])
+
+    def test_a_stack_of_sections_is_never_a_window_of_its_own(self):
+        parts = [settings_ui.QLabel(word) for word in ("one", "two", "three")]
+        columns = widgets.Columns([(parts[0], parts[1:])])
+        self.addCleanup(columns.deleteLater)
+        for stack in columns._stacks:
+            self.assertIs(stack.parentWidget(), columns)
+        for wide in (True, False, True):
+            columns._arrange(wide)
+        self.assertEqual(columns._stacks[0].layout().count(), 2)
 
     def test_a_long_file_name_keeps_its_extension(self):
         name = widgets.FileName("a-very-long-interview-recording-name-03.m4a")

@@ -1761,6 +1761,8 @@ TR = {
     "Share this code with nobody: it holds your API keys.":
         "Bu kodu kimseyle paylaşma, API anahtarlarını taşır.",
     "The text was saved next to the file.": "Metin, dosyanın yanına kaydedildi.",
+    "Saved in {folder}.": "{folder} klasörüne kaydedildi.",
+    "Unrestricted": "Sınırsız",
     "Change…": "Değiştir…",
     "Say for example: “Write a short invitation to Thursday's meeting.”":
         "Örneğin şöyle de: “Perşembe toplantısı için kısa bir davet yaz.”",

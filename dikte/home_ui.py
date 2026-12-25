@@ -1216,6 +1216,8 @@ class HomeWindow(QWidget):
         self.ask_cancel = _pill("trash", t("Discard"), self._cancel_ask, danger=True)
         for button in (self.ask_pause, self.ask_cancel):
             button.setProperty("plain", True)
+            # Three words in a row have to fit the smallest window's card.
+            button.setFixedWidth(button.width() - 10)
         # A running request is stopped, not thrown away. Its button takes the
         # place and the size of the one it replaces, so nothing in the row
         # moves while the answer is on its way.
@@ -2008,9 +2010,13 @@ class HomeWindow(QWidget):
             state = max(line.horizontalAdvance(words) for words in (
                 self.capture_status.text(), t("Transcribing…") + "  " + t("{seconds} s", seconds=99)))
             room = (self.capture_row.width() - state) // 2 - widgets.GROUP_GAP
-            up = room >= CHIP_MIN
+            # Start over has the other end of the line, and its room is kept
+            # while nothing records, so the chip's words do not change either.
+            other = self.restart_button.sizeHint().width()
+            up = room >= max(CHIP_MIN, other)
             place = "corner" if corner else "state" if up else "over"
-            room = room if place == "state" else self.capture_row.width()
+            if place != "state":
+                room = self.capture_row.width() - other - widgets.GROUP_GAP
             metrics = chip.fontMetrics()
             room -= chip.sizeHint().width() - metrics.horizontalAdvance(chip.text())
             label = t("Profile: {profile}", profile=self._chip_words)
@@ -2324,10 +2330,17 @@ class HomeWindow(QWidget):
             short = t("CLI rules")
         else:
             short = t("Chat only")
+        # What may do anything must not lose its meaning to a cut word, nor
+        # stand under a shield.
+        free = (provider == "claude" and conf["assistant_permission_mode"] == "bypassPermissions"
+                or provider == "codex" and conf["assistant_codex_sandbox"] == "danger-full-access")
+        small = self._chip_room() < 100
+        if free and small:
+            short = t("Unrestricted")
         shortcut = conf["assistant_shortcut"]
         # Bound methods, not lambdas: the row compares its chips to skip
         # rebuilding them on every refresh.
-        chips = [("shield", short if self._chip_room() < 100
+        chips = [("warning" if free else "shield", short if small
                   else t("Permission: {permission}", permission=short),
                   t("Permissions: {permission}", permission=permission), self._change_assistant),
                  ("keyboard", shortcut or t("Assign shortcut"),

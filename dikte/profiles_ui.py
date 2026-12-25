@@ -196,7 +196,7 @@ class EntryDialog(QDialog):
             return self._given
         if heard.strip() and word.strip():
             return heard, word
-        return word or heard, ""
+        return (word if word.strip() else heard), ""
 
 
 class _Heads(QWidget):

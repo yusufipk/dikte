@@ -5169,12 +5169,14 @@ class SettingsWindow(QDialog):
         self.file_progress.setRange(0, total)
         self.file_progress.setValue(done)
 
-    def _file_kept(self, folder, detail):
-        """The files are written beside the original, in `folder`; `detail`
-        names them in the tooltip."""
+    def _file_kept(self, folder, detail, beside=True):
+        """The files are written in `folder`: `beside` the original, or where
+        Save as… put them. `detail` names them in the tooltip."""
         self._file_say("")
         self.file_folder = folder
-        self.file_saved.set(t("The text was saved next to the file."), f"{detail}\n{folder}")
+        name = os.path.basename(folder.rstrip("\\/")) or folder
+        self.file_saved.set(t("The text was saved next to the file.") if beside
+                            else t("Saved in {folder}.", folder=name), f"{detail}\n{folder}")
 
     def _on_file_progress(self, message):
         # Beside the original (filetranscribe.autosave_transcript). A part of
@@ -5238,7 +5240,9 @@ class SettingsWindow(QDialog):
         try:
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(text)
-            self._file_kept(os.path.dirname(path), t("Saved: {path}", path=path))
+            kept = os.path.dirname(path)
+            self._file_kept(kept, t("Saved: {path}", path=path), beside=bool(source)
+                            and os.path.realpath(kept) == os.path.realpath(os.path.dirname(source)))
         except OSError as exc:
             self._file_say(t("Failed: {error}", error=exc))
 

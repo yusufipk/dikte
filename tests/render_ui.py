@@ -339,6 +339,14 @@ def empty_screens(app):
         app.home.show_mode(mode)
         yield f"{mode}-empty", app.home, HOME
         yield f"{mode}-empty-wide", app.home, DESKTOP
+    app.home.show_mode("ask")
+    app.conf["assistant_permission_mode"] = "bypassPermissions"
+    yield "ask-unrestricted", app.home, HOME
+    yield "ask-unrestricted-narrow", app.home, NARROW
+    app.conf["assistant_permission_mode"] = "auto"
+    app.controller.ask_state, app.controller.recording = "recording", True
+    yield "ask-recording-empty-narrow", app.home, NARROW
+    app.controller.ask_state, app.controller.recording = "idle", False
     app.home._set_up()
     yield "dictation-invite", app.home, HOME
     with mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value=""):

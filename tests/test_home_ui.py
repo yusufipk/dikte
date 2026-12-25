@@ -6,7 +6,7 @@ import os
 from types import SimpleNamespace
 from unittest import mock
 
-from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtCore import QPoint, QRect, Qt
 from PyQt6.QtGui import QFont, QFontMetrics
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
@@ -787,6 +787,22 @@ class Round6(HomeFixture):
         self.window._use_profile("")
         self.assertEqual(self.conf["profile_override"], "")
         self.assertEqual(chip.text(), "Profile: Default")
+
+    def test_a_long_profile_name_leaves_start_over_its_room(self):
+        self.conf["profiles"] = [{"name": "Weekly newsletter for the whole team " * 3}]
+        self.conf["profile_override"] = self.conf["profiles"][0]["name"]
+        self.controller.state, self.controller.recording = "recording", True
+        for width in (440, 640, 900, 1440):
+            self.window.resize(width, 700)
+            self.window.refresh()
+            self.settle()
+            self.window._place_profile_chip()
+            self.settle()
+            chip, again = self.window.profile_chip, self.window.restart_button
+            self.assertTrue(chip.isVisible() and again.isVisible())
+            spots = [QRect(part.mapTo(self.window, QPoint(0, 0)), part.size())
+                     for part in (chip, again)]
+            self.assertFalse(spots[0].intersects(spots[1]), (width, spots))
 
     def test_no_profiles_no_chip(self):
         self.window.refresh()
@@ -2026,6 +2042,35 @@ class AssistantLayout(HomeFixture):
         self.assertLessEqual(row.minimumSizeHint().width(), 440 - 2 * home_ui.MARGIN)
         for chip in row.chips:
             self.assertTrue(chip.property("opens"))
+
+    def test_the_recording_buttons_fit_the_narrowest_empty_card(self):
+        self.controller.ask_state, self.controller.recording = "recording", True
+        self.window.resize(440, 580)
+        self.window.show_mode("ask")
+        self.window.refresh()
+        self.settle()
+        page = self.window.mode_pages["ask"]
+        self.assertEqual(self.window.ask_pane.objectName(), "card")
+        self.assertLessEqual(page.widget().minimumSizeHint().width(), page.viewport().width())
+        for button in (self.window.ask_pause, self.window.ask_cancel):
+            self.assertGreaterEqual(button.width(), button.sizeHint().width())
+
+    def test_an_unrestricted_assistant_is_never_shown_as_guarded(self):
+        self.conf["assistant_provider"] = "codex"
+        self.window.show_mode("ask")
+        i18n.set_language("tr")
+        self.addCleanup(i18n.set_language, "en")
+        for sandbox, glyph, words in (("danger-full-access", "warning", "Sınırsız"),
+                                      ("read-only", "shield", "Yalnızca okusun")):
+            self.conf["assistant_codex_sandbox"] = sandbox
+            self.window.resize(440, 580)
+            self.settle()
+            self.window.refresh()
+            chip = self.window.ask_scope.chips[0]
+            self.assertEqual(self.window.ask_scope._spec[0][0][0], glyph)
+            self.assertEqual(chip.full, words)
+            if glyph == "warning":
+                self.assertEqual(chip.text(), words)  # nothing cut off
 
     def test_an_empty_conversation_is_a_card_like_every_empty_tab(self):
         self.window.show_mode("ask")

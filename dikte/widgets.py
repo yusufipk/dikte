@@ -212,7 +212,6 @@ def _draw(painter, name, color):
         path.lineTo(4.5, 6)
         path.closeSubpath()
         p.drawPath(path)
-        p.drawPolyline(QPointF(8.8, 12), QPointF(11.2, 14.4), QPointF(15.4, 9.8))
     elif name == "edit":
         path = QPainterPath(QPointF(5, 19))
         path.lineTo(5.6, 15.4)
@@ -1263,7 +1262,8 @@ class Columns(_Responsive):
     def _cell(self, item):
         if not isinstance(item, (list, tuple)):
             return item
-        cell = QWidget()
+        # A child from the start: shown without a parent it would be a window.
+        cell = QWidget(self)
         column = QVBoxLayout(cell)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
@@ -2836,9 +2836,14 @@ class FieldRow(QWidget):
 class DurationBox(QSpinBox):
     """Seconds, said the way a person would: "5 min", "1 min 30 s", "45 s".
     The arrows go by whole minutes from a minute up and by quarters of one
-    under it. A number typed without a unit is minutes, as the box shows it."""
+    under it. A number typed without a unit is minutes, as the box shows it,
+    and seconds after minutes: "1 min 30" is a minute and a half, as is "1.5"."""
 
-    PART = re.compile(r"\s*(\d+)\s*([^\W\d_]*)\.?\s*")
+    # No more digits than any length of time needs, so a pasted wall of them
+    # is refused instead of being worked out.
+    PART = re.compile(r"\s*(\d{1,6}(?:[.,]\d{1,3})?)(?!\d)\s*([^\W\d_]*)\.?\s*")
+    MINUTES = {"m", "min", "mins", "minute", "minutes", "dk", "dakika"}
+    SECONDS = {"s", "sec", "secs", "second", "seconds", "sn", "saniye"}
 
     def textFromValue(self, value):
         minutes, seconds = divmod(value, 60)
@@ -2848,19 +2853,20 @@ class DurationBox(QSpinBox):
 
     def _seconds(self, text):
         """The seconds `text` says, or None where it says nothing yet."""
-        minute = t("{minutes} min", minutes="").strip().casefold()
-        second = t("{seconds} s", seconds="").strip().casefold()
-        total, at = 0, 0
+        total, at, said = 0, 0, ""
         while at < len(text):
             part = self.PART.match(text, at)
             if part is None:
                 return None
-            unit = part.group(2).casefold()
-            if unit and not minute.startswith(unit) and not second.startswith(unit):
+            unit = part.group(2).casefold() or ("s" if said else "m")
+            size = 60 if unit in self.MINUTES else 1 if unit in self.SECONDS else 0
+            # Minutes, then seconds, each once.
+            if not size or said == "seconds" or (said and size == 60):
                 return None
-            total += int(part.group(1)) * (1 if unit and second.startswith(unit) else 60)
+            said = "minutes" if size == 60 else "seconds"
+            total += float(part.group(1).replace(",", ".")) * size
             at = part.end()
-        return total if text.strip() else None
+        return round(total) if said else None
 
     def valueFromText(self, text):
         seconds = self._seconds(text)
