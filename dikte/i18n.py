@@ -137,7 +137,7 @@ TR = {
     'Settings category': 'Ayar kategorisi',
     'Apply changes': 'Değişiklikleri uygula',
     'Discard changes': 'Değişikliklerden vazgeç',
-    'Unsaved changes': 'Kaydedilmedi',
+    'Unsaved changes': 'Kaydedilmemiş değişiklik var',
     'Dictionary': 'Sözlük',
     'File': 'Dosya',
 
@@ -604,13 +604,13 @@ TR = {
     "Reload": "Yenile",
     "{ts}  ({duration} s)": "{ts}  ({duration} sn)",
     "Keep at most": "En fazla",
-    " entries": " kayıt",
+    " entries": " metin",
     "no limit": "sınırsız",
     "Once the history passes this many entries, the oldest one is dropped "
     "every time a new one arrives. Set it to 0 to keep everything.":
-        "Geçmiş bu sayıyı aştıktan sonra, her yeni kayıt geldiğinde en eski kayıt "
+        "Geçmiş bu sayıyı aştıktan sonra, her yeni metinde en eskisi "
         "silinir. Hepsini tutmak için 0 yaz.",
-    "Delete the {count} selected entries?": "Seçili {count} kayıt silinsin mi?",
+    "Delete the {count} selected entries?": "Seçili {count} metin silinsin mi?",
     "Retry": "Tekrar dene",
     "Transcribe the kept recording of a failed dictation again. The "
     "text goes to the clipboard.":
@@ -835,7 +835,6 @@ TR = {
     # --- settings: meeting --------------------------------------------------
     "Minutes": "Tutanaklar",
     "Thinking level (this machine)": "Düşünme düzeyi (bu bilgisayar)",
-    "Sound": "Ses",
     "Same as dictation": "Diktedekiyle aynı",
     "This computer's sound output": "Bilgisayarın ses çıkışı",
     "The other participants": "Karşı tarafın sesi",
@@ -985,7 +984,7 @@ TR = {
     "Downloading: {done} of {total}{share}": "İndiriliyor: {done} / {total}{share}",
     "Download stopped.": "İndirme durduruldu.",
     "Nothing downloaded yet.": "Henüz bir şey indirilmedi.",
-    "{name} has not been downloaded yet.": "{name} henüz indirilmedi.",
+    "Not downloaded yet.": "Henüz indirilmedi.",
     "{name} is here, but the program above is not. Download it first.":
         "{name} burada, ama yukarıdaki program değil. Önce onu indir.",
     "{name} is not on this machine and this publisher does not offer it. "
@@ -1287,10 +1286,7 @@ TR = {
     "The translation is made after the recording, by the cleanup model, before the text is pasted. It is not live. If it fails, the original transcript is copied and nothing is pasted.": "Çeviri kayıt bittikten sonra, metin yapıştırılmadan önce temizleme modeli tarafından yapılır. Canlı değildir. Başarısız olursa orijinal metin kopyalanır ve hiçbir şey yapıştırılmaz.",
     "Profile for every dictation": "Bütün diktelerde kullanılacak profil",
     "Automatic, by the program in front": "Otomatik, öndeki programa göre",
-    "Find the program name": "Program adını bul",
-    "Switch to the program within three seconds; its name is shown here, ready to be listed in a profile.": "Üç saniye içinde programa geç; adı burada, bir profile yazılmaya hazır halde görünür.",
-    "Switch to the program now…": "Şimdi programa geç…",
-    "In front: {name}": "Öndeki: {name}",
+    "Counts down three seconds: switch to the program in the meantime, and it is added here.": "Üç saniye geri sayar: bu sırada programa geç, adı buraya eklenir.",
     "The program in front could not be found out.": "Öndeki program bulunamadı.",
     "On GNOME, per-application profiles need the “Window Calls” GNOME Shell extension installed.": "GNOME'da uygulamaya göre profiller için “Window Calls” GNOME Shell eklentisi kurulu olmalı.",
     "On KDE Plasma under Wayland, per-application profiles need kdotool installed.": "Wayland altındaki KDE Plasma'da uygulamaya göre profiller için kdotool kurulu olmalı.",
@@ -1303,7 +1299,7 @@ TR = {
     "A profile needs a name of its own.": "Profilin kendine ait bir adı olmalı.",
     "Programs": "Programlar",
     "e.g. thunderbird, outlook": "örn. thunderbird, outlook",
-    "Program names, separated by commas, the way Find the program name shows them. A browser counts as one program whatever site is open in it.": "Program adları, virgülle ayrılmış ve Program adını bul'un gösterdiği gibi. Tarayıcı, içinde hangi site açık olursa olsun tek bir program sayılır.",
+    "The program's name as the system knows it; “From an open program…” finds it. A browser counts as one program whatever site is open in it.": "Programın sistemdeki adı; “Açık programdan al…” onu bulur. Tarayıcı, içinde hangi site açık olursa olsun tek bir program sayılır.",
     "Formality": "Resmiyet",
     "Sentences": "Cümleler",
     "Punctuation": "Noktalama",
@@ -1422,8 +1418,11 @@ TR = {
     "Shortcut: {shortcut}": "Kısayol: {shortcut}",
     "Permissions: {permission}": "İzinler: {permission}",
     "Working directory: {directory}": "Çalışma klasörü: {directory}",
-    "Find…": "Bul…",
-    "From tab…": "Sekmeden…",
+    "From an open program…": "Açık programdan al…",
+    "From an open tab…": "Açık sekmeden al…",
+    "Add the program": "Programı ekle",
+    "Add the site": "Siteyi ekle",
+    "Switch to the program… {seconds}": "Programa geç… {seconds}",
     "Answers questions; runs no commands.": "Soruları yanıtlar; komut çalıştırmaz.",
     "A plain question and a plain answer, over the {service} key you already "
     "have. It runs no commands, opens no files and reaches none of your "
@@ -1531,9 +1530,10 @@ TR = {
     "Original": "Orijinal",
     "Cleanup instructions": "Temizleme talimatları",
     "All profiles": "Bütün profiller",
-    "Apply profile styles": "Profil üsluplarını uygula",
+    "Write in the style of the profile": "Yazım üslubunu profile göre değiştir",
     "Match by program": "Programa göre eşleştir",
-    "Apply profile translations": "Profil çevirilerini uygula",
+    "Translate where the profile says so": "Profilde seçilen dile çevir",
+    "Choice": "Seçim",
     "Where the {name} profile is used": "{name} profili nerede kullanılsın",
     "Use learned styles": "Öğrenilen üslubu kullan",
     "Default (automatic unavailable)": "Varsayılan (otomatik kullanılamıyor)",
@@ -1544,7 +1544,7 @@ TR = {
     "Remove sentences the model makes up when nobody speaks":
         "Konuşma yokken modelin uydurduğu cümleleri sil",
     "Just now": "Az önce",
-    "Recent": "Son kayıtlar",
+    "Recent": "Önceki metinler",
     "Show all": "Tümünü göster",
     "Open in History": "Geçmişte aç",
     "{shortcut} and this button copy the text.": "{shortcut} ve bu düğme metni kopyalar.",
@@ -1554,7 +1554,6 @@ TR = {
     "Conversation": "Sohbet",
     "You asked: {question}": "Sorun: {question}",
     "Copy this reply": "Bu yanıtı kopyala",
-    "System audio": "Sistem sesi",
     "{when} meeting": "{when} toplantısı",
     "New conversation": "Yeni sohbete geç",
     "No sound from either side. Check the sources in Settings.":
@@ -1570,7 +1569,8 @@ TR = {
         "Hazır. Herhangi bir programda {shortcut} tuşlarına bas ve konuşmaya başla.",
     "Transcribe the kept recording again.": "Saklanan kaydı yeniden yazıya çevir.",
     "The recording is gone; dictate it again.": "Kayıt yok; yeniden dikte et.",
-    "Recording now": "Şu an kaydediliyor",
+    "Recording now": "Kaydediliyor",
+    "No sound": "Ses gelmiyor",
     "Transcription failed. {reason}": "Yazıya çevrilemedi. {reason}",
     "{model} (default)": "{model} (varsayılan)",
     "Assistant request failed": "Asistan isteği başarısız oldu",
@@ -1647,7 +1647,7 @@ TR = {
     "Clean up with {service}": "{service} ile temizle",
     "Install now": "Şimdi kur",
     "Works after you log in again.": "Yeniden oturum açınca çalışır.",
-    "No recordings yet.": "Henüz kayıt yok.",
+    "Nothing here yet.": "Henüz metin yok.",
     "No results for “{text}”.": "“{text}” için sonuç yok.",
     "Clear search": "Aramayı temizle",
     "No meetings yet.": "Henüz toplantı yok.",
@@ -1678,10 +1678,10 @@ TR = {
         "Kopyalamadan önce düzenle. Enter kopyalar, Shift+Enter yeni satır açar.",
     "Revert": "Geri al",
     "Put the transcript back": "Metni ilk haline döndür",
-    "Selected entry": "Seçili kayıt",
-    "Select an entry to read it.": "Okumak için bir kayıt seç.",
-    "Copy the whole entry": "Kaydın tamamını kopyala",
-    "{count} entries": "{count} kayıt",
+    "Selected entry": "Seçili metin",
+    "Select an entry to read it.": "Okumak için bir metin seç.",
+    "Copy the whole entry": "Metnin tamamını kopyala",
+    "{count} entries": "{count} metin",
     "Fast; needs a key you get from the service.":
         "Hızlıdır, sağlayıcıdan alacağın bir anahtar ister.",
     "Cleanup can be set up on this computer later, in Settings.":
@@ -1742,6 +1742,11 @@ TR = {
     "Not installed yet.": "Henüz kurulmadı.",
     "Opens the Shortcuts page.": "Kısayollar sayfasını açar.",
     "Installed": "Kurulu",
+    "Minutes instructions": "Tutanak talimatları",
+    "Stops here. The recording is kept, so the minutes can be written later.":
+        "Burada durur. Ses kaydı saklanır, tutanak sonra da yazılabilir.",
+    "The minutes being written have to finish first.":
+        "Önce yazılmakta olan tutanağın bitmesi gerekiyor.",
     "Profile": "Profil",
     "Press the combination, pick one from the list or type it.":
         "Kombinasyona bas, listeden seç ya da yaz.",
@@ -1769,8 +1774,8 @@ TR = {
     "The text was saved next to the file.": "Metin, dosyanın yanına kaydedildi.",
     "Saved in {folder}.": "{folder} klasörüne kaydedildi.",
     "Change…": "Değiştir…",
-    "Say for example: “Write a short invitation to Thursday's meeting.”":
-        "Örneğin şöyle de: “Perşembe toplantısı için kısa bir davet yaz.”",
+    "Say for example:\n“Write a short invitation to Thursday's meeting.”":
+        "Örneğin şöyle de:\n“Perşembe toplantısı için kısa bir davet yaz.”",
     "KWin only reads shortcut settings at startup, so a shortcut installed here works after you log in again.":
         "KWin kısayol ayarlarını yalnızca açılışta okur, bu yüzden burada kurulan kısayol yeniden oturum açınca çalışır.",
     "Timeout": "Zaman aşımı",

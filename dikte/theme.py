@@ -103,6 +103,7 @@ QDialog, QWidget#home, QScrollArea, QScrollArea > QWidget > QWidget {
 QLabel { background: transparent; }
 QLabel#brand { font-size: {+6}; font-weight: 700; }
 QLabel#heading { font-size: {+6}; font-weight: 500; }
+QLabel#heading[role="warn"] { color: @warn; }
 QLabel#pagetitle { font-size: {+4}; font-weight: 600; }
 QLabel#muted, QLabel#footer { color: @muted; }
 QLabel#footer { padding: 4px 0; }
@@ -185,10 +186,16 @@ QPushButton#mode:checked {
     background: @selected_tab; color: @text; border-color: @card_edge; font-weight: 600;
 }
 QPushButton#mode:focus { border: 2px solid @accent; }
-QPushButton#settings { padding: 0; min-height: 30px; min-width: 32px; }
+/* Beside the tabs: their height, their corners and their edge. */
+QPushButton#settings {
+    background: @track; border-color: @card_edge; border-radius: 10px;
+    padding: 0; min-height: 30px; min-width: 32px;
+}
+QPushButton#settings:hover { background: @hover; }
+QPushButton#settings:focus { border: 2px solid @accent; }
 QToolButton#disclosure {
     background: transparent; border: none; border-radius: 5px;
-    padding: 5px 7px 5px 0; text-align: left; min-height: 20px;
+    padding: 2px 7px 2px 0; text-align: left; min-height: 20px;
 }
 QToolButton#disclosure:hover { background: @hover; }
 QToolButton#disclosure:focus { border: 1px solid @accent; }
@@ -209,7 +216,7 @@ QLineEdit, QPlainTextEdit, QTextBrowser, QComboBox { placeholder-text-color: @mu
 QLineEdit:disabled, QPlainTextEdit:disabled { placeholder-text-color: @disabled_text; }
 QLineEdit:disabled, QPlainTextEdit:disabled, QListWidget:disabled,
 QComboBox:disabled, QSpinBox:disabled {
-    color: @disabled_text; background: @disabled_bg;
+    color: @disabled_text; background: @disabled_bg; border-color: @border;
 }
 /* Two more than a line edit's: its text keeps a margin of its own. */
 QComboBox { padding-left: 9px; padding-right: 28px; min-height: 18px; }
@@ -220,7 +227,9 @@ QComboBox::drop-down {
     width: 26px; border: none; background: transparent;
 }
 QComboBox::down-arrow { image: url("__ICONS__/chevron-down@icon_suffix.svg"); width: 12px; height: 12px; }
-QSpinBox { padding: 4px 20px 3px 0; min-height: 18px; }
+/* Nothing drops down from a greyed-out one. */
+QComboBox::down-arrow:disabled { image: none; }
+QSpinBox { padding: 3px 20px 4px 0; min-height: 18px; }
 QSpinBox > QLineEdit { border: none; background: transparent; padding: 0; }
 QSpinBox::up-button, QSpinBox::down-button {
     subcontrol-origin: border; width: 20px; border: none; background: transparent;
@@ -265,8 +274,14 @@ QTableCornerButton::section { background: @base; border: none; }
 QTabWidget::pane { border: none; }
 QTabBar::tab { background: @surface; padding: 10px; }
 QTabBar::tab:selected { background: @border; }
-QMenu { background: @surface; color: @text; border: 1px solid @border; }
+QMenu { background: @surface; color: @text; border: 1px solid @border; padding: 4px; }
+/* Only where the window under it lets the corners show through (widgets.Menu). */
+QMenu[round="true"] { border-radius: 10px; }
+QMenu::item { padding: 7px 14px 7px 10px; border-radius: 6px; }
 QMenu::item:selected { background: @border; }
+QMenu::item:disabled { color: @disabled_text; background: transparent; }
+QMenu::icon { padding-left: 8px; }
+QMenu::separator { height: 1px; background: @border; margin: 4px 6px; }
 QToolTip { background: @surface; color: @text; border: 1px solid @accent; }
 QListWidget#nav {
     background: transparent; border: none; padding: 0; outline: 0;

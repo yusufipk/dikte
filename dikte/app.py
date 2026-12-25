@@ -337,6 +337,7 @@ class Dikte:
         self.meetings.progress.connect(self._on_meeting_progress)
         self.meetings.finished.connect(self._on_meeting_finished)
         self.meetings.failed.connect(self._on_meeting_failed)
+        self.meetings.stopped.connect(self._on_meeting_stopped)
         self.evdev.triggered.connect(self._on_evdev)
         self.evdev.failed.connect(self._on_error)
 
@@ -1613,6 +1614,11 @@ class Dikte:
             QSystemTrayIcon.MessageIcon.Warning, 12000,
         )
 
+    def _on_meeting_stopped(self, base):
+        """The minutes were given up on; the Meeting tab offers them again."""
+        self._set_meeting_state(M_IDLE)
+        self._settle(MEETING, {"ok": False, "base": base, "error": "stopped"})
+
     def _on_meeting_error(self, message):
         """The recorder itself could not run."""
         self.meeting_ticker.stop()
@@ -2090,6 +2096,7 @@ class Dikte:
             (self.meetings.progress, old._on_minutes_progress),
             (self.meetings.finished, old._on_minutes_finished),
             (self.meetings.failed, old._on_minutes_failed),
+            (self.meetings.stopped, old._on_minutes_stopped),
         ):
             signal.disconnect(callback)
         if home is not None:

@@ -317,6 +317,77 @@ class Pipeline(DikteTest):
         self.run_pipeline()
         self.assertTrue(self.wav.exists())
 
+    def stop_during(self, step, entry=None, answer=None):
+        """Run the chain and press stop while `step` ("sound" or "minutes") is
+        being answered; `answer` is what still comes back, None for a request
+        that was cut. Returns the bases that were stopped."""
+        worker = meeting.MeetingPipeline(self.conf)
+        ended = {"stopped": [], "finished": [], "failed": []}
+        for name, seen in ended.items():
+            getattr(worker, name).connect(lambda base, *_, seen=seen: seen.append(base))
+
+        def stop(kind, usual):
+            def call(*args, aborter=None, **kwargs):
+                if kind != step:
+                    return usual
+                self.assertTrue(worker.stop())
+                self.assertTrue(worker.stopping)
+                self.assertTrue(aborter.aborted)
+                if isinstance(answer, Exception):
+                    raise answer
+                if answer is None:
+                    aborter.check()
+                return answer
+            return call
+
+        with mock.patch.object(meeting.MeetingPipeline, "busy", True), \
+                mock.patch.object(api, "transcribe_segments",
+                                  side_effect=stop("sound", [(0.0, 1.0, "hello")])), \
+                mock.patch.object(api, "cleanup", side_effect=stop("minutes", "# Kickoff")):
+            worker._work(entry or cfg.read_meetings()[0])
+        self.assertEqual((ended["finished"], ended["failed"]), ([], []))
+        return ended["stopped"]
+
+    def test_stopping_keeps_the_recording_and_writes_nothing(self):
+        for answer in (None, [(0.0, 1.0, "too late")], api.ApiError("connection lost")):
+            with self.subTest(answer=answer):
+                self.assertEqual(self.stop_during("sound", answer=answer), [self.base])
+                row = cfg.read_meetings()[0]
+                self.assertEqual((row["status"], row["error"]), ("recorded", ""))
+                self.assertTrue(self.wav.exists())
+                self.assertFalse(self.doc.exists())
+
+    def test_stopping_at_the_minutes_keeps_the_transcript_for_the_next_try(self):
+        self.conf["meeting_cleanup"] = False
+        for answer in (None, "# Too late", api.ApiError("connection lost")):
+            with self.subTest(answer=answer):
+                cfg.update_meeting(self.base, status="recorded")
+                self.assertEqual(self.stop_during("minutes", answer=answer), [self.base])
+                row = cfg.read_meetings()[0]
+                self.assertEqual((row["status"], row["error"], row["title"]),
+                                 ("transcribed", "", ""))
+                self.assertTrue(self.wav.exists())
+                text = self.doc.read_text(encoding="utf-8")
+                self.assertIn("hello", text)
+                self.assertNotIn("Too late", text)
+        done, _failures = self.run_pipeline()
+        self.assertEqual(done[0], (self.base, "Kickoff"))
+        self.assertEqual(cfg.read_meetings()[0]["status"], "done")
+
+    def test_a_stopped_second_try_is_no_longer_a_failure(self):
+        self.run_pipeline(cleanup_fails=True)
+        self.assertEqual(cfg.read_meetings()[0]["status"], "failed")
+        self.stop_during("sound")
+        self.assertEqual(cfg.read_meetings()[0]["status"], "recorded")
+
+    def test_minutes_already_being_written_are_not_stopped(self):
+        worker = meeting.MeetingPipeline(self.conf)
+        self.assertFalse(worker.stop())     # nothing runs
+        with mock.patch.object(meeting.MeetingPipeline, "busy", True):
+            worker._settle()
+            self.assertFalse(worker.stop())
+            self.assertFalse(worker.stopping)
+
     def test_a_failed_run_keeps_the_audio_whatever_the_setting_says(self):
         """It is the only copy of the meeting, and a retry starts from it."""
         _, failures = self.run_pipeline(cleanup_fails=True)

@@ -347,7 +347,8 @@ class WrappedLabel(QLabel):
         wrap = Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextWrapAnywhere
         box = QRect(0, 0, self.width(), 0)
         self.setMinimumHeight(
-            self.fontMetrics().boundingRect(box, wrap, self.text()).height())
+            self.fontMetrics().boundingRect(box, wrap, self.text()).height()
+            + self.contentsMargins().top())
 
 
 class WheelGuard(QObject):
@@ -740,6 +741,9 @@ class LocalModelBox(QGroupBox):
             memory_parts.append(t("{size} system", size=ggml.human_size(memory)))
         if memory_parts:
             parts.append(t("Memory: {memory}.", memory="; ".join(memory_parts)))
+        # A form sets a label that far down beside a field of several lines.
+        lower = round(self.machine_label.fontMetrics().height() * 3 / 8) if len(parts) > 1 else 0
+        self.machine_label.setContentsMargins(0, lower, 0, 0)
         self.machine_label.setText("\n".join(parts))
         self.machine_label.setToolTip("\n\n".join(part for part in (
             t("Graphics: {name}.", name=where) if where else "", self._machine_tip) if part))
@@ -1175,7 +1179,7 @@ class LocalModelBox(QGroupBox):
                                "publisher does not offer it. Choose another "
                                "model, or another publisher.", name=name))
         else:
-            self.status.setText(t("{name} has not been downloaded yet.", name=title))
+            self.status.setText(t("Not downloaded yet."))
 
 
 # Kept under its old name for the callers that import it from here.
@@ -1350,9 +1354,10 @@ class FailedMeeting(QWidget):
         row.addStretch(1)
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
-        column.addStretch(2)
+        # As high as EmptyState puts what it says, whose place this takes.
+        column.addStretch(1)
         column.addLayout(row)
-        column.addStretch(3)
+        column.addStretch(2)
 
     def set(self, said, detail, kept, settings_first):
         """The cause with its details in the tooltip, what is left, and
@@ -1536,6 +1541,8 @@ class SettingsWindow(QDialog):
         self.discard_button.clicked.connect(self._discard_changes)
         self.dirty_label = QLabel("")
         self.dirty_label.setObjectName("muted")
+        # On two lines beside the buttons of a small window.
+        self.dirty_label.setWordWrap(True)
         footer = QWidget()
         footer.setObjectName("footerbar")
         footer.setFixedHeight(FOOTER_HEIGHT)
@@ -1593,6 +1600,7 @@ class SettingsWindow(QDialog):
             self.meetings.progress.connect(self._on_minutes_progress)
             self.meetings.finished.connect(self._on_minutes_finished)
             self.meetings.failed.connect(self._on_minutes_failed)
+            self.meetings.stopped.connect(self._on_minutes_stopped)
         self._load()
         for button in self.findChildren(QPushButton):
             button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -1891,6 +1899,8 @@ class SettingsWindow(QDialog):
                                            max(0, begins + bar.width() - right), 0)
 
     def eventFilter(self, watched, event):
+        if watched is getattr(self, "file_options", None) and event.type() == QEvent.Type.Resize:
+            QTimer.singleShot(0, self._hold_file_card)
         if event.type() in (QEvent.Type.Move, QEvent.Type.Resize, QEvent.Type.Show):
             area = self.tabs.currentWidget()
             if isinstance(area, QScrollArea) and area.widget() is watched:
@@ -2031,6 +2041,7 @@ class SettingsWindow(QDialog):
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         area.setWidget(page)
         widgets.SteadyBar(area)
+        widgets.EdgeFades(area)
         for box in page.findChildren((QComboBox, QAbstractSpinBox)):
             # Focus by click or by tab, not by wheel. Qt hands the focus over
             # before it delivers the wheel, so a box left on the default policy
@@ -2236,7 +2247,8 @@ class SettingsWindow(QDialog):
             t("Scan it with Scan QR in the Android app to give the phone these "
               "providers, keys, models and dictionary."))
         self.phone_button.clicked.connect(self._show_phone_code)
-        form.addRow(t("Android app"), self._row(self.phone_button))
+        # At the right end, under the button of the row above.
+        form.addRow(t("Android app"), self._row(QWidget(), self.phone_button))
 
         # What stays of a dictation: its text, and the sound if wanted.
         kept, form = self._section(t("History"))
@@ -2661,7 +2673,7 @@ class SettingsWindow(QDialog):
         self.cleanup_model.setEditable(True)
         self.cleanup_model.addItems(CLEANUP_MODELS)
         self.refresh_models = widgets.GlyphButton("retry", t("Fetch model list"))
-        self.refresh_models.clicked.connect(self._load_models)
+        self.refresh_models.clicked.connect(lambda: self._load_models(self.models_label))
         self.cleanup_model_row = self._row(self.cleanup_model, self.refresh_models)
         orr_form.addRow(t("Model"), self.cleanup_model_row)
         # Let the model picker and its fetch button move below the label
@@ -2730,7 +2742,6 @@ class SettingsWindow(QDialog):
         llm_form.setVerticalSpacing(9)
         llm_form.setHorizontalSpacing(14)
         orr.subforms.append(llm_form)
-        llm_form.addRow("", self.local_llm_gpu)
         llm_form.addRow("", self.local_llm_preload)
         orr_form.addRow(self.local_llm_options)
         self.local_llm_state = WrappedLabel("")
@@ -2740,7 +2751,8 @@ class SettingsWindow(QDialog):
         # the two default to opposite things, and only the chosen one shows.
         self.cleanup_advanced, self.cleanup_advanced_form = self._advanced(
             orr, orr_form, (t("Thinking level"), self.cleanup_reasoning),
-            (t("Thinking level"), self.local_llm_reasoning), into=advanced)
+            (t("Thinking level"), self.local_llm_reasoning),
+            ("", self.local_llm_gpu), into=advanced)
         self.local_llm.stuck.connect(lambda: self.cleanup_advanced.set_expanded(True))
 
         # One box for both servers rather than a row inside each: what is being
@@ -3205,7 +3217,7 @@ class SettingsWindow(QDialog):
         box.setToolTip(box.itemData(0, Qt.ItemDataRole.ToolTipRole))
 
     def _meeting_tab(self):
-        sources, sources_form = self._section(t("Sound"))
+        sources, sources_form = self._section(t("Recording"))
         self.meeting_mic = QComboBox()
         self.meeting_mic.addItem(t("Same as dictation"), "")
         for name, desc in self._sources_once():
@@ -3240,6 +3252,24 @@ class SettingsWindow(QDialog):
             t("Through speakers your microphone hears the other side as well, "
               "and although a line that lands on both channels at once is "
               "dropped again, the repair is never as clean as not needing it.")))
+
+        self.meeting_language = QComboBox()
+        self.meeting_language.addItem(t("Same as dictation"), "")
+        for label, code in LANGUAGES:
+            self.meeting_language.addItem(t(label), code)
+        sources_form.addRow(t("Speech language"), self.meeting_language)
+        self.meeting_max_minutes = QSpinBox()
+        self.meeting_max_minutes.setRange(5, 600)
+        self.meeting_max_minutes.setSuffix(t(" min"))
+        sources_form.addRow(t("Longest meeting"), self.meeting_max_minutes)
+        self.meeting_keep_audio = QCheckBox(
+            t("Keep the recording after the minutes are written"))
+        self.meeting_keep_audio.setToolTip(t(
+            "A run that fails keeps its recording either way, so it can be tried "
+            "again from the Minutes tab. This is about the ones that worked."
+        ))
+        sources_form.addRow("", self.meeting_keep_audio)
+        self._shortcut_link(sources_form, "meeting", t("Shortcut"))
 
         people, people_form = self._section(t("Who is talking"))
         self.meeting_self_name = QLineEdit()
@@ -3302,7 +3332,16 @@ class SettingsWindow(QDialog):
         model_layout.setContentsMargins(0, 0, 0, 0)
         for combo in self._meeting_models.values():
             combo.setAccessibleName(t("Model"))
-            model_layout.addWidget(combo)
+        # The one list that can be fetched has the button for it, as under
+        # cleanup; the two boxes are filled together.
+        self.meeting_refresh = widgets.GlyphButton("retry", t("Fetch model list"))
+        self.meeting_refresh.clicked.connect(
+            lambda: self._load_models(self.meeting_models_label))
+        self.meeting_model_row = self._row(self.meeting_model, self.meeting_refresh)
+        for field in (self.meeting_model_row, self.meeting_claude_model, self.meeting_codex_model):
+            model_layout.addWidget(field)
+        self.meeting_models_label = widgets.StatusLine()
+        model_layout.addWidget(self.meeting_models_label)
         models_form.addRow(t("Provider"), self.meeting_provider)
         models_form.addRow(t("Model"), self.meeting_model_fields)
         self.meeting_form = models_form
@@ -3314,11 +3353,6 @@ class SettingsWindow(QDialog):
             "Unlike cleanup, this one is worth some thinking: it has to hold a "
             "whole meeting in its head and work out what was actually decided."
         ))
-        self.meeting_language = QComboBox()
-        self.meeting_language.addItem(t("Same as dictation"), "")
-        for label, code in LANGUAGES:
-            self.meeting_language.addItem(t(label), code)
-        models_form.addRow(t("Speech language"), self.meeting_language)
         self.meeting_cleanup = QCheckBox(t("Clean the transcript up first"))
         self.meeting_cleanup.setToolTip(t(
             "Runs the cleanup model over the transcript before the minutes are "
@@ -3331,30 +3365,18 @@ class SettingsWindow(QDialog):
         self.meeting_provider.currentIndexChanged.connect(self._meeting_provider_changed)
         self.meeting_prompt, editor = self._instructions(cfg.default_meeting_prompt)
         self.meeting_prompt.setToolTip(t("System instruction given to the minutes model."))
-        models_form.addRow(editor)
-
-        recording, recording_form = self._section(t("Recording"))
-        self.meeting_max_minutes = QSpinBox()
-        self.meeting_max_minutes.setRange(5, 600)
-        self.meeting_max_minutes.setSuffix(t(" min"))
-        recording_form.addRow(t("Longest meeting"), self.meeting_max_minutes)
-        self.meeting_keep_audio = QCheckBox(
-            t("Keep the recording after the minutes are written"))
-        self.meeting_keep_audio.setToolTip(t(
-            "A run that fails keeps its recording either way, so it can be tried "
-            "again from the Minutes tab. This is about the ones that worked."
-        ))
-        recording_form.addRow("", self.meeting_keep_audio)
-        self._shortcut_link(recording_form, "meeting", t("Shortcut"))
-        # Wide: paired by height, sound beside the recording limits and the
-        # people beside the minutes. Narrow: the order the page always had.
-        return self._two_columns([(sources, recording), (people, models)],
-                                 order=[sources, people, models, recording])
+        # In a card of their own, as those of cleanup and the assistant are.
+        instructions, instructions_form = self._section(t("Minutes instructions"))
+        instructions_form.addRow(editor)
+        return self._two_columns([(sources, people), (models, instructions)],
+                                 order=[sources, people, models, instructions])
 
     def _meeting_provider_changed(self):
         provider = self.meeting_provider.currentData()
         for name, combo in self._meeting_models.items():
             combo.setVisible(provider == name)
+        self.meeting_model_row.setVisible(provider == "openrouter")
+        self.meeting_models_label.set()
         self.meeting_form.setRowVisible(self.meeting_model_fields,
                                         provider in self._meeting_models)
         self.meeting_advanced.setVisible(provider != "local")
@@ -3375,7 +3397,7 @@ class SettingsWindow(QDialog):
         more.setToolTip(t("More"))
         more.setAccessibleName(t("More"))
         more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        menu = QMenu(more)
+        menu = widgets.Menu(more, button=more)
         actions = {}
         for label, handler in actions_list:
             if label is None:
@@ -3392,6 +3414,7 @@ class SettingsWindow(QDialog):
         """Another button for `more`'s menu, for a place `more` is not in."""
         twin = self._more_button([])
         twin.setMenu(more.menu())
+        more.menu().buttons.append(twin)
         return twin
 
     def _minutes_tab(self):
@@ -3477,7 +3500,9 @@ class SettingsWindow(QDialog):
         # The one being written up now.
         self.minutes_working = widgets.EmptyState(
             "history", t("You can close this window; the minutes will show up here."),
-            framed=False)
+            action=t("Cancel"), callback=self._stop_minutes, framed=False)
+        self.minutes_working.button.setToolTip(
+            t("Stops here. The recording is kept, so the minutes can be written later."))
         self.minutes_reader.addWidget(self.minutes_working)
         # Why the last try failed, over the transcript it left.
         self.minutes_notice = widgets.StatusLine()
@@ -3491,13 +3516,14 @@ class SettingsWindow(QDialog):
         rule.setObjectName("rule")
         self.minutes_rule = widgets.under(rule)
         widgets.card_add(reader.layout(), self.minutes_rule, index=2)
+        widgets.EdgeFades(self.minutes_view, "surface")
         # Stacked, the list opens three rows tall, or as tall as the few it
         # has, and the minutes, which are what this page is read for, take the
         # rest. The handle still lets it grow. While the meeting going on is
         # the one picked, its own row is all of the list there is to see.
         self.minutes_split = widgets.Split(self.minutes_list, reader, side=300,
                                            threshold=820, splitter=True, name="minutes",
-                                           share=0.0, min_rows=3, second_min=240)
+                                           share=0.0, min_rows=3, second_min=270)
         # The home window gives it its button.
         self.minutes_empty = widgets.EmptyState("meeting", t("No meetings yet."))
         self.minutes_stack = QStackedWidget()
@@ -3615,6 +3641,7 @@ class SettingsWindow(QDialog):
         self.file_output.setAccessibleName(t("Transcript"))
         self.file_output.setMinimumHeight(100)
         widgets.cap_reading(self.file_output)
+        widgets.EdgeFades(self.file_output, "surface")
 
         copy = self.file_copy = QPushButton(t("Copy"))
         copy.clicked.connect(
@@ -3622,7 +3649,7 @@ class SettingsWindow(QDialog):
         )
         # The run saved both already, so another place for them is one button.
         save = self.file_save = QPushButton(t("Save as…"))
-        kinds = QMenu(save)
+        kinds = widgets.Menu(save, button=save)
         kinds.setToolTipsVisible(True)
         self.file_save_txt = kinds.addAction(t("Text (.txt)"), self._save_transcript)
         # There only when the run gave segment times to make subtitles from.
@@ -3647,6 +3674,9 @@ class SettingsWindow(QDialog):
         self.file_transcript = self._card((self.file_output, 1), self.file_result_bar)
         self.file_split = widgets.Split(self._card(options), self.file_transcript, side=360,
                                         threshold=820, fit_first=True)
+        # Room under the card, for it to keep its place (_hold_file_card).
+        self.file_split.box.addStretch(0)
+        self.file_options.installEventFilter(self)
         self.file_column = outer
         outer.addStretch(0)
         outer.addWidget(self.file_split, 0)
@@ -3676,6 +3706,22 @@ class SettingsWindow(QDialog):
         self.file_transcript.setVisible(shown)
         self.file_column.setStretch(1, int(shown))
         widgets.stand_high(self.file_column, not shown)
+        self._hold_file_card()
+
+    def _hold_file_card(self):
+        """Until there is text the card stands where the one that asks for a
+        file stood: it is shorter with a file in it, and its top edge would
+        otherwise move down under the pointer."""
+        card, options = self.file_split.first, self.file_options
+        height = 0
+        if self.file_transcript.isHidden():
+            margins = card.layout().contentsMargins()
+            column = options.parentWidget().layout()
+            height = (margins.top() + self.file_drop.TALL + 4 + column.spacing()
+                      + options.layout().heightForWidth(options.width()) + column.spacing()
+                      + 6 + self.file_run.sizeHint().height() + margins.bottom())
+        if self.file_split.minimumHeight() != height:
+            self.file_split.setMinimumHeight(height)
 
     def _set_srt(self, available):
         """Offer the subtitles only when the transcript has times to give them."""
@@ -3862,7 +3908,7 @@ class SettingsWindow(QDialog):
         self.history.setMinimumHeight(90)
         # A filled card like every other list, not an outlined frame.
         self.history.setProperty("card", True)
-        widgets.EdgeFades(self.history, "surface")
+        self.history_fades = widgets.EdgeFades(self.history, "surface")
         self.history_empty = widgets.EmptyState("history", action=t("Clear search"),
                                                 callback=self._history_empty_action)
         self.history_stack = QStackedWidget()
@@ -3957,6 +4003,7 @@ class SettingsWindow(QDialog):
         says whether the built-in instruction or your own is in use."""
         box = QPlainTextEdit()
         box.setMinimumHeight(220)
+        widgets.EdgeFades(box, "surface")
         reset = QPushButton(t("Reset to default"))
         reset.clicked.connect(lambda: box.setPlainText(reflow(default())))
         content = QWidget()
@@ -4868,9 +4915,13 @@ class SettingsWindow(QDialog):
             self._fill_file_models(models)
         self._say_transcribe(t("{count} models loaded.", count=len(models)))
 
-    def _load_models(self):
-        self.refresh_models.setEnabled(False)
-        self.models_label.setText(t("Fetching model list…"))
+    def _load_models(self, line=None):
+        """Fetch OpenRouter's list for both boxes it fills; `line` is the
+        status line beside the button that asked."""
+        self._models_line = line or self.models_label
+        for button in (self.refresh_models, self.meeting_refresh):
+            button.setEnabled(False)
+        self._models_line.setText(t("Fetching model list…"))
         key = self.openrouter_key.text().strip() or self.conf.openrouter_key()
 
         def work():
@@ -4882,16 +4933,18 @@ class SettingsWindow(QDialog):
         threading.Thread(target=work, daemon=True).start()
 
     def _on_models_loaded(self, models, error):
-        self.refresh_models.setEnabled(True)
+        line = getattr(self, "_models_line", self.models_label)
+        for button in (self.refresh_models, self.meeting_refresh):
+            button.setEnabled(True)
         if error:
-            self.models_label.setText(t("Could not fetch the list: {error}", error=error))
+            line.setText(t("Could not fetch the list: {error}", error=error))
             return
         for combo in (self.cleanup_model, self.meeting_model):
             current = combo.currentText()
             combo.clear()
             combo.addItems(models)
             combo.setCurrentText(current)
-        self.models_label.setText(t("{count} models loaded.", count=len(models)))
+        line.setText(t("{count} models loaded.", count=len(models)))
 
     def _load_codex_models(self):
         """Ask Codex which models it offers, off the interface thread.
@@ -5491,6 +5544,7 @@ class SettingsWindow(QDialog):
         self.cleanup_advanced_form.setRowVisible(self.cleanup_reasoning,
                                                  provider != "local")
         self.cleanup_advanced_form.setRowVisible(self.local_llm_reasoning, local)
+        self.cleanup_advanced_form.setRowVisible(self.local_llm_gpu, local)
         # Both Thinking rows on screen (hosted cleanup, minutes on this machine):
         # the local one says whose it is.
         label = self.cleanup_advanced_form.labelForField(self.local_llm_reasoning)
@@ -5959,6 +6013,13 @@ class SettingsWindow(QDialog):
         self.minutes_status.setText("")
         self._load_minutes()
 
+    def _on_minutes_stopped(self, base):
+        self._on_minutes_failed(base, "")
+
+    def _stop_minutes(self):
+        if self.meetings is not None and self.meetings.stop():
+            self.minutes_working.button.setEnabled(False)
+
     # ---- history ---------------------------------------------------------
 
     def _load_history(self):
@@ -6042,12 +6103,13 @@ class SettingsWindow(QDialog):
         listed = self.history_listed()
         if not self.history.count():
             self.history_empty.button.setText(t("Start dictating"))
-            self.history_empty.say(t("No recordings yet."), action=True, glyph="history")
+            self.history_empty.say(t("Nothing here yet."), action=True, glyph="history")
         else:
             self.history_empty.button.setText(t("Clear search"))
             self.history_empty.say(t("No results for “{text}”.",
                                      text=self.history_search.text().strip()), action=True,
                                    glyph="search")
+        widgets.set_role(self.history_empty.button, "" if self.history.count() else "primary")
         # Nothing recorded, nothing to search; a search typed already stays.
         self.history_search.setVisible(bool(self.history.count()
                                             or self.history_search.text()))
@@ -6070,6 +6132,7 @@ class SettingsWindow(QDialog):
         try:
             if item is not None and item.listWidget() is self.history:
                 self.history.scrollToItem(item, QAbstractItemView.ScrollHint.EnsureVisible)
+                self.history_fades.reveal(self.history.visualItemRect(item))
         except RuntimeError:
             pass  # the list was reloaded and the item deleted meanwhile
 
@@ -6179,7 +6242,7 @@ class SettingsWindow(QDialog):
             if item is not None and not item.isSelected():
                 self.history.setCurrentItem(item)
         self._sync_history_actions()
-        menu = QMenu(self)
+        menu = widgets.Menu(self)
         menu.setToolTipsVisible(True)
         for item in (self.history_copy, self.history_open, self.history_original,
                      self.history_retry, self.history_record, self.history_check):

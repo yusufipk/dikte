@@ -49,6 +49,7 @@ REAL_LOAD_HOSTED_MODELS = settings_ui.SettingsWindow._load_hosted_models
 REAL_REFRESH_PROCESSING_DEVICES = (
     settings_ui.SettingsWindow._refresh_processing_devices
 )
+REAL_LOAD_MODELS = settings_ui.SettingsWindow._load_models
 REAL_LOAD_TRANSCRIBE_MODELS = settings_ui.SettingsWindow._load_transcribe_models
 
 # One application for the whole run; Qt allows no second one.
@@ -3750,6 +3751,53 @@ class Round6(Settings):
         window._select_data(window.transcribe_provider, "openrouter")
         self.assertEqual(len(window._model_columns.rows), 1)
         self.assertTrue(window.local_box.isHidden())
+
+    def test_the_model_list_is_fetched_from_either_page_that_uses_it(self):
+        window = self.window(self.config(openrouter_api_key="sk-or-test"))
+        for button, line, other in (
+                (window.meeting_refresh, window.meeting_models_label, window.models_label),
+                (window.refresh_models, window.models_label, window.meeting_models_label)):
+            line.set()
+            other.set()
+            with mock.patch.object(settings_ui.SettingsWindow, "_load_models",
+                                   REAL_LOAD_MODELS), \
+                    mock.patch.object(settings_ui.threading, "Thread"):
+                button.click()
+            self.assertFalse(window.refresh_models.isEnabled())
+            self.assertFalse(window.meeting_refresh.isEnabled())
+            window._on_models_loaded(["a/one", "b/two"], "")
+            self.assertTrue(button.isEnabled())
+            # What came of it is said beside the button that asked.
+            self.assertIn("2", line.text())
+            self.assertEqual(other.text(), "")
+        self.assertGreaterEqual(window.meeting_model.findText("b/two"), 0)
+        window._select_data(window.meeting_provider, "claude")
+        self.assertTrue(window.meeting_refresh.isHidden()
+                        or window.meeting_model_row.isHidden())
+
+    def test_the_graphics_card_is_under_advanced_for_both_local_models(self):
+        window = self.window(self.config(transcribe_provider="local", cleanup_provider="local"))
+        for disclosure, option in ((window.local_advanced, window.local_device),
+                                   (window.cleanup_advanced, window.local_llm_gpu)):
+            self.assertTrue(disclosure.content.isAncestorOf(option))
+            self.assertTrue(option.isVisibleTo(disclosure.content))
+        window._select_data(window.cleanup_provider, "openrouter")
+        self.assertFalse(window.local_llm_gpu.isVisibleTo(window.cleanup_advanced.content))
+
+    def test_the_unsaved_line_is_whole_beside_the_buttons_of_a_small_window(self):
+        window = self.window(self.config())
+        window.resize(720, 640)
+        window.show()
+        i18n.set_language("tr")
+        self.addCleanup(i18n.set_language, "en")
+        window.audio_cues.toggle()
+        for _ in range(5):
+            _app.processEvents()
+        label = window.dirty_label
+        self.assertEqual(label.text(), "Kaydedilmemiş değişiklik var")
+        self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+        longest = max(label.text().split(), key=len)
+        self.assertGreaterEqual(label.width(), label.fontMetrics().horizontalAdvance(longest))
 
     def test_a_link_to_shortcuts_says_whether_a_key_is_set(self):
         """One link for each of its two keys, in the same words everywhere."""

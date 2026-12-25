@@ -143,8 +143,9 @@ class Profiles(DikteTest):
         self.assertTrue(editor.add_profile("Email"))
         self.assertFalse(editor.add_profile("email"))
         self.assertFalse(editor.add_profile("Default"))
-        editor.apps.setText("Thunderbird, outlook.exe")
-        editor.apps.textEdited.emit(editor.apps.text())
+        editor.app_edit.setText("Thunderbird, outlook.exe")
+        editor._add_typed_app()
+        self.assertEqual(editor.app_edit.text(), "")
         box = editor.style_boxes["formality"]
         box.setCurrentIndex(box.findData("formal"))
         editor.target.setCurrentIndex(editor.target.findData("de"))
@@ -161,7 +162,8 @@ class Profiles(DikteTest):
     def test_the_default_profile_lists_no_programs(self):
         editor = self.editor(self.config())
         editor.select(0)
-        self.assertFalse(editor.apps.isEnabled())
+        self.assertFalse(editor.app_edit.isEnabled())
+        self.assertEqual(editor.add_apps("thunderbird"), [])
         self.assertFalse(editor.remove_action.isEnabled())
         self.assertFalse(editor.rename_action.isEnabled())
 
@@ -260,18 +262,76 @@ class Profiles(DikteTest):
                           profiles_ui.ProfilesEditor.detection_text())
 
     def test_find_the_program_name(self):
-        editor = self.editor(self.config())
-        with mock.patch.object(profiles_ui.threading, "Thread") as thread, \
+        editor = self.editor(self.config(profiles=[{"name": "Work"}]))
+        with mock.patch.object(frontapp, "backend", return_value=frontapp._kde_wayland), \
+                mock.patch.object(profiles_ui.threading, "Thread") as thread, \
                 mock.patch.object(frontapp, "program_name", return_value="slack"):
-            editor._show_found()
+            editor.select(1)
+            editor.find_button.click()
+            self.assertFalse(editor.find_button.isEnabled())
+            for left in ("3", "2", "1"):
+                self.assertIn(left, editor.found.text())
+                editor._find_tick()
+            self.assertTrue(editor.find_button.isEnabled())
             # Off the main thread: the asking is handed to a thread.
             thread.return_value.start.assert_called_once_with()
             thread.call_args.kwargs["target"]()
         QApplication.processEvents()
-        self.assertEqual(editor.found.text(), "In front: slack")
+        self.assertEqual(editor.found.text(), "Added “Slack”.")
+        self.assertEqual(editor.current()["apps"], ["slack"])
+
+    def test_a_program_found_goes_to_the_profile_that_asked(self):
+        editor = self.editor(self.config(profiles=[{"name": "Work"}, {"name": "Home"}]))
+        editor.select(1)
+        with mock.patch.object(profiles_ui.threading, "Thread"):
+            editor._find_target = editor.current()
+            editor._show_found()
+            editor.select(2)
+            editor._found(editor._asked, "slack")
+            self.assertEqual([p["apps"] for p in editor._named], [["slack"], []])
+            # Removed meanwhile: nobody to give it to.
+            editor._find_target = editor.current()
+            editor._show_found()
+            editor.remove_current()
+            editor._found(editor._asked, "kmail")
+        self.assertIn("nothing was added", editor.found.text())
+        self.assertEqual([p["apps"] for p in editor._named], [["slack"]])
+
+    def test_programs_are_listed_by_name_and_taken_off_one_by_one(self):
+        editor = self.editor(self.config(profiles=[
+            {"name": "Mail", "apps": ["thunderbird", "telegram-desktop"]}]))
+        changes = []
+        editor.changed.connect(lambda: changes.append(1))
+        editor.select(1)
+        self.assertEqual([editor.apps.item(row).text() for row in range(2)],
+                         ["Thunderbird", "Telegram"])
+        self.assertEqual(editor.apps.item(1).toolTip(), "telegram-desktop")
+        self.assertEqual(changes, [])
+        editor._remove_app_at(0)
+        self.assertEqual(editor.current()["apps"], ["telegram-desktop"])
+        editor.apps.item(0).setSelected(True)
+        editor.remove_selected_apps()
+        self.assertEqual(editor.current()["apps"], [])
+        self.assertTrue(editor.apps.isHidden())
+        self.assertEqual(len(changes), 2)
+
+    def test_a_program_typed_and_left_is_not_lost(self):
+        editor = self.editor(self.config(profiles=[{"name": "Mail"}]))
+        editor.select(1)
+        editor.app_edit.setText("kmail, kmail")
+        editor.app_edit.editingFinished.emit()
+        self.assertEqual(editor.current()["apps"], ["kmail"])
+        # On the way to the button that reads a name it waits.
+        editor.app_edit.setText("slack")
+        with mock.patch.object(profiles_ui.QApplication, "focusWidget",
+                               return_value=editor.find_button):
+            editor.app_edit.editingFinished.emit()
+        self.assertEqual(editor.current()["apps"], ["kmail"])
 
     def test_a_late_answer_to_an_older_question_is_dropped(self):
-        editor = self.editor(self.config())
+        editor = self.editor(self.config(profiles=[{"name": "Work"}]))
+        editor.select(1)
+        editor._find_target = editor.current()
         with mock.patch.object(profiles_ui.threading, "Thread"):
             editor._show_found()
             first = editor._asked
@@ -279,13 +339,14 @@ class Profiles(DikteTest):
         self.assertNotEqual(first, editor._asked)
         editor._found(first, "firefox")
         self.assertEqual(editor.found.text(), "")
+        self.assertEqual(editor.current()["apps"], [])
         other = self.editor(self.config())
         with mock.patch.object(profiles_ui.threading, "Thread"):
             other._show_found()
         # Numbers are never shared, whichever editor asked.
         self.assertNotEqual(other._asked, editor._asked)
         editor._found(editor._asked, "slack")
-        self.assertEqual(editor.found.text(), "In front: slack")
+        self.assertEqual(editor.current()["apps"], ["slack"])
 
     def test_the_answer_goes_through_a_relay_that_outlives_the_editor(self):
         editor = self.editor(self.config())
@@ -507,7 +568,7 @@ class ProfilesLayout(DikteTest):
             self.assertEqual(editor.use.findText("Automatic, by program"), -1)
             self.assertEqual(editor.use.currentText(), "Default")
             self.assertFalse(editor.rules_disclosure.expanded())
-            self.assertEqual(editor.apps.text(), "thunderbird")
+            self.assertEqual(editor.apps.item(0).toolTip(), "thunderbird")
             notices = [n for n in editor.findChildren(widgets.Notice) if not n.isHidden()]
             self.assertEqual(len(notices), 1)
             conf = self.config()

@@ -12,11 +12,11 @@ import sys
 from typing import ClassVar
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, QSizeF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, QSizeF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (QAction, QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPainterPath,
                          QLinearGradient, QPalette, QPen, QPixmap, QTextOption, QValidator)
 from PyQt6.QtWidgets import (
-    QBoxLayout, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QPlainTextEdit,
+    QBoxLayout, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPlainTextEdit,
     QPushButton, QScrollArea, QTextEdit,
     QSizePolicy, QSpinBox, QSplitter, QSplitterHandle, QStyle, QStyledItemDelegate, QStyleOptionComboBox, QStylePainter,
     QToolButton, QVBoxLayout, QWidget, QWidgetItem,
@@ -566,6 +566,48 @@ def clearable(field, text):
     return cross
 
 
+class Menu(QMenu):
+    """A menu with round corners. With a `button` it opens a little under it,
+    or over it where there is no room, and ends where the button does. More
+    buttons can share it (`buttons`): it opens at the one that is pressed."""
+
+    GAP = 4
+
+    def __init__(self, parent=None, button=None):
+        super().__init__(parent)
+        self.buttons = [button] if button is not None else []
+        self.setProperty("round", True)
+        # A frame and a shadow of the system's own would be square.
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint
+                            | Qt.WindowType.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+    def _button(self):
+        return next((each for each in self.buttons if each.isDown()), self.buttons[0])
+
+    def spot(self):
+        """Where it stands under its button, on a screen with room for it."""
+        button = self._button()
+        return button.mapToGlobal(QPoint(button.width() - self.width(),
+                                         button.height() + self.GAP))
+
+    def place(self):
+        """Move to its place at the button, once it has its size."""
+        if not self.buttons:
+            return
+        spot, button = self.spot(), self._button()
+        room = button.screen().availableGeometry()
+        spot.setX(max(room.left(), min(spot.x(), room.right() + 1 - self.width())))
+        over = spot.y() - 2 * self.GAP - button.height() - self.height()
+        if spot.y() + self.height() > room.bottom() + 1 and over >= room.top():
+            spot.setY(over)
+        self.move(spot)
+
+    def showEvent(self, event):
+        self.place()
+        super().showEvent(event)
+
+
 class InfoIcon(GlyphButton):
     """An (i) beside a control with the explanation in its tooltip. It takes
     the keyboard focus like any button: hovering shows the text, and so do a
@@ -623,9 +665,10 @@ class Dot(QWidget):
 class Badge(QLabel):
     """An icon in a small tinted circle, for icon tiles and list rows."""
 
-    def __init__(self, name, role="accent", size=36, parent=None):
+    def __init__(self, name, role="accent", size=36, parent=None, strength=0.22):
         super().__init__(parent)
         self.name, self.role = name, role
+        self.strength = strength
         self.setFixedSize(size, size)
         self.setObjectName("badge")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -636,7 +679,7 @@ class Badge(QLabel):
         tone = {"danger": colors["danger"], "warning": colors["warn"]}.get(
             self.role, colors["accent"])
         self.setStyleSheet(
-            f"QLabel#badge {{ background: {mix(colors['surface'], tone, 0.22)}; "
+            f"QLabel#badge {{ background: {mix(colors['surface'], tone, self.strength)}; "
             f"border-radius: {self.width() // 2}px; }}")
         self.setPixmap(glyph_pixmap(self.name, tone, round(self.width() * 0.5)))
 
@@ -918,7 +961,8 @@ class Notice(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(8, 5, 10, 5)
         row.setSpacing(8)
-        self.badge = Badge(sign, tone, 24)
+        # On a strip washed in the same tone, so the circle is a step darker.
+        self.badge = Badge(sign, tone, 24, strength=0.34)
         row.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
         self.label = QLabel()
         self.label.setTextFormat(Qt.TextFormat.PlainText)
@@ -1215,6 +1259,17 @@ class EdgeFades(QObject):
             edge.setVisible(bar.value() > bar.minimum() if edge.top
                             else bar.value() < bar.maximum())
             edge.raise_()
+
+    def reveal(self, rect):
+        """Scroll on until `rect`, in the viewport's own coordinates, is clear
+        of the edges: a row under one looks switched off."""
+        bar, height = self.area.verticalScrollBar(), self.area.viewport().height()
+        below = rect.bottom() + 1 - (height - self.DEPTH)
+        above = self.DEPTH - rect.top()
+        if below > 0 and bar.value() < bar.maximum():
+            bar.setValue(bar.value() + below)
+        elif above > 0 and bar.value() > bar.minimum():
+            bar.setValue(bar.value() - above)
 
     def eventFilter(self, _viewport, event):
         if event.type() == QEvent.Type.Resize and not sip.isdeleted(self.area):
@@ -1923,7 +1978,9 @@ class Split(_Responsive):
         room = max(0, total - self.second_min)
         if self.folded:
             return rows_height(self.first, 2) - self.RULE
-        floor = min(rows_height(self.first, self.min_rows), room)
+        floor = rows_height(self.first, self.min_rows)
+        if floor > room:
+            floor = min(room, whole_rows(self.first, room))
         height = min(max(wanted, floor), room) if room else wanted
         snapped = max(whole_rows(self.first, height), min(floor, height))
         if snapped < rows_height(self.first, self.first.count()):
@@ -2591,7 +2648,7 @@ class StateHeader(QWidget):
                  mark=None):
         super().__init__(parent)
         self.title, self.below = title, list(below)
-        self.head = title
+        self.head, self.mark = title, mark
         if mark is not None:
             self.head = QWidget()
             row = QHBoxLayout(self.head)
@@ -2637,7 +2694,11 @@ class StateHeader(QWidget):
         self.title.setAlignment((Qt.AlignmentFlag.AlignCenter if self.centred
                                  else left | Qt.AlignmentFlag.AlignVCenter))
         self.title.setContentsMargins(0, 0, 0, 0)
-        grid.addWidget(self.head, 0, 0)
+        if self.mark is not None and self.centred:
+            # As wide as its words, so that the mark stands beside them.
+            grid.addWidget(self.head, 0, 0, centre)
+        else:
+            grid.addWidget(self.head, 0, 0)
         for index, item in enumerate(self.below, 1):
             if isinstance(item, QLabel):
                 item.setAlignment(centre if self.centred else left)
@@ -2690,6 +2751,8 @@ class StateHeader(QWidget):
         self.action_row.setVisible(acting)
         titled = bool(self.title.text())
         self.title.setVisible(titled)
+        if self.head is not self.title:
+            self.head.setVisible(titled)
         above = titled or any(not item.isHidden() for item in self.below)
         # Centred, the buttons sit a group gap under the lines above them;
         # with nothing above, they start at the top.

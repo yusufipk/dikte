@@ -690,7 +690,7 @@ class Round4(HomeFixture):
         self.controller.state = "recording"
         self.controller.recording = True
         self.window.refresh()
-        self.assertEqual(self.window.capture_status.accessibleName(), "Recording")
+        self.assertEqual(self.window.capture_status.accessibleName(), "Recording now")
         self.assertIn("1:05", self.window.capture_status.text())
 
 
@@ -1539,7 +1539,7 @@ class EmptyLists(HomeFixture):
         self.window.show_mode("history")
         self.settle()
         self.assertTrue(self.settings.history_empty.isVisible())
-        self.assertEqual(self.settings.history_empty.label.text(), "No recordings yet.")
+        self.assertEqual(self.settings.history_empty.label.text(), "Nothing here yet.")
         self.assertTrue(self.window.history_reader.isHidden())
         # The way out of an empty list: the first dictation.
         button = self.settings.history_empty.button
@@ -1695,7 +1695,13 @@ class Minutes(HomeFixture):
         self.settle()
         self.assertTrue(self.window.meeting_progress.isVisible())
         self.assertFalse(self.window.meeting_hint.isVisible())
+        # Where the minutes will be, over the bar; the title goes on counting.
+        self.assertRegex(self.window.meeting_stage.text(), r"\d s$")
+        self.assertEqual(self.window.meeting_status.text(), "1 meeting")
+        self.settings.minutes_list.setCurrentRow(1)
+        self.window.refresh()
         self.assertRegex(self.window.meeting_status.text(), r"\d s$")
+        self.settings.minutes_list.setCurrentRow(0)
         row = self.settings.minutes_list.item(0)
         self.assertEqual(row.data(widgets.BODY_ROLE), "New meeting")
         self.assertIs(self.settings.minutes_reader.currentWidget(),
@@ -1715,6 +1721,26 @@ class Minutes(HomeFixture):
         self.assertRegex(row.data(widgets.BODY_ROLE), r"14:00 meeting$")
         self.assertNotIn("14:00", row.data(widgets.META_ROLE))
 
+    def test_writing_the_minutes_can_be_called_off(self):
+        self.save_meeting()
+        run = self.settings.meetings = SimpleNamespace(
+            running_base="", busy=False, stopping=False, stop=mock.Mock(return_value=True))
+        self.controller.meeting_state = "working"
+        self.window.show_mode("meeting")
+        self.settle()
+        button = self.settings.minutes_working.button
+        # The recorder is still closing its file: nothing to stop yet.
+        self.assertTrue(button.isVisible())
+        self.assertFalse(button.isEnabled())
+        run.busy = True
+        self.window.refresh()
+        button.click()
+        run.stop.assert_called_once_with()
+        run.stopping = True
+        self.window.refresh()
+        self.assertFalse(button.isEnabled())
+        self.assertIn("Stopping", self.window.meeting_stage.text())
+
     def test_the_list_starts_at_the_same_height_while_minutes_are_written(self):
         self.save_meeting()
         self.window.show_mode("meeting")
@@ -1728,23 +1754,41 @@ class Minutes(HomeFixture):
             tops.append(listing.mapTo(self.window, listing.rect().topLeft()).y())
         self.assertEqual(*tops)
 
-    def test_a_small_window_shows_whole_meetings(self):
+    def test_the_list_opens_with_whole_meetings(self):
+        """Three of them, and two where the minutes need the height."""
         for day in range(1, 6):
             self.save_meeting(base=f"2026110{day}-140000")
-        self.window.resize(640, 580)
         self.window.show_mode("meeting")
-        self.settle(8)
         listing = self.settings.minutes_list
-        third, fourth = (listing.visualItemRect(listing.item(row)) for row in (2, 3))
-        height = listing.viewport().height()
-        self.assertAlmostEqual(height, third.bottom(), delta=3)
-        self.assertLess(height, fourth.top() + 3)
-        self.assertGreater(listing.verticalScrollBar().maximum(), 0)
+        for height, rows in ((640, 3), (580, 2)):
+            with self.subTest(height=height):
+                self.window.resize(640, height)
+                self.settle(8)
+                last, cut = (listing.visualItemRect(listing.item(row))
+                             for row in (rows - 1, rows))
+                seen = listing.viewport().height()
+                self.assertAlmostEqual(seen, last.bottom(), delta=3)
+                self.assertLess(seen, cut.top() + 3)
+                self.assertGreater(listing.verticalScrollBar().maximum(), 0)
+
+    def test_a_notice_over_the_list_cuts_no_meeting_in_half(self):
+        for day in range(1, 6):
+            self.save_meeting(base=f"2026110{day}-140000")
+        self.controller.discarded_meeting = lambda: True
+        self.window.show_mode("meeting")
+        listing = self.settings.minutes_list
+        for height in range(580, 700, 12):
+            with self.subTest(height=height):
+                self.window.resize(720, height)
+                self.settle(8)
+                seen = listing.viewport().height()
+                bottoms = [listing.visualItemRect(listing.item(row)).bottom() for row in range(5)]
+                self.assertLessEqual(min(abs(seen - bottom) for bottom in bottoms), 4)
 
     def test_the_meeting_going_on_leaves_the_height_to_its_meters(self):
         for day in range(1, 6):
             self.save_meeting(base=f"2026110{day}-140000")
-        self.window.resize(640, 580)
+        self.window.resize(640, 640)
         self.window.show_mode("meeting")
         self.settle(8)
         listing = self.settings.minutes_list
@@ -2317,7 +2361,119 @@ class RoomInTheWindow(HomeFixture):
         self.assertEqual(self.settings.minutes_list.item(0).data(widgets.KIND_ROLE), "live")
 
 
+class SilentMicrophone(HomeFixture):
+    """A recording that brings no sound says so in its title."""
+
+    def record(self, kind, levels):
+        indicator = SimpleNamespace(levels=levels, levels2=())
+        self.controller.overlay = self.controller.ask_overlay = indicator
+        setattr(self.controller, kind, "recording")
+        self.controller.recording = True
+        self.window.refresh()
+        self.window._feed_meters()
+        self.window._voice_since -= home_ui.SILENT_SECONDS + 1
+        self.window.refresh()
+
+    def test_silence_from_the_start_is_said_until_something_is_heard(self):
+        for kind, mode in (("state", "dictation"), ("ask_state", "ask")):
+            with self.subTest(mode=mode):
+                self.window.show_mode(mode)
+                title = self.window.capture_status if mode == "dictation" else self.window.ask_status
+                self.record(kind, [0.0] * 30)
+                self.assertEqual(title.text(), "No sound  1:05")
+                self.assertEqual(title.property("role"), "warn")
+                self.controller.overlay.levels = [0.5] * 30
+                self.window._feed_meters()
+                # Quiet again: a pause for thought, not a dead microphone.
+                self.controller.overlay.levels = [0.0] * 30
+                self.window._feed_meters()
+                self.window.refresh()
+                self.assertEqual(title.text(), "Recording now  1:05")
+                self.assertEqual(title.property("role"), "")
+                setattr(self.controller, kind, "idle")
+                self.controller.recording = False
+                self.window.refresh()
+
+    def test_the_next_recording_starts_out_as_heard(self):
+        self.record("state", [0.0] * 30)
+        self.controller.state = "idle"
+        self.window.refresh()
+        self.controller.state = "recording"
+        self.window.refresh()
+        self.assertEqual(self.window.capture_status.text(), "Recording now  1:05")
+
+    def test_the_assistant_shows_the_same_dot_as_a_meeting(self):
+        self.window.show_mode("ask")
+        self.assertFalse(self.window.ask_dot.isVisible())
+        self.record("ask_state", [0.5] * 30)
+        self.assertTrue(self.window.ask_dot.isVisible())
+        self.controller.paused = True
+        self.window.refresh()
+        self.assertFalse(self.window.ask_dot.isVisible())
+
+
+class Menus(HomeFixture):
+    def test_a_menu_ends_where_its_button_does_and_keeps_clear_of_it(self):
+        menu, button = self.window.cancel_button.menu(), self.window.cancel_button
+        self.controller.state, self.controller.recording = "recording", True
+        self.window.refresh()
+        self.settle()
+        menu.resize(menu.sizeHint())
+        spot = button.mapFromGlobal(menu.spot())
+        self.assertEqual(spot.x() + menu.width(), button.width())
+        self.assertEqual(spot.y(), button.height() + menu.GAP)
+
+    def test_a_menu_two_buttons_share_opens_at_the_pressed_one(self):
+        menu = self.settings.minutes_more.menu()
+        twin = self.settings.minutes_trouble.more
+        self.assertIs(twin.menu(), menu)
+        self.assertIs(menu._button(), self.settings.minutes_more)
+        twin.setDown(True)
+        self.assertIs(menu._button(), twin)
+
+    def test_a_selected_row_is_clear_of_the_fade(self):
+        for number in range(20):
+            cfg.append_history({"ts": f"2026-11-08 11:{number:02}:00", "text": "Words. " * 30})
+        self.window.show_mode("history")
+        self.settle()
+        history = self.settings.history
+        room = history.viewport().height()
+        for row in range(12):
+            history.setCurrentRow(row)
+            self.settle()
+            rect = history.visualItemRect(history.item(row))
+            self.assertLessEqual(rect.bottom(), room - widgets.EdgeFades.DEPTH)
+        for row in range(11, 0, -1):
+            history.setCurrentRow(row)
+            self.settle()
+            rect = history.visualItemRect(history.item(row))
+            self.assertGreaterEqual(rect.top(), widgets.EdgeFades.DEPTH)
+
+
 class FilePage(HomeFixture):
+    def test_the_card_keeps_its_place_until_there_is_text(self):
+        self.window.show_mode("file")
+        card = self.settings.file_split.first
+        for size in ((720, 640), (460, 700), (1440, 900)):
+            with self.subTest(size=size):
+                self.settings.file_path = ""
+                self.settings._file_say("")
+                self.settings._sync_file_actions()
+                self.window.resize(*size)
+                self.settle(10)
+                tops = [card.mapTo(self.window, QPoint(0, 0)).y()]
+                self.settings._use_file("/tmp/talk.m4a")
+                self.settle(10)
+                tops.append(card.mapTo(self.window, QPoint(0, 0)).y())
+                with mock.patch.object(self.settings.transcriber, "start"):
+                    self.settings._run_file()
+                self.settings._on_file_progress("Transcribing chunk 2/5…")
+                self.settle(10)
+                tops.append(card.mapTo(self.window, QPoint(0, 0)).y())
+                self.settings._on_file_progress("Stopped.")
+                self.settings._file_idle()
+                self.assertLessEqual(max(tops) - min(tops), 2)
+
     def test_the_transcript_is_there_once_there_is_one(self):
         self.window.show_mode("file")
         self.window.resize(1440, 900)

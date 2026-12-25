@@ -319,6 +319,18 @@ class StopTranscribing(unittest.TestCase):
         self.target.pipeline.abandon.assert_not_called()
 
 
+class StoppedMinutes(unittest.TestCase):
+    def test_the_page_is_free_again_and_whoever_waits_is_told(self):
+        target = app.Dikte.__new__(app.Dikte)
+        target.meeting_state, target.meeting_message = app.M_WORKING, "Writing the minutes…"
+        target._refresh_tray, answers = mock.Mock(), []
+        target._waiters = {app.MEETING: [answers.append]}
+        target._on_meeting_stopped("20260801-100000")
+        self.assertEqual((target.meeting_state, target.meeting_message), (app.M_IDLE, ""))
+        self.assertEqual(answers, [
+            {"ok": False, "base": "20260801-100000", "error": "stopped"}])
+
+
 class StartOver(unittest.TestCase):
     """A dictation thrown away and recorded again, for the same window."""
 

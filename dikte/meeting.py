@@ -64,6 +64,7 @@ class MeetingPipeline(QObject):
     progress = pyqtSignal(str, str)     # base, message
     finished = pyqtSignal(str, str)     # base, title
     failed = pyqtSignal(str, str)       # base, error
+    stopped = pyqtSignal(str)           # base, after stop()
 
     def __init__(self, conf, parent=None):
         super().__init__(parent)
@@ -71,6 +72,11 @@ class MeetingPipeline(QObject):
         self._thread = None
         self._stop = threading.Event()
         self._base = ""
+        # Whether a run was stopped or its minutes were written is settled
+        # under this lock: one or the other, whichever comes first.
+        self._lock = threading.Lock()
+        self._abort = api.Aborter()
+        self._written = False
 
     @property
     def busy(self):
@@ -85,6 +91,8 @@ class MeetingPipeline(QObject):
         if self.busy:
             return False
         self._stop.clear()
+        self._abort = api.Aborter()      # the last one is spent
+        self._written = False
         self._base = entry.get("base", "")
         self._thread = threading.Thread(target=self._work, args=(dict(entry),),
                                         daemon=True)
@@ -92,7 +100,27 @@ class MeetingPipeline(QObject):
         return True
 
     def stop(self):
-        self._stop.set()
+        """Give the run up. The request it waits for is cut off; one that
+        cannot be (a model on this machine still loading, a command line
+        program) runs out, and what it brings is dropped. The recording and a
+        transcript already on disk stay. False when there is nothing left to
+        stop."""
+        with self._lock:
+            if not self.busy or self._written:
+                return False
+            self._stop.set()
+        self._abort.abort()
+        return True
+
+    @property
+    def stopping(self):
+        return self.busy and self._stop.is_set()
+
+    def _settle(self):
+        """From here on the minutes are written, unless stop() was first."""
+        with self._lock:
+            self._check()
+            self._written = True
 
     def wait(self, timeout=None):
         """Let the run finish its cleanup; see FileTranscriber.wait."""
@@ -112,8 +140,10 @@ class MeetingPipeline(QObject):
         base = entry["base"]
         doc_path, wav_path = cfg.meeting_paths(base)
         workdir = None
+        kept = False        # whether the transcript is on disk
         try:
             transcript = self._stored_transcript(entry, doc_path)
+            kept = bool(transcript)
             if not transcript:
                 if not wav_path.exists():
                     raise api.ApiError(t("The recording is gone: {path}", path=wav_path))
@@ -128,6 +158,7 @@ class MeetingPipeline(QObject):
                 # a retry starts from here instead of from the audio.
                 self._write(doc_path, "", transcript, entry)
                 cfg.update_meeting(base, status="transcribed", error="")
+                kept = True
 
             self._check()
             self._say(t("Writing the minutes…"))
@@ -138,17 +169,22 @@ class MeetingPipeline(QObject):
             model = cleanup.model(conf, role="meeting")
             minutes = cleanup.run(
                 transcript, conf, conf.meeting_prompt(), timeout=600, role="meeting",
+                aborter=self._abort,
             )
+            self._settle()
             title = self._write(doc_path, minutes, transcript, entry)
             cfg.update_meeting(base, status="done", error="", title=title,
                                model=model)
             self._discard_audio(wav_path)
             self.finished.emit(base, title)
 
-        except Cancelled:
-            cfg.update_meeting(base, error=t("Stopped."))
-            self._say(t("Stopped."))
+        except (Cancelled, api.Aborted):
+            self._give_up(base, kept)
         except (api.ApiError, OSError, subprocess.SubprocessError, wave.Error) as exc:
+            if self._stop.is_set():
+                # What could not be cut off failed after all.
+                self._give_up(base, kept)
+                return
             # The audio stays put no matter what the keep setting says: it is the
             # only copy of the meeting, and the run can be tried again from it.
             cfg.update_meeting(base, status="failed", error=str(exc))
@@ -161,6 +197,13 @@ class MeetingPipeline(QObject):
         finally:
             if workdir:
                 shutil.rmtree(workdir, ignore_errors=True)
+
+    def _give_up(self, base, kept):
+        """The end of a run that was stopped: no failure, whatever an earlier
+        try was. The row offers to write the minutes, from the transcript
+        where there is one."""
+        cfg.update_meeting(base, status="transcribed" if kept else "recorded", error="")
+        self.stopped.emit(base)
 
     def _stored_transcript(self, entry, doc_path):
         """The transcript an earlier run already paid for, or ''."""
@@ -200,7 +243,8 @@ class MeetingPipeline(QObject):
                 heard = filetranscribe.stitch(heard, [
                     (start + offset, end + offset, text)
                     for start, end, text in api.transcribe_segments(
-                        target, chunk_path, language=language, prompt=hint
+                        target, chunk_path, language=language, prompt=hint,
+                        aborter=self._abort
                     )
                 ])
             segments.extend((start, end, text, speaker) for start, end, text in heard)
@@ -238,7 +282,8 @@ class MeetingPipeline(QObject):
             if len(blocks) > 1:
                 self._say(t("Cleaning up {index}/{count}…",
                             index=index, count=len(blocks)))
-            out.append(cleanup.run(block, conf, prompt, timeout=600))
+            out.append(cleanup.run(block, conf, prompt, timeout=600,
+                                   aborter=self._abort))
         return "\n".join(out)
 
     def _write(self, doc_path, minutes, transcript, entry):

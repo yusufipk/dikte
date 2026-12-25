@@ -60,15 +60,15 @@ def show_all_of(settings, width, height):
         settle()
 
 
-def paint_menu(pixmap, widget, menu, button):
-    """The open menu of `button`, where it drops down over the window: a
-    popup is a window of its own and in no picture of this one."""
+def paint_menu(pixmap, widget, menu):
+    """An open menu where it drops down over the window: a popup is a window
+    of its own and in no picture of this one."""
     menu.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
     menu.ensurePolished()
     menu.resize(menu.sizeHint())
     menu.setActiveAction(menu.actions()[0])
     painter = QPainter(pixmap)
-    painter.drawPixmap(button.mapTo(widget, button.rect().bottomLeft()), menu.grab())
+    painter.drawPixmap(widget.mapFromGlobal(menu.spot()), menu.grab())
     painter.end()
 
 
@@ -87,7 +87,7 @@ def capture(widget, path, size, menu=None):
         show_all_of(widget, width, DESKTOP[1])
     pixmap = widget.grab()
     if menu is not None:
-        paint_menu(pixmap, widget, *menu)
+        paint_menu(pixmap, widget, menu)
     if pixmap.isNull() or not pixmap.save(str(path), "PNG"):
         raise RuntimeError(f"Could not capture {path.name}")
     font = QFontInfo(widget.font())
@@ -231,7 +231,7 @@ def application(name, filled=True, prepare=None, **values):
 #
 # Each of these puts the application into one state after another and yields
 # (name, widget, size) for the picture to take of it, and where a menu is
-# open in it, (menu, the button it belongs to) as well.
+# open in it, that menu as well.
 
 
 def home_screens(app):
@@ -241,13 +241,21 @@ def home_screens(app):
     home.show_mode("dictation")
     yield "dictation", home, (620, 560)
     yield "dictation-wide", home, (1900, 1000)
+    home._fill_profile_menu()
+    yield "dictation-profile-menu", home, HOME, home.profile_menu
     app.indicator.levels = wave(0.4)
     controller.state, controller.recording = "recording", True
     home.refresh()
     home._feed_meters()
     yield "dictation-recording", home, HOME
     yield "dictation-recording-narrow", home, NARROW
-    yield "dictation-recording-menu", home, HOME, (home.cancel_button.menu(), home.cancel_button)
+    yield "dictation-recording-menu", home, HOME, home.cancel_button.menu()
+    app.indicator.levels, home._voice_heard = [0.0] * overlay.BARS, False
+    home._voice_since = time.monotonic() - 9
+    home._feed_meters()
+    yield "dictation-silent", home, HOME
+    app.indicator.levels = wave(0.4)
+    home._feed_meters()
     controller.paused = True
     yield "dictation-paused", home, HOME
     controller.state, controller.recording, controller.paused = "busy", False, False
@@ -291,6 +299,7 @@ def home_screens(app):
 
     home.show_mode("file")
     settings._use_file(str(Path.home() / "Ses kayıtları" / samples.FILE_NAME))
+    yield "file-chosen", home, HOME
     with mock.patch.object(settings.transcriber, "start"):
         settings._run_file()
     settings._on_file_progress(t("Transcribing chunk {index}/{count}…", index=2, count=5))
@@ -320,8 +329,12 @@ def home_screens(app):
     controller.meeting_state, controller.recording = "working", False
     controller.meeting_message = t("Writing the meeting up…")
     home._meeting_since = time.monotonic() - 12
-    yield "meeting-busy", home, HOME
-    yield "meeting-busy-wide", home, DESKTOP
+    with mock.patch.object(meeting.MeetingPipeline, "busy", True):
+        yield "meeting-busy", home, HOME
+        yield "meeting-busy-wide", home, DESKTOP
+        settings.minutes_list.setCurrentRow(1)
+        yield "meeting-busy-reading", home, HOME
+        settings.minutes_list.setCurrentRow(0)
     controller.meeting_state = "idle"
     home.refresh()
     settings.minutes_list.setCurrentRow(0)
@@ -378,6 +391,7 @@ def empty_screens(app):
     yield "ask-unrestricted-narrow", app.home, NARROW
     app.conf["assistant_permission_mode"] = "auto"
     app.controller.ask_state, app.controller.recording = "recording", True
+    app.home._voice_since = time.monotonic() - 9
     yield "ask-recording-empty-narrow", app.home, NARROW
     app.controller.ask_state, app.controller.recording = "idle", False
     app.home._set_up()
