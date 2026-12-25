@@ -27,6 +27,8 @@ TRANSCRIPT = "[00:04] Ada: Shall we start?\n[00:11] Team: Yes, go ahead."
 class HomeFixture(DikteTest):
     """A home window over a settings window and a stand-in controller."""
 
+    GRAPHICS = ""
+
     def setUp(self):
         super().setUp()
         self.fixture = test_ui.Settings("runTest")
@@ -45,6 +47,11 @@ class HomeFixture(DikteTest):
                      "_start_over", "cancel_ask", "_toggle_meeting", "cancel_meeting",
                      "stop_transcription"):
             setattr(self.controller, name, mock.Mock())
+        # Which way to set up comes first follows from the graphics card, so
+        # the tests say which one there is instead of asking this computer.
+        card = mock.patch.object(home_ui.ggml, "accelerator", return_value=self.GRAPHICS)
+        card.start()
+        self.addCleanup(card.stop)
         self.window = home_ui.HomeWindow(self.controller, self.settings)
         self.addCleanup(self.window.deleteLater)
         self.addCleanup(self.window.close)
@@ -1585,6 +1592,14 @@ class FirstRun(HomeFixture):
             self.assertTrue(self.window.setup_shortcut.isHidden())
 
 
+class FirstRunWithAGraphicsCard(HomeFixture):
+    GRAPHICS = "Vulkan"
+
+    def test_this_computer_comes_first(self):
+        self.assertEqual([tile.title.text() for tile in self.window.setup_tiles],
+                         ["On this computer", "Cloud service"])
+
+
 class EmptyLists(HomeFixture):
     """A list with nothing in it says so, over the whole page."""
 
@@ -2036,7 +2051,8 @@ class HistoryRows(HomeFixture):
         _body, meta = delegate._fonts(QStyleOptionViewItem())
         words = (listing.visualItemRect(listing.item(0)).bottom() - delegate.PAD_V
                  - QFontMetrics(meta).height() - 3)
-        self.assertGreaterEqual(min(r.top() for r in room) + 5, words)
+        # One more where a font's height is rounded the other way (Windows).
+        self.assertGreaterEqual(min(r.top() for r in room) + 6, words)
         before = listing.visualItemRect(listing.item(0)).height()
         listing.setCurrentRow(0)
         self.settle()
@@ -2291,7 +2307,8 @@ class AssistantLayout(HomeFixture):
         self.assertEqual(self.window.ask_pane.objectName(), "card")
         self.assertLessEqual(page.widget().minimumSizeHint().width(), page.viewport().width())
         for button in (self.window.ask_pause, self.window.ask_cancel):
-            self.assertGreaterEqual(button.width(), button.sizeHint().width())
+            # The padding has the pixel that macOS's wider letters are over.
+            self.assertGreaterEqual(button.width() + 1, button.sizeHint().width())
 
     def test_an_unrestricted_assistant_is_never_shown_as_guarded(self):
         self.conf["assistant_provider"] = "codex"

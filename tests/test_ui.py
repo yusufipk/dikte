@@ -3721,7 +3721,8 @@ class Round6(Settings):
         self.assertTrue(window.file_save_srt.isEnabled())
         with mock.patch.object(settings_ui.QDesktopServices, "openUrl") as opened:
             window.file_saved.findChild(settings_ui.QPushButton).click()
-        self.assertEqual(opened.call_args.args[0].toLocalFile(), str(folder))
+        # Qt writes a path with "/" on Windows too.
+        self.assertEqual(os.path.normpath(opened.call_args.args[0].toLocalFile()), str(folder))
 
     def test_a_part_that_was_not_written_is_not_called_saved(self):
         window = self.window(self.config())
