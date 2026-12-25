@@ -1463,20 +1463,31 @@ class Dikte:
         if self.state == IDLE and self.meeting_state == M_WORKING:
             self.tray.setToolTip(message)
 
-    def _on_meeting_finished(self, base, title):
+    def _minutes_over(self, base, payload):
+        """A run that wrote minutes has ended. It may be an older meeting's,
+        written up from its own row while another one is recorded: that one
+        keeps its state, whoever waits for it and what its page says."""
+        if self.meeting_state != M_IDLE and base != self.meeting_base:
+            window = getattr(self, "home_window", None)
+            if window is not None:
+                window.refresh_results()
+                window.refresh()
+            return
         self._set_meeting_state(M_IDLE)
+        self._settle(MEETING, payload)
+
+    def _on_meeting_finished(self, base, title):
         doc_path, _ = cfg.meeting_paths(base)
-        self._settle(MEETING, {"ok": True, "base": base, "title": title,
-                               "path": str(doc_path)})
+        self._minutes_over(base, {"ok": True, "base": base, "title": title,
+                                  "path": str(doc_path)})
         self.overlay.show_done(t("Meeting written up: {title}", title=title), 5000)
         self.tray.showMessage(
             t("Dikte: the meeting is written up"), f"{title}\n{doc_path}",
             QSystemTrayIcon.MessageIcon.Information, 10000,
         )
 
-    def _on_meeting_failed(self, _base, error):
-        self._set_meeting_state(M_IDLE)
-        self._settle(MEETING, {"ok": False, "base": _base, "error": error})
+    def _on_meeting_failed(self, base, error):
+        self._minutes_over(base, {"ok": False, "base": base, "error": error})
         first_line = error.strip().splitlines()[0]
         self.overlay.show_error(t("Meeting failed: {error}", error=first_line))
         self.tray.showMessage(
