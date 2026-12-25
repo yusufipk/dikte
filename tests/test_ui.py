@@ -4161,20 +4161,24 @@ class Round6(Settings):
         box = widgets.DurationBox()
         self.addCleanup(box.deleteLater)
         box.setRange(15, 3600)
+        def type_in(words):
+            """A key at a time; QTest has no key for a Turkish capital."""
+            box.lineEdit().selectAll()
+            for letter in words:
+                box.lineEdit().insert(letter)
+
         for typed, seconds in (("30 SAN\u0130YE", 30), ("2 DAK\u0130KA", 120), ("45 sc", 300),
                                ("1:30", 300), ("words", 300), ("90", 3600), ("5 s", 15),
                                ("7", 420)):
             with self.subTest(typed=typed):
                 box.setValue(300)
-                box.lineEdit().selectAll()
-                QTest.keyClicks(box, typed)
+                type_in(typed)
                 box.interpretText()
                 self.assertEqual(box.value(), seconds)
                 self.assertEqual(box.text(), box.textFromValue(seconds))
         # The same by leaving the field with Enter, twice in a row.
         for typed, seconds in (("8", 480), ("8 x", 480)):
-            box.lineEdit().selectAll()
-            QTest.keyClicks(box, typed)
+            type_in(typed)
             QTest.keyClick(box, Qt.Key.Key_Return)
             self.assertEqual(box.value(), seconds, typed)
 
