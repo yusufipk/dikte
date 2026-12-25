@@ -316,6 +316,8 @@ class Bar(DikteTest):
         click(widget, widget.width() - 1)
         self.assertEqual(self.toned, ["casual", "formal"])
         # Which picks and never takes away: only the marked word itself does.
+        self.ask_tip(widget, widget.width() - 2)
+        self.assertEqual(widget._tip.text(), overlay.FORMALITY_TIPS["formal"])
         click(widget, widget.width() - 1)
         self.assertEqual((self.toned, widget.formality), (["casual", "formal"], "formal"))
 
@@ -332,6 +334,17 @@ class Bar(DikteTest):
         self.assertEqual(widget.accessibleDescription(),
                          "Text length: Normal, Formality: Neutral")
         self.assertEqual(widget.state, "recording")
+
+    def test_a_long_progress_line_stays_on_the_screen(self):
+        line = "Translating into Portuguese, keeping a normal length, in a neutral tone…"
+        for width in (1920, 540):
+            with self.subTest(width=width):
+                widget = self.bar(None, width=width)
+                widget.show_busy(line)
+                self.assertTrue(self.area.contains(widget.geometry()))
+                self.assertLessEqual(widget.width(), overlay.BUSY_WIDTH)
+        widget.show_done(line)
+        self.assertLessEqual(widget.width(), overlay.MAX_WIDTH)
 
     def test_a_formality_clicked_off_looks_off_under_the_pointer(self):
         def word(widget):
@@ -1079,6 +1092,25 @@ class Recording(DikteTest):
             later.pop()()
         self.assertEqual(later, [])
         self.assertEqual(profiles.named_profiles(cfg.Config())[0]["style"], {"brevity": "concise"})
+
+    def test_a_pick_kept_late_does_not_replace_a_newer_one(self):
+        gate = threading.Event()
+        target = self.slow(gate)
+        click_length(target.overlay, "short")
+        target.stop()
+        later = []
+        with mock.patch.object(app.QTimer, "singleShot",
+                               side_effect=lambda _ms, fn: later.append(fn)):
+            target._on_recorded("speech.wav", 5.0, [])
+            first = target.pipeline.run.call_args.kwargs["profile"]
+            gate.set()
+            first._thread.join(5)
+            target.start()
+            target.profile_before._thread.join(5)
+            target._tick()
+            click_length(target.overlay, "long")
+            later.pop()()
+        self.assertEqual(profiles.named_profiles(target.conf)[0]["style"], {"brevity": "complete"})
 
     def test_a_click_taken_back_before_the_profile_is_known_is_no_pick(self):
         gate = threading.Event()

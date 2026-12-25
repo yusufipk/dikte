@@ -370,14 +370,16 @@ class Settings(DikteTest):
         self.assertEqual(profiles.default_profile(cfg.Config())["style"], {"formality": "formal"})
 
     def test_a_pick_does_not_make_a_save_undo_what_came_from_outside(self):
-        window = self.window(self.config(profile_default={"style": {"sentences": "short"}}))
+        chat = {"name": "Chat", "apps": ["slack"]}   # not the way Settings stores it
+        window = self.window(self.config(profile_default={"style": {"sentences": "short"}},
+                                         profiles=[chat]))
         window.max_seconds.setValue(window.max_seconds.value() + 1)   # so nothing is reloaded
-        window.conf["profiles"] = [{"id": "bb", "name": "Mail"}]      # dikte config set
+        window.conf["profiles"] = [chat, {"id": "bb", "name": "Mail"}]   # dikte config set
         window.refresh_configuration()
         self.pick(window, "", brevity="concise")
         window._save(quiet=True)
         stored = cfg.Config()
-        self.assertEqual([p["name"] for p in profiles.named_profiles(stored)], ["Mail"])
+        self.assertEqual([p["name"] for p in profiles.named_profiles(stored)], ["Chat", "Mail"])
         self.assertEqual(profiles.default_profile(stored)["style"],
                          {"sentences": "short", "brevity": "concise"})
 

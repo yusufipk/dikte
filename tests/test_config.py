@@ -22,7 +22,7 @@ from dikte import ggml
 from dikte import hardware
 from dikte import i18n
 from dikte import paste
-from tests.support import DikteTest
+from tests.support import DikteTest, posix_only
 
 
 class Loading(DikteTest):
@@ -150,6 +150,18 @@ class Saving(DikteTest):
         with mock.patch("os.fsync") as fsync:
             cfg.Config().save()
         fsync.assert_called_once()
+
+    @posix_only
+    def test_the_keys_are_never_readable_by_others_while_it_is_written(self):
+        cfg.CONFIG_DIR.mkdir(parents=True)
+        tmp = cfg.CONFIG_FILE.with_suffix(".json.tmp")
+        tmp.write_text("left behind by a crash", encoding="utf-8")
+        tmp.chmod(0o644)
+        modes = []
+        with mock.patch.object(cfg.json, "dump", side_effect=lambda *_a, **_k: modes.append(
+                tmp.stat().st_mode & 0o777)):
+            cfg.Config().save()
+        self.assertEqual(modes, [0o600])
 
     def test_a_file_held_briefly_by_a_scanner_does_not_fail_the_save(self):
         """Antivirus and sync tools on Windows hold a fresh file for a moment,

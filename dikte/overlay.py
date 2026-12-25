@@ -474,13 +474,15 @@ class Overlay(QWidget):
             if box is None:
                 self._hide_tip()
             else:
-                self._show_tip(self._tip_for(key), box)
+                self._show_tip(self._tip_for(key, box.left() <= event.pos().x() < box.right()),
+                               box)
             return True
         return super().event(event)
 
-    def _tip_for(self, key):
+    def _tip_for(self, key, inside):
         if key in FORMALITY_TIPS:
-            return t(FORMALITY_OFF_TIP if key == self.formality else FORMALITY_TIPS[key])
+            off = key == self.formality and inside   # as in _pick()
+            return t(FORMALITY_OFF_TIP if off else FORMALITY_TIPS[key])
         return t(PLAIN_NORMAL_TIP if key == "normal" and not self._tidied
                  else LENGTH_TIPS[key])
 
@@ -743,8 +745,10 @@ class Overlay(QWidget):
             extra = 76 + (18 if self._can_dismiss else 0)
             words = max(metrics.horizontalAdvance(self.message),
                         metrics.horizontalAdvance(self._next_line))
-            most = BUSY_WIDTH if self.state == "busy" else MAX_WIDTH
-            width = max(MIN_WIDTH, min(most, words + extra))
+            width = max(MIN_WIDTH, min(MAX_WIDTH, words + extra))
+            if self.state == "busy" and words + extra > MAX_WIDTH:
+                room = self._screen().availableGeometry().width() - 2 * MARGIN
+                width = max(width, min(BUSY_WIDTH, room, words + extra))
         if self.choosing:
             self._measure_choices()
             self._bare = width + LENGTH_GAP + self._lengths_width() + LENGTH_EDGE

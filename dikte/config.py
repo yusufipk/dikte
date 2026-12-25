@@ -809,7 +809,11 @@ class Config:
     def save(self):
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         tmp = CONFIG_FILE.with_suffix(".json.tmp")
-        with open(tmp, "w", encoding="utf-8") as fh:
+        # The API keys are in it, so nobody else may read it for a moment
+        # either; the mode counts only for a file that is not there yet.
+        tmp.unlink(missing_ok=True)
+        with open(tmp, "w", encoding="utf-8",
+                  opener=lambda path, flags: os.open(path, flags, 0o600)) as fh:
             json.dump(self.data, fh, ensure_ascii=False, indent=2)
             # Pushed to the disk before the rename: swapping in a file that
             # still lives in the page cache turns a power cut into a settings

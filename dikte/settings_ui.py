@@ -4066,6 +4066,11 @@ class SettingsWindow(QDialog):
         self._load_history()
         self._load_minutes()
         self._loaded_config = dict(conf.data)
+        # In the form the editor writes them, or profiles stored in any other
+        # would look edited to _save(), which keeps edits over what the config
+        # has become in the meantime.
+        self._loaded_config["profile_default"] = profiles.default_profile(conf)
+        self._loaded_config["profiles"] = profiles.named_profiles(conf)
 
     def _save(self, quiet=False):
         conf = self.conf

@@ -247,6 +247,8 @@ class Dikte:
     # Whether the indicator is still waiting for the profile lookup to say
     # which length this recording starts at. See _offer_lengths.
     _lengths_pending = False
+    # The lookup of the dictation that had the last pick. See _keep_later.
+    _last_picked = None
 
     def __init__(self, app):
         self.app = app
@@ -1064,11 +1066,13 @@ class Dikte:
         """A click on the indicator. The lookup is None once the recording has
         been handed on, and a click that late changes nothing."""
         if self.profile_before is not None:
+            self._last_picked = self.profile_before
             self.profile_before.pick(length=length)
             self._keep_picks(self.profile_before)
 
     def _on_formality_picked(self, formality):
         if self.profile_before is not None:
+            self._last_picked = self.profile_before
             self.profile_before.pick(formality=formality)
             self._keep_picks(self.profile_before)
 
@@ -1101,7 +1105,10 @@ class Dikte:
 
     def _keep_later(self, lookup, tries=20):
         """The same for a recording that was over before its profile was known:
-        the lookup gives up well before these tries do."""
+        the lookup gives up well before these tries do. Not once a later
+        dictation has had a pick of its own, which is the one to remember."""
+        if self._last_picked is not lookup:
+            return
         if lookup.peek() is None and tries:
             QTimer.singleShot(250, lambda: self._keep_later(lookup, tries - 1))
         else:
