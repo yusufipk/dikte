@@ -283,6 +283,7 @@ class WrappedLabel(QLabel):
 
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setWordWrap(True)
 
     def setText(self, text):
@@ -1020,7 +1021,8 @@ class LocalModelBox(QGroupBox):
         if not name or not ggml.have_model(self._model_path(name)):
             return
         if QMessageBox.question(self, t("Delete model"),
-                                t("Delete {name} from this machine?", name=name)) \
+                                widgets.plain_tip(
+                                    t("Delete {name} from this machine?", name=name))) \
                 != QMessageBox.StandardButton.Yes:
             return
         try:
@@ -1197,6 +1199,33 @@ def key_check(provider, key, base=""):
 def _retryable(row):
     """A failed dictation whose kept recording is still on disk."""
     return bool(row.get("failed")) and worker.is_kept_recording(row.get("audio"))
+
+
+def _only_words(document):
+    """Leave the words of a picture in the minutes and take the picture out,
+    and the titles of links with it. Showing a picture opens the address it
+    has, on a network share as well, a title is drawn as markup when the
+    pointer rests on its link, and a model can be talked into writing both."""
+    pictures, block = [], document.begin()
+    while block.isValid():
+        part = block.begin()
+        while not part.atEnd():
+            piece = part.fragment()
+            if piece.charFormat().isImageFormat():
+                words = piece.charFormat().stringProperty(QTextFormat.Property.ImageAltText)
+                # The same picture twice in a row is one piece, two long.
+                pictures.append((piece.position(), piece.length(), words * piece.length()))
+            part += 1
+        block = block.next()
+    cursor = QTextCursor(document)
+    for start, length, words in reversed(pictures):
+        cursor.setPosition(start)
+        cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+        cursor.insertText(words, QTextCharFormat())
+    untitled = QTextCharFormat()
+    untitled.setToolTip("")
+    cursor.select(QTextCursor.SelectionType.Document)
+    cursor.mergeCharFormat(untitled)
 
 
 class SettingsWindow(QDialog):
@@ -2077,6 +2106,7 @@ class SettingsWindow(QDialog):
         test = QPushButton(t("Test"))
         test.clicked.connect(lambda: self._test_preset(role))
         answer = QLabel("")
+        answer.setTextFormat(Qt.TextFormat.PlainText)  # a server's own words
         answer.setObjectName("muted")
         answer.setWordWrap(True)
         answer.hide()
@@ -2112,7 +2142,9 @@ class SettingsWindow(QDialog):
         self._share_preset_key(role)
         rows = self._preset_widgets[role]
         name = rows["preset"].currentData() or "other"
-        key = rows["key"].text().strip() or self.conf.api_key(cfg.PRESETS[name].key)
+        # Not the stored key for an emptied field: it belongs to the address
+        # it was saved with, and another may be typed here by now.
+        key = rows["key"].text().strip() or cfg.key_from_environment(cfg.PRESETS[name].key)
         base = rows["url"].text().strip()
         self.__dict__.setdefault("_preset_tested", {})[role] = name
         self._test_key(f"preset:{role}", lambda: key_check(name, key, base))
@@ -2194,7 +2226,9 @@ class SettingsWindow(QDialog):
         self._share_preset_key(role)
         rows = self._preset_widgets[role]
         name = rows["preset"].currentData()
-        key = rows["key"].text().strip() or self.conf.api_key(cfg.PRESETS[name].key)
+        # Not the stored key for an emptied field: it belongs to the address
+        # it was saved with, and another may be typed here by now.
+        key = rows["key"].text().strip() or cfg.key_from_environment(cfg.PRESETS[name].key)
         base = rows["url"].text().strip()
         button = self.refresh_transcribe_models if role == "transcribe" else rows["fetch"]
         button.setEnabled(False)
@@ -2220,7 +2254,7 @@ class SettingsWindow(QDialog):
             if role == "transcribe":
                 self._say_transcribe(t("Could not fetch the list: {error}", error=error))
             else:
-                QMessageBox.warning(self, t("Custom server"), error)
+                QMessageBox.warning(self, t("Custom server"), widgets.plain_tip(error))
             return
         combo = self._preset_model(role)
         current = combo.currentText()
@@ -3039,6 +3073,8 @@ class SettingsWindow(QDialog):
         self.minutes_list.setProperty("card", True)
 
         self.minutes_status = QLabel("")
+        # It says a title the model gave, or what a server answered.
+        self.minutes_status.setTextFormat(Qt.TextFormat.PlainText)
         self.minutes_status.setObjectName("muted")
         self.minutes_status.setWordWrap(True)
 
@@ -3557,6 +3593,7 @@ class SettingsWindow(QDialog):
         button = QPushButton(t("Test"))
         button.clicked.connect(tester)
         answer = QLabel("")
+        answer.setTextFormat(Qt.TextFormat.PlainText)  # a server's own words
         answer.setObjectName("muted")
         answer.setWordWrap(True)
         answer.hide()
@@ -5079,6 +5116,7 @@ class SettingsWindow(QDialog):
         # Raw HTML in the model's text stays text; Markdown links still render.
         document.setMarkdown(text, QTextDocument.MarkdownFeature.MarkdownDialectGitHub
                              | QTextDocument.MarkdownFeature.MarkdownNoHTML)
+        _only_words(document)
         base = font.pointSizeF() if font.pointSizeF() > 0 else 10.0
         # Points from pixels at the 96 dpi the stylesheet's px assume.
         sizes = {1: 15.0, 2: 11.75, 3: max(base, 10.5)}
@@ -5209,7 +5247,7 @@ class SettingsWindow(QDialog):
             # The list says when and which profile in a few words.
             item.setData(widgets.META_ROLE, history_brief(row))
             # The full header, program and seconds and all, for whoever hovers.
-            item.setToolTip(header)
+            item.setToolTip(widgets.plain_tip(header))
             # A failure's row says what failed; why is on the line under it.
             item.setData(widgets.BODY_ROLE, history_title(row))
             item.setData(widgets.KIND_ROLE, history_kind(row))

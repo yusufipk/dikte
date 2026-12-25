@@ -440,7 +440,7 @@ class DictionaryEditor(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, index)
             item.setData(widgets.BODY_ROLE, written)
             item.setData(widgets.META_ROLE, meta)
-            item.setToolTip(meta or written)
+            item.setToolTip(widgets.plain_tip(meta or written))
             self.list.addItem(item)
         self.clear_auto_button.setEnabled(
             any(r["source"] == dictionary.AUTO for r in self._entries))
@@ -1169,7 +1169,8 @@ class ProfilesEditor(QWidget):
             meta = meta or t("Chosen by hand")
         active = self.active_profile() is profile
         item.setText(name)
-        item.setToolTip(widgets.meta_line(meta, t("In use") if active else ""))
+        item.setToolTip(widgets.plain_tip(
+            widgets.meta_line(meta, t("In use") if active else "")))
         item.setData(Qt.ItemDataRole.AccessibleTextRole,
                      widgets.meta_line(name, meta, t("In use") if active else ""))
         item.setData(widgets.BODY_ROLE, name)

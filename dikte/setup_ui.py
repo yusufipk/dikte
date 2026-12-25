@@ -271,6 +271,7 @@ class SetupDialog(QDialog):
         top = QHBoxLayout()
         top.setSpacing(8)
         self.model_name = QLabel()
+        self.model_name.setTextFormat(Qt.TextFormat.PlainText)
         self.model_name.setObjectName("tiletitle")
         top.addWidget(self.model_name)
         self.recommended = QLabel(t("Recommended"))
@@ -393,7 +394,7 @@ class SetupDialog(QDialog):
         name = self.box.selected()
         item = self.box._current_item()
         self.model_name.setText(friendly_model(name) if name else t("Speech model"))
-        self.model_name.setToolTip(name)
+        self.model_name.setToolTip(widgets.plain_tip(name))
         items = self.box._current_items()
         best = ggml.recommended(items, self.box._suggested()) if items else ""
         if best and not self.conf["local_model"] and not self._chose_best:
