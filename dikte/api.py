@@ -560,13 +560,15 @@ def _read_stream(resp, alive, on_progress=None, limit=0):
 
     `alive` is called for words and thinking only. The comments and empty
     deltas a gateway sends in between prove that the gateway is up, which says
-    nothing about the model. A reply longer than `limit` characters is a model
-    repeating itself.
+    nothing about the model. Thinking buys THINKING_STALL_SECONDS and no more,
+    since a model can go on with it for minutes without writing a word. A reply
+    longer than `limit` characters is a model repeating itself.
     """
     if "text/event-stream" not in str(resp.headers.get("Content-Type")).lower():
         # A server that does not stream answers in one piece all the same.
         return json.loads(resp.read().decode("utf-8"))
     content, thought, finish, done, length = [], False, None, False, 0
+    thinking_since = None
     while line := resp.readline(MAX_EVENT_BYTES):
         if not line.startswith(b"data:"):
             continue
@@ -599,9 +601,17 @@ def _read_stream(resp, alive, on_progress=None, limit=0):
         thinking = bool(delta.get("reasoning") or delta.get("reasoning_content")
                         or delta.get("reasoning_details"))
         thought = thought or thinking
+        if thinking and not piece:
+            now = time.monotonic()
+            thinking_since = thinking_since or now
+            if now - thinking_since > THINKING_STALL_SECONDS:
+                # Not retryable: asked again, it would think as long again.
+                raise ApiError(t("The cleanup model spent its whole reply on "
+                                 "thinking. Set Thinking to \u201cOff\u201d."))
         if piece or thinking:
             alive()
         if piece:
+            thinking_since = None
             content.append(piece)
             length += len(piece)
             if limit and length > limit:
@@ -1426,10 +1436,9 @@ def _thinking(payload, provider, reasoning, preset=""):
     """Ask for as much thinking as this provider understands, or for none.
 
     An empty level means "whatever the model does on its own", so nothing is
-    sent. Providers mean different things by that: OpenRouter's cleanup models
-    answer straight away, while a local model trained to think, Gemini Flash,
-    and DeepSeek think by default. Cleanup is punctuation rather than a job
-    worth thinking about.
+    sent. Many models think by default, behind OpenRouter too, so off is always
+    said out loud where there is a word for it. Cleanup is punctuation rather
+    than a job worth thinking about.
     """
     if not reasoning:
         return
@@ -1464,7 +1473,7 @@ def _thinking(payload, provider, reasoning, preset=""):
         # left to the server rather than spelled out as a word it may refuse.
         if reasoning != "none":
             payload["reasoning_effort"] = CUSTOM_EFFORT.get(reasoning, reasoning)
-    elif reasoning != "none":
+    else:
         # The thinking itself is never shown, so ask for it to be left out.
         payload["reasoning"] = {"effort": reasoning, "exclude": True}
 
@@ -1559,6 +1568,14 @@ def read_edit(content):
     raise _malformed()
 
 
+# Seconds a model that may think has to write its first word.
+THINKING_STALL_SECONDS = 60
+
+# (address, model) pairs that turned down having their thinking switched off,
+# so that only the first dictation after a start pays for finding out.
+_always_thinks = set()
+
+
 def cleanup(text, api_key, model, system_prompt, reasoning="",
             base_url=OPENROUTER_URL, timeout=180, provider="openrouter",
             service="OpenRouter", aborter=None, context=0, preset="", *,
@@ -1592,6 +1609,17 @@ def cleanup(text, api_key, model, system_prompt, reasoning="",
                                               system_prompt)
     _thinking(payload, provider, reasoning, preset)
 
+    def think_anyway():
+        nonlocal stall
+        payload.pop("reasoning", None)
+        if stall:
+            stall = max(stall, THINKING_STALL_SECONDS)
+
+    switched_off = reasoning == "none" and "reasoning" in payload
+    if switched_off and (base_url, model) in _always_thinks:
+        think_anyway()
+        switched_off = False
+
     def ask(payload, aborter, read=None):
         return _request(
             f"{base_url.rstrip('/')}/chat/completions",
@@ -1600,25 +1628,37 @@ def cleanup(text, api_key, model, system_prompt, reasoning="",
             timeout=timeout, aborter=aborter, read=read,
         )
 
-    try:
+    def send():
         if not stall:
-            data = ask(payload, aborter)
-        else:
-            try:
-                data = within(stall, lambda aborter, alive: ask(
-                    {**payload, "stream": True}, aborter,
-                    lambda resp: _read_stream(resp, alive, on_progress,
-                                              4 * len(text) + 4000)),
-                    # Slower than any hosted model writes, so only a reply that
-                    # is never going to end runs into it.
-                    total=max(stall, timeout) + len(text) / 20, parent=aborter)
-            except ApiError as exc:
-                # Some accounts and servers refuse to stream certain models.
-                if exc.status != 400 or "stream" not in str(exc).lower():
-                    raise
-                data = within(max(stall, timeout),
-                              lambda aborter, alive: ask(payload, aborter),
-                              parent=aborter)
+            return ask(payload, aborter)
+        try:
+            return within(stall, lambda aborter, alive: ask(
+                {**payload, "stream": True}, aborter,
+                lambda resp: _read_stream(resp, alive, on_progress,
+                                          4 * len(text) + 4000)),
+                # Slower than any hosted model writes, so only a reply that
+                # is never going to end runs into it.
+                total=max(stall, timeout) + len(text) / 20, parent=aborter)
+        except ApiError as exc:
+            # Some accounts and servers refuse to stream certain models.
+            if exc.status != 400 or "stream" not in str(exc).lower():
+                raise
+            return within(max(stall, timeout),
+                          lambda aborter, alive: ask(payload, aborter),
+                          parent=aborter)
+
+    try:
+        try:
+            data = send()
+        except ApiError as exc:
+            # Some models cannot be kept from thinking and refuse to be asked,
+            # and not every gateway passes the reason on. A refusal is not
+            # billed, so it is asked once more without the field.
+            if not switched_off or exc.status not in (400, 422):
+                raise
+            think_anyway()
+            data = send()
+            _always_thinks.add((base_url, model))
     except ApiError as exc:
         raise explain(exc, service) from None
     choice = _first_choice(data)

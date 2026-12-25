@@ -97,8 +97,6 @@ def _dictation_hint(conf):
 # hosted model starts answering within a second or two however long the
 # transcript is, so this does not have to grow with the recording.
 STALL_SECONDS = 15
-# One that may think first is silent for longer: the thinking is not sent.
-THINKING_STALL_SECONDS = 60
 
 
 def hosted(conf):
@@ -111,7 +109,7 @@ def _stall(reasoning, timeout, own_server=False):
     if own_server:
         # It may be loading the model, or not stream at all.
         return timeout
-    return STALL_SECONDS if reasoning == "none" else THINKING_STALL_SECONDS
+    return STALL_SECONDS if reasoning == "none" else api.THINKING_STALL_SECONDS
 
 
 def run(text, conf, system_prompt, timeout=180, aborter=None, *, role="cleanup",

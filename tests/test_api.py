@@ -982,6 +982,45 @@ class Cleanup(DikteTest):
         self.assertEqual(sent_json(calls[0])["reasoning"],
                          {"effort": "high", "exclude": True})
 
+    def test_off_is_said_out_loud(self):
+        """DeepSeek behind OpenRouter thinks unless it is told not to."""
+        _, calls = self.call(chat_reply("Hello."), reasoning="none")
+        self.assertEqual(sent_json(calls[0])["reasoning"],
+                         {"effort": "none", "exclude": True})
+
+    def test_a_model_that_always_thinks_is_asked_again_and_remembered(self):
+        refusal = http_error(400, '{"error": {"message": "Reasoning is mandatory '
+                                  'for this endpoint and cannot be disabled."}}')
+        with mock.patch.object(api, "_always_thinks", set()):
+            with fake_urlopen(refusal, chat_reply("Hello.")) as calls:
+                result = api.cleanup("uh, hello", "key", "some/model", "tidy",
+                                     reasoning="none")
+            self.assertEqual(result, "Hello.")
+            self.assertIn("reasoning", sent_json(calls[0]))
+            self.assertNotIn("reasoning", sent_json(calls[1]))
+            _, calls = self.call(chat_reply("Hello."), reasoning="none")
+            self.assertEqual(len(calls), 1)
+            self.assertNotIn("reasoning", sent_json(calls[0]))
+
+    def test_a_refusal_is_recognised_without_its_reason(self):
+        for status in (400, 422):
+            with self.subTest(status), \
+                    mock.patch.object(api, "_always_thinks", set()), \
+                    fake_urlopen(http_error(status, '{"error": {"message": '
+                                            '"Provider returned error"}}'),
+                                 chat_reply("Hello.")) as calls:
+                self.assertEqual(api.cleanup("uh", "key", "some/model", "tidy",
+                                             reasoning="none"), "Hello.")
+                self.assertNotIn("reasoning", sent_json(calls[1]))
+
+    def test_a_model_that_fails_either_way_is_not_remembered(self):
+        with mock.patch.object(api, "_always_thinks", set()) as remembered, \
+                fake_urlopen(http_error(400, '{"error": {"message": "bad model"}}')) as calls:
+            with self.assertRaises(api.ApiError):
+                api.cleanup("uh", "key", "some/model", "tidy", reasoning="none")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(remembered, set())
+
     def test_gemini_takes_openai_s_flat_field_rather_than_the_object(self):
         _, calls = self.call(chat_reply("Hello."), reasoning="low",
                              provider="gemini", service="Google AI Studio")
@@ -1403,6 +1442,44 @@ class StreamedCleanup(unittest.TestCase):
             self.clean()
         self.assertTrue(caught.exception.retryable)
         self.assertLess(time.monotonic() - started, 5)
+
+    def test_thinking_without_end_is_cut_off_and_not_asked_again(self):
+        def reply(handler):
+            handler.start()
+            while not self.gone.wait(0.02):
+                handler.put(b'data: {"choices":[{"delta":{"reasoning":"hmm"}}]}\n\n')
+        self.serve(reply)
+        started = time.monotonic()
+        with mock.patch.object(api, "THINKING_STALL_SECONDS", 0.8), \
+                self.assertRaisesRegex(api.ApiError, "thinking") as caught:
+            self.clean()
+        self.assertFalse(caught.exception.retryable)
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_thinking_longer_than_the_stall_still_gets_an_answer(self):
+        """A server can ignore the field instead of refusing it."""
+        def reply(handler):
+            handler.start()
+            for _ in range(8):
+                time.sleep(self.STALL / 4)
+                handler.put(b'data: {"choices":[{"delta":{"reasoning":"hmm"}}]}\n\n')
+            handler.say("Hello.", "stop")
+        self.serve(reply)
+        self.assertEqual(self.clean(), "Hello.")
+
+    def test_a_model_that_always_thinks_gets_the_time_to(self):
+        def refuse(handler):
+            handler.start("application/json", 400)
+            handler.put(b'{"error": {"message": "Reasoning is mandatory"}}')
+
+        def reply(handler):
+            handler.start()
+            time.sleep(self.STALL * 2)   # thinking, and not saying so
+            handler.say("Hello.", "stop")
+        asked = self.serve(refuse, reply)
+        with mock.patch.object(api, "_always_thinks", set()):
+            self.assertEqual(self.clean(), "Hello.")
+        self.assertEqual(["reasoning" in body for body in asked], [True, False])
 
     def test_a_long_reply_that_keeps_coming_is_left_alone(self):
         def reply(handler):
