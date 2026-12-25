@@ -166,8 +166,14 @@ QPushButton#capture {
 }
 QPushButton#capture[live="rec"] { background: @rec; }
 QPushButton#capture[live="warn"] { background: @warn; }
+/* The last recording is on its way: the ring round it says so, and the button
+   is there for another one without calling for it. */
+QPushButton#capture[live="busy"] { background: @surface; border-color: @card_edge; }
+QPushButton#capture[live="busy"]:hover { background: @hover; }
+QPushButton#capture[live="busy"]:focus { border-color: @text; }
 QPushButton#capture:focus { border-color: @text; }
 QPushButton#capture:disabled { background: @capture_disabled; }
+QPushButton#capture[live="busy"]:disabled { background: @disabled_bg; }
 QPushButton#mode {
     border: 1px solid transparent; background: transparent; border-radius: 7px;
     padding: 5px 4px; color: @muted;
@@ -340,6 +346,8 @@ QToolButton#chiplink {
     background: @surface; border: 1px solid @border; border-radius: 12px;
     color: @text; font-size: {-1}; padding: 2px 5px 2px 8px;
 }
+QToolButton#chiplink[opens="true"] { padding-right: 20px; }
+QToolButton#chiplink[tall="true"] { border-radius: 13px; padding: 3px 7px 3px 8px; }
 QToolButton#chiplink:hover { background: @hover; border-color: @outline; }
 QToolButton#profilechip {
     background: @surface; border: 1px solid @border; border-radius: 13px;
@@ -355,18 +363,20 @@ QToolButton#chiplink:focus { border: 1px solid @accent; }
 QPushButton#destructive { color: @danger; border-color: @danger; background: transparent; }
 QPushButton#destructive:hover { background: @danger_tint; }
 QPushButton#destructive:disabled { color: @disabled_text; border-color: @border; background: transparent; }
-QToolButton#round {
-    background: @surface; border: 1px solid @outline; border-radius: 21px;
-    min-width: 40px; max-width: 40px; min-height: 40px; max-height: 40px; padding: 0;
+/* Beside the main button while something records: an icon and its word. */
+QPushButton#pill, QPushButton#pillDanger {
+    background: @surface; border: 1px solid @outline; border-radius: 19px;
+    padding: 0 12px; min-height: 36px;
 }
-QToolButton#round:hover { background: @hover; }
-QToolButton#round:focus { border: 2px solid @accent; }
-QToolButton#roundDanger {
-    background: @surface; border: 1px solid @danger; border-radius: 21px;
-    min-width: 40px; max-width: 40px; min-height: 40px; max-height: 40px; padding: 0;
+QPushButton#pillDanger { border-color: @danger; color: @danger; }
+/* In a row with ordinary buttons they have their shape. */
+QPushButton#pill[plain="true"], QPushButton#pillDanger[plain="true"] {
+    border-radius: 7px; padding: 6px 10px; min-height: 18px;
 }
-QToolButton#roundDanger:hover { background: @danger_tint; }
-QToolButton#roundDanger:focus { border: 2px solid @danger; }
+QPushButton#pill:hover { background: @hover; }
+QPushButton#pillDanger:hover { background: @danger_tint; }
+QPushButton#pill:focus { border: 2px solid @accent; }
+QPushButton#pillDanger:focus { border: 2px solid @danger; }
 QToolButton#more, QToolButton#tool {
     background: @surface; border: 1px solid @border; border-radius: 7px;
     padding: 4px 8px; min-height: 19px;
@@ -392,13 +402,23 @@ QToolButton#info:hover { background: @hover; }
 QToolButton#info:focus { border: 1px solid @accent; }
 QLabel:disabled { color: @disabled_text; }
 /* Scroll bars take the colour of whatever they sit on (the window, a card),
-   never a band of their own; the corner between two bars does the same. */
-QScrollBar:vertical { background: transparent; width: 12px; }
-QScrollBar::handle:vertical { background: @border; min-height: 24px; border-radius: 6px; }
+   never a band of their own; the corner between two bars does the same. The
+   handle is slim and keeps clear of what it scrolls; the whole width takes the
+   pointer. */
+QScrollBar:vertical { background: transparent; width: 14px; }
+QScrollBar::handle:vertical {
+    background: @border; min-height: 24px; border-radius: 3px; margin: 1px 1px 1px 7px;
+}
+QScrollBar::handle:vertical:hover, QScrollBar::handle:vertical:pressed,
+QScrollBar::handle:horizontal:hover, QScrollBar::handle:horizontal:pressed {
+    background: @outline;
+}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-QScrollBar:horizontal { background: transparent; height: 12px; }
-QScrollBar::handle:horizontal { background: @border; min-width: 24px; border-radius: 6px; }
+QScrollBar:horizontal { background: transparent; height: 14px; }
+QScrollBar::handle:horizontal {
+    background: @border; min-width: 24px; border-radius: 3px; margin: 7px 1px 1px 1px;
+}
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
 QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
 QAbstractScrollArea::corner { background: transparent; border: none; }

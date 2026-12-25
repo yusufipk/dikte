@@ -800,7 +800,9 @@ class Dikte:
                     t("The text was pasted without cleanup.") if uncleaned == "pasted"
                     else t("The text was copied without cleanup."))
         else:
-            message = t("Transcript ready") if kind == DICTATION else ""
+            message = "" if kind != DICTATION else (
+                t("The text was pasted.") if getattr(self, "_last_paste", False)
+                else t("The text was copied to the clipboard."))
         self.home_messages[kind] = message
         window = getattr(self, "home_window", None)
         if window is not None:
@@ -1745,7 +1747,9 @@ class Dikte:
             # While a new recording is on, the flash is skipped: the text
             # arriving where the cursor is says everything it would have.
             self.overlay.show_done(
-                t("Transcript ready: {preview}", preview=_preview(text))
+                t("Pasted: {preview}", preview=_preview(text))
+                if getattr(self, "_last_paste", self.conf["auto_paste"])
+                else t("Copied: {preview}", preview=_preview(text))
             )
         self.cues.play("done")
         self._transcript_settled({"ok": True, "text": text, "raw": _raw,

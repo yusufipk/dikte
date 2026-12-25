@@ -133,9 +133,7 @@ TR = {
     'Open Dikte': 'Dikteyi aç',
     '{error}\n\nThe recording has been kept. Meeting → Minutes can try again.': '{error}\n\nKayıt korundu. Toplantı → Tutanaklar bölümünden yeniden deneyebilirsin.',
     'Original text kept, cleanup failed: {error}': 'Ham metin korundu, düzenleme başarısız: {error}',
-    'Transcript ready: {preview}': 'Metin hazır: {preview}',
     'Editing did not finish. The original text was kept. {error}': 'Düzenleme tamamlanamadı. Ham metin korundu. {error}',
-    'Transcript ready': 'Metin hazır',
     'Text editing and dictionary': 'Metin düzenleme ve sözlük',
     'Settings category': 'Ayar kategorisi',
     'Apply changes': 'Değişiklikleri uygula',
@@ -732,7 +730,6 @@ TR = {
         "Komutun içinde çalıştığı dizin; hangi projenin talimatlarını ve "
         "dosyalarını göreceğini bu belirler. Kendi skill'lerin ve servislerin "
         "hangi dizin olursa olsun oradadır.",
-    "Give up after": "Şu süreden sonra vazgeç",
     "A command still running after this is given up on. The tray menu can stop "
     "one earlier.":
         "Bu süreden sonra hâlâ süren komuttan vazgeçilir. Tepsi menüsünden daha "
@@ -934,8 +931,8 @@ TR = {
         "için bir gigabaytın üzerinde, bir LLM için birkaç gigabayt. Bellekten "
         "çıkarmak bunu masaüstünün geri kalanına iade eder, sonraki dikte de "
         "modeli birkaç saniye bekleyerek yeniden yükler.",
-    " minute": " dakika",
-    " minutes": " dakika",
+    " minute": " dk",
+    " minutes": " dk",
     "After": "Bekleme süresi",
     "Unload the model": "Modeli bellekten çıkar",
     "Unload the models": "Modelleri bellekten çıkar",
@@ -1262,10 +1259,6 @@ TR = {
     " ({program})": " ({program})",
     " (program unknown)": " (program bilinmiyor)",
     "Dictionary entry": "Sözlük kaydı",
-    "e.g. dikte": "örn. dikte",
-    "Optional, e.g. Dikte": "İsteğe bağlı, örn. Dikte",
-    "Word or expression": "Kelime veya ifade",
-    "Preferred spelling": "Tercih edilen yazım",
     "Search": "Ara",
     "Add…": "Ekle…",
     "Edit…": "Düzenle…",
@@ -1278,7 +1271,6 @@ TR = {
     "Learn names and terms from my dictations": "Diktelerimden isim ve terim öğren",
     "Only ordinary dictations are read, and only once they have been cleaned up and finished without a warning: never meetings, files, the assistant, translations, the clipboard or other programs. A name written with a capital in the middle of a sentence is added after it has come through three dictations unchanged, marked Auto. So is a misheard word the cleanup puts right the same way three times (Klod Kod to Claude Code), with what it was heard as. Until then what is being counted is kept in the dictionary file. A learned entry you delete is not learned again. The learning runs on this computer; what it adds is sent to the models with the rest of the dictionary.": "Yalnızca sıradan dikteler okunur, o da temizlendikten ve uyarısız bittikten sonra: toplantılar, dosyalar, asistan, çeviriler, pano ya da başka programlar asla okunmaz. Cümle ortasında büyük harfle yazılan bir isim, üç diktede değişmeden geçtikten sonra Otomatik işaretiyle eklenir. Temizlemenin üç kez aynı şekilde düzelttiği, yanlış duyulmuş bir kelime de (Klod Kod yerine Claude Code) nasıl duyulduğuyla birlikte öyle eklenir. O zamana kadar sayılanlar sözlük dosyasında tutulur. Öğrenilmiş bir kaydı silersen bir daha öğrenilmez. Öğrenme bu bilgisayarda yapılır; eklediği kayıtlar sözlüğün geri kalanıyla birlikte modellere gider.",
     "Names and terms you say often. They go to the transcription model as a hint, and to the cleanup model as a glossary, so it can repair the ones that still come out wrong. Every profile uses the same dictionary, and so do audio files and meetings.": "Sık söylediğin isimler ve terimler. Konuşma modeline ipucu, temizleme modeline sözlük olarak gider; böylece yine yanlış çıkanları düzeltebilir. Bütün profiller aynı sözlüğü kullanır, ses dosyaları ve toplantılar da.",
-    "Leave the spelling empty when the word is already written the way you want it. With one, the cleanup model is told to write the word that way.": "Kelime zaten istediğin gibi yazılıyorsa yazımı boş bırak. Doldurursan temizleme modeline kelimeyi böyle yazması söylenir.",
     "That word is already in the dictionary.": "Bu kelime sözlükte zaten var.",
     "What profiles may do": "Profillerin yapabilecekleri",
     "Apply the writing style of the profile": "Profilin yazım üslubunu uygula",
@@ -1464,8 +1456,6 @@ TR = {
     "Names help the spelling and the minutes.": "İsimler yazımı ve tutanağı iyileştirir.",
     "Meetings cannot be recorded on this system.": "Bu sistemde toplantı kaydedilemez.",
     "How they work": "Çalışma şekli",
-    "Installed shortcuts start working after you log in again.":
-        "Kurulan kısayollar yeniden oturum açınca çalışmaya başlar.",
     "Dikte holds these combinations while it runs.": "Dikte bu kombinasyonları çalıştığı sürece tutar.",
     "Dikte listens for these combinations while it runs.": "Dikte bu kombinasyonları çalıştığı sürece dinler.",
     "Desktop command": "Masaüstü komutu",
@@ -1577,8 +1567,6 @@ TR = {
     "Transcribe the kept recording again.": "Saklanan kaydı yeniden yazıya çevir.",
     "The recording is gone; dictate it again.": "Kayıt yok; yeniden dikte et.",
     "Recording now": "Şu an kaydediliyor",
-    "Ask by voice; the conversation shows here.":
-        "Sesle sor, sohbet burada görünür.",
     "Transcription failed. {reason}": "Yazıya çevrilemedi. {reason}",
     "{model} (default)": "{model} (varsayılan)",
     "Assistant request failed": "Asistan isteği başarısız oldu",
@@ -1737,18 +1725,15 @@ TR = {
     "Open model settings": "Model ayarlarını aç",
     "Clean the text up": "Metni temizle",
     "Open folder": "Klasörü aç",
-    "Saved in {folder}.": "{folder} klasörüne kaydedildi.",
     "Save as…": "Farklı kaydet…",
     "Text (.txt)": "Metin (.txt)",
     "Subtitles (.srt)": "Altyazı (.srt)",
     "Shortcuts work without logging in again":
         "Kısayollar yeniden oturum açmadan çalışsın",
-    "Make it work now": "Hemen çalıştır",
+    "Use it now": "Hemen çalıştır",
     "After login": "Oturum açınca",
     "For when the {desktop} shortcut is not active yet. Dikte reads the keys itself, from /dev/input. The only difference: the key combination also reaches the focused application.":
         "{desktop} kısayolu henüz etkin değilken kullanılır. Dikte tuşları /dev/input üzerinden kendisi okur. Tek farkı, tuş kombinasyonunun odaktaki uygulamaya da gitmesidir.",
-    "KWin only reads shortcut settings at startup. A shortcut applied here shows up under System Settings → Shortcuts, but it will not fire until you log out and back in. Until then, tick the box above.":
-        "KWin kısayol ayarlarını yalnızca açılışta okur. Burada uygulanan kısayol Sistem Ayarları → Kısayollar altında görünür, ama oturumu kapatıp açana kadar çalışmaz. O zamana kadar yukarıdaki kutuyu işaretle.",
     "Press or pick keys": "Tuşlara bas veya seç",
     "Installed": "Kurulu",
     "Profile": "Profil",
@@ -1769,4 +1754,22 @@ TR = {
     "Translation is off.": "Çeviri kapalı.",
     "Turn on": "Aç",
     "Turn on: {name}": "Aç: {name}",
+    "Pasted: {preview}": "Yapıştırıldı: {preview}",
+    "Copied: {preview}": "Panoya kopyalandı: {preview}",
+    "The text was pasted.": "Metin yapıştırıldı.",
+    "The text was copied to the clipboard.": "Metin panoya kopyalandı.",
+    "Share this code with nobody: it holds your API keys.":
+        "Bu kodu kimseyle paylaşma, API anahtarlarını taşır.",
+    "The text was saved next to the file.": "Metin, dosyanın yanına kaydedildi.",
+    "Change…": "Değiştir…",
+    "Say for example: “Write a short invitation to Thursday's meeting.”":
+        "Örneğin şöyle de: “Perşembe toplantısı için kısa bir davet yaz.”",
+    "KWin only reads shortcut settings at startup, so a shortcut installed here works after you log in again.":
+        "KWin kısayol ayarlarını yalnızca açılışta okur, bu yüzden burada kurulan kısayol yeniden oturum açınca çalışır.",
+    "Timeout": "Zaman aşımı",
+    "Today": "Bugün",
+    "Yesterday": "Dün",
+    "e.g. Dikte": "örn. Dikte",
+    "Only for a word that keeps coming out wrong: what is written now. The cleanup model is told to write the word above instead.":
+        "Yalnızca sürekli yanlış çıkan bir kelime için: şu an ne yazıldığı. Temizleme modeline onun yerine yukarıdaki kelimeyi yazması söylenir.",
 }

@@ -76,7 +76,7 @@ class PhoneDialog(QDialog):
         # Said on screen, not only in a tooltip: a photo of this window is
         # the way the keys would leak, and nobody hovers before taking one.
         self.secret = widgets.Notice()
-        self.secret.set(t("The code holds your API keys."), t("Do not share a picture of it."))
+        self.secret.set(t("Share this code with nobody: it holds your API keys."))
         column.addWidget(self.secret)
 
         self.status = widgets.StatusLine()

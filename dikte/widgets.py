@@ -14,11 +14,11 @@ from typing import ClassVar
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (QAction, QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPainterPath,
-                         QPalette, QPen, QPixmap, QTextOption)
+                         QLinearGradient, QPalette, QPen, QPixmap, QTextOption, QValidator)
 from PyQt6.QtWidgets import (
     QBoxLayout, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QPlainTextEdit,
     QPushButton, QScrollArea, QTextEdit,
-    QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionComboBox, QStylePainter,
+    QSizePolicy, QSpinBox, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionComboBox, QStylePainter,
     QToolButton, QVBoxLayout, QWidget, QWidgetItem,
 )
 
@@ -36,6 +36,10 @@ LETTER_ROLE = Qt.ItemDataRole.UserRole + 14
 CHECK_ROLE = Qt.ItemDataRole.UserRole + 15
 # A word in a pill at the right end of an inline row.
 TAG_ROLE = Qt.ItemDataRole.UserRole + 16
+# The word over the first row of a group ("Today"), and whether a row is the
+# last one of its group, which has no line under it.
+DAY_ROLE = Qt.ItemDataRole.UserRole + 17
+LAST_ROLE = Qt.ItemDataRole.UserRole + 18
 
 # ---- the layout system ------------------------------------------------------
 # One set of measures for every window, so a card, a page and a form start
@@ -70,7 +74,7 @@ GROUP_GAP = 14
 # A page's primary action is never narrower than this.
 PRIMARY_MIN = 140
 # How wide the vertical scroll bar is (theme: QScrollBar:vertical).
-SCROLL_BAR = 12
+SCROLL_BAR = 14
 # The margin inside every dialog.
 DIALOG_PAD = 20
 
@@ -199,6 +203,16 @@ def _draw(painter, name, color):
         p.drawLine(QPointF(12, 12), QPointF(21, 12))
         p.drawLine(QPointF(17, 12), QPointF(17, 15.5))
         p.drawLine(QPointF(20, 12), QPointF(20, 15))
+    elif name == "shield":
+        path = QPainterPath(QPointF(12, 3))
+        path.lineTo(19.5, 6)
+        path.lineTo(19.5, 11.5)
+        path.quadTo(19.5, 18, 12, 21)
+        path.quadTo(4.5, 18, 4.5, 11.5)
+        path.lineTo(4.5, 6)
+        path.closeSubpath()
+        p.drawPath(path)
+        p.drawPolyline(QPointF(8.8, 12), QPointF(11.2, 14.4), QPointF(15.4, 9.8))
     elif name == "edit":
         path = QPainterPath(QPointF(5, 19))
         path.lineTo(5.6, 15.4)
@@ -639,9 +653,12 @@ class EmptyState(QFrame):
         """A small button after the others, inside the centred row."""
         self.buttons.insertWidget(self.buttons.count() - 1, button)
 
-    def say(self, text, action=False):
+    def say(self, text, action=False, glyph=""):
         self.label.setText(text)
         self.button.setVisible(action)
+        if glyph and glyph != self.badge.name:
+            self.badge.name = glyph
+            self.badge.restyle()
 
 
 class ElidedCombo(QObject):
@@ -1079,6 +1096,56 @@ class SteadyBar(QObject):
         return False
 
 
+class EdgeFades(QObject):
+    """A soft edge at the top and the bottom of a scroll area with more to
+    scroll to there, so that a card cut by the edge reads as going on. For an
+    area on the window's own background."""
+
+    DEPTH = 18
+
+    def __init__(self, area):
+        super().__init__(area)
+        self.area = area
+        self.edges = [_Fade(area, top) for top in (True, False)]
+        bar = area.verticalScrollBar()
+        bar.valueChanged.connect(self.sync)
+        bar.rangeChanged.connect(self.sync)
+        area.viewport().installEventFilter(self)
+        self.sync()
+
+    def sync(self, *_):
+        view, bar = self.area.viewport().geometry(), self.area.verticalScrollBar()
+        for edge in self.edges:
+            y = view.top() if edge.top else view.bottom() + 1 - self.DEPTH
+            edge.setGeometry(view.left(), y, view.width(), self.DEPTH)
+            edge.setVisible(bar.value() > bar.minimum() if edge.top
+                            else bar.value() < bar.maximum())
+            edge.raise_()
+
+    def eventFilter(self, _viewport, event):
+        if event.type() == QEvent.Type.Resize and not sip.isdeleted(self.area):
+            self.sync()
+        return False
+
+
+class _Fade(QWidget):
+    def __init__(self, area, top):
+        super().__init__(area)
+        self.top = top
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def paintEvent(self, _event):
+        solid = QColor(colors_for(self)["base"])
+        clear = QColor(solid)
+        clear.setAlpha(0)
+        shade = QLinearGradient(0, 0, 0, self.height())
+        shade.setColorAt(0, solid if self.top else clear)
+        shade.setColorAt(1, clear if self.top else solid)
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), shade)
+        painter.end()
+
+
 class _Responsive(QWidget):
     """A box that picks its arrangement from the room its scroll area has,
     and again whenever that room changes."""
@@ -1134,7 +1201,8 @@ class Columns(_Responsive):
     cards stretch to the taller one's height, so no column ends ragged. A
     single `(cell,)` spans the whole width. A cell is a widget or a list of
     widgets stacked in it (the ones shown take the cell's height between
-    them, for a set of boxes of which one is visible at a time). A widget
+    them, for a set of boxes of which one is visible at a time); `order` may
+    name the stack or the widgets in it one by one. A widget
     whose "cell_stretch" property is 0 keeps its own height there, so a
     small box stacked under a big one leaves the slack to the big one.
 
@@ -1164,11 +1232,14 @@ class Columns(_Responsive):
         come and go."""
         wide, self.wide = self.wide, None
         before, self._stacks = self._stacks, []
+        self._stacked = {}
         self.rows = [tuple(self._cell(item) for item in row) for row in rows]
         cells = {id(item): cell for row, wrapped in zip(rows, self.rows)
                  for item, cell in zip(row, wrapped)}
         if order is not None:
-            self.order = [cells[id(item)] for item in order]
+            # A section named on its own leaves its stack while the page is
+            # one column.
+            self.order = [cells.get(id(item), item) for item in order]
         else:
             self.order, lefts, rights = [], [], []
             for row in self.rows + [()]:
@@ -1183,6 +1254,12 @@ class Columns(_Responsive):
             stack.hide()
             stack.deleteLater()
 
+    def _fill(self, stack):
+        """Put a stack's sections in it, those the single column took out too."""
+        for widget in self._stacked[stack]:
+            stretch = widget.property("cell_stretch")
+            stack.layout().addWidget(widget, 1 if stretch is None else int(stretch))
+
     def _cell(self, item):
         if not isinstance(item, (list, tuple)):
             return item
@@ -1190,16 +1267,17 @@ class Columns(_Responsive):
         column = QVBoxLayout(cell)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
-        for widget in item:
-            stretch = widget.property("cell_stretch")
-            column.addWidget(widget, 1 if stretch is None else int(stretch))
         self._stacks.append(cell)
+        self._stacked[cell] = list(item)
+        self._fill(cell)
         return cell
 
     def _fits(self, width):
         def widest(cells):
-            return max((cell.minimumSizeHint().width() for cell in cells
-                        if not cell.isHidden()), default=0)
+            # A stack by what goes in it, which the single column may hold.
+            parts = [part for cell in cells for part in self._stacked.get(cell, (cell,))]
+            return max((part.minimumSizeHint().width() for part in parts
+                        if not part.isHidden()), default=0)
         pairs = [row for row in self.rows if len(row) == 2]
         need = widest([row[0] for row in pairs]) + widest([row[1] for row in pairs])
         need = max(need + self.spacing,
@@ -1212,6 +1290,11 @@ class Columns(_Responsive):
         self.wide = wide
         while self.grid.count():
             self.grid.takeAt(0)
+        for stack in self._stacks:
+            whole = wide or stack in self.order
+            if whole:
+                self._fill(stack)
+            stack.setVisible(whole)
         if wide:
             for index, row in enumerate(self.rows):
                 if len(row) == 2:
@@ -1250,6 +1333,23 @@ def short_time(stamp, now=None):
         return t("Yesterday {time}", time=clock)
     day = t("{day} {month}", day=when.day, month=t(_MONTHS[when.month - 1]))
     return f"{day} {clock}" if when.year == now.year else f"{day} {when.year} {clock}"
+
+
+def day_name(stamp, now=None):
+    """The day of `stamp` as the word over a group of rows: "Today",
+    "Yesterday", "3 Nov", and "3 Nov 2025" for another year; "" for one it
+    cannot read."""
+    try:
+        when = datetime.datetime.fromisoformat(str(stamp).strip())
+    except ValueError:
+        return ""
+    now = now or datetime.datetime.now()
+    if when.date() == now.date():
+        return t("Today")
+    if when.date() == now.date() - datetime.timedelta(days=1):
+        return t("Yesterday")
+    day = t("{day} {month}", day=when.day, month=t(_MONTHS[when.month - 1]))
+    return day if when.year == now.year else f"{day} {when.year}"
 
 
 def day_time(stamp, now=None):
@@ -1291,6 +1391,30 @@ class Chip(QLabel):
         super().showEvent(event)
 
 
+class ChipButton(QToolButton):
+    """A chip that opens the settings it names: an arrow at its right end
+    tells it from one that only says something."""
+
+    ARROW = 12
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("chiplink")
+        self.setProperty("opens", True)
+        self.setIconSize(QSize(14, 14))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawPixmap(QRect(self.width() - self.ARROW - 6,
+                                 (self.height() - self.ARROW) // 2, self.ARROW, self.ARROW),
+                           glyph_pixmap("chevron", colors_for(self)["muted"], self.ARROW))
+        painter.end()
+
+
 class ChipRow(QWidget):
     """A centred row of glyph + text pairs. `set_chips` takes
     [(glyph, text, tooltip)] or [(glyph, text, tooltip, callback)], and the
@@ -1319,7 +1443,7 @@ class ChipRow(QWidget):
 
     def set_chips(self, chips, tooltip=""):
         self.setToolTip(tooltip)
-        spec = (tuple(chips), tooltip)
+        spec = (tuple(chips), tooltip, self.max_width)
         if spec == self._spec:
             return
         self._spec = spec
@@ -1335,16 +1459,12 @@ class ChipRow(QWidget):
             self.layout_.addStretch(1)
         for name, text, tip, *callback in chips:
             if callback and callback[0] is not None:
-                button = QToolButton()
-                button.setObjectName("chiplink")
-                button.setIconSize(QSize(14, 14))
+                button = ChipButton()
                 button.ensurePolished()
                 button.setText(button.fontMetrics().elidedText(
                     text, Qt.TextElideMode.ElideRight, self.max_width))
                 button.setToolTip(tip or tooltip)
                 button.setAccessibleName(text)
-                button.setCursor(Qt.CursorShape.PointingHandCursor)
-                button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
                 if name:
                     button.setIcon(glyph(name, colors_for(self)["muted"], 14))
                 button.clicked.connect(callback[0])
@@ -1482,8 +1602,8 @@ class Split(_Responsive):
     With `splitter` the stacked panes share a handle the user can drag: the
     list starts at `share` of the height, never below `min_rows` whole rows
     while the reader keeps `second_min`, always ends on a whole row, and the
-    split is remembered under `name` for the session. While `folded` it is one
-    row tall, whatever was dragged, and the reader has the rest.
+    split is remembered under `name` for the session. While `folded` it is two
+    rows tall, whatever was dragged, and the reader has the rest.
     """
 
     # The line under the last row in view and the hair under it: with more
@@ -1613,7 +1733,7 @@ class Split(_Responsive):
         of them while the reader keeps its minimum."""
         room = max(0, total - self.second_min)
         if self.folded:
-            return rows_height(self.first, 1) - self.RULE
+            return rows_height(self.first, 2) - self.RULE
         floor = min(rows_height(self.first, self.min_rows), room)
         height = min(max(wanted, floor), room) if room else wanted
         snapped = max(whole_rows(self.first, height), min(floor, height))
@@ -1673,7 +1793,12 @@ class RowDelegate(QStyledItemDelegate):
 
     Every row ends its text before the place of its actions, which are drawn
     on the one under the pointer and the selected ones: neither the height of
-    a row nor where its lines break changes under the pointer.
+    a row nor where its lines break changes under the pointer. With `low`
+    they stand at the end of the meta line instead, and the text has the whole
+    width.
+
+    A row with a DAY_ROLE starts a group: the word stands over it, outside
+    what is marked when the row is selected.
     """
 
     PAD_V = 11
@@ -1684,7 +1809,7 @@ class RowDelegate(QStyledItemDelegate):
     COLUMN = 0.42
 
     def __init__(self, view, lines=2, actions=(), marks=False, badges=True, inline=False,
-                 slots=0, flash=None, flash_word=""):
+                 slots=0, flash=None, flash_word="", low=False):
         """`actions` are (glyph, tooltip, callback) drawn at the right end of
         the row under the pointer and on the selected row, each called with
         the row's index when pressed. It may also be a function of a row's
@@ -1710,6 +1835,7 @@ class RowDelegate(QStyledItemDelegate):
         self.marks = marks
         self.badges = badges
         self.inline = inline
+        self.low = low
         if self.slots:
             view.viewport().installEventFilter(self)
 
@@ -1730,7 +1856,7 @@ class RowDelegate(QStyledItemDelegate):
         or of the confirmation shown over them, and its check mark, so the
         text never runs under any of them."""
         room = 24 if self.marks and index.data(CHECK_ROLE) else 0
-        if self.slots:
+        if self.slots and not self.low:
             actions = len(self.actions_for(index)) * (self.ACTION + 4)
             if flashing and self.flash_word:
                 actions = max(actions, self._pill_size(self.view.font(), self.flash_word)[0])
@@ -1744,13 +1870,20 @@ class RowDelegate(QStyledItemDelegate):
     def _text_width(self, width, index, flashing=False):
         return max(80, width - self.PAD_H * 2 - self._lead() - self._trailing(index, flashing))
 
+    def _day_height(self, index):
+        """What the word over the first row of a group takes of its height."""
+        if not index.data(DAY_ROLE):
+            return 0
+        return QFontMetrics(self._pill_font(self.view.font())).height() + 14
+
     def action_rects(self, rect, actions=None):
         """Where each action of a row drawn in `rect` sits."""
         rects = []
         right = rect.right() - self.PAD_H
+        top = (rect.bottom() - 6 - self.ACTION if self.low
+               else rect.center().y() - self.ACTION // 2)
         for _ in (self.actions if actions is None else actions):
-            rects.insert(0, QRect(right - self.ACTION, rect.center().y() - self.ACTION // 2,
-                                  self.ACTION, self.ACTION))
+            rects.insert(0, QRect(right - self.ACTION, top, self.ACTION, self.ACTION))
             right -= self.ACTION + 4
         return rects
 
@@ -1824,13 +1957,23 @@ class RowDelegate(QStyledItemDelegate):
         under = QFontMetrics(meta).height() + 3 if index.data(META_ROLE) else 0
         height = (self.PAD_V * 2 + under
                   + QFontMetrics(body).lineSpacing() * max(1, len(lines)))
-        return QSize(width, max(height, self.BADGE + self.PAD_V * 2 if self.badges else 0))
+        return QSize(width, max(height, self.BADGE + self.PAD_V * 2 if self.badges else 0)
+                     + self._day_height(index))
 
     def paint(self, painter, option, index):
         colors = colors_for(self.view)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = option.rect
+        day = self._day_height(index)
+        if day:
+            painter.setFont(self._pill_font(option.font))
+            painter.setPen(QColor(colors["muted"]))
+            painter.drawText(QRect(rect.x() + self.PAD_H, rect.y() + 8,
+                                   rect.width() - 2 * self.PAD_H, day - 12),
+                             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                             index.data(DAY_ROLE))
+            rect = rect.adjusted(0, day, 0, 0)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
         if selected:
@@ -1844,7 +1987,8 @@ class RowDelegate(QStyledItemDelegate):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(colors["hover"]))
             painter.drawRoundedRect(QRectF(rect.adjusted(3, 2, -3, -2)), 7, 7)
-        if not selected and index.row() < index.model().rowCount() - 1:
+        if not selected and index.row() < index.model().rowCount() - 1 \
+                and not index.data(LAST_ROLE):
             painter.setPen(QPen(QColor(colors["border"]), 1))
             y = rect.bottom()
             painter.drawLine(rect.x() + self.PAD_H, y, rect.right() - self.PAD_H, y)
@@ -1891,7 +2035,7 @@ class RowDelegate(QStyledItemDelegate):
         width = self._text_width(rect.width(), index, bool(flash))
         meta_metrics, body_metrics = QFontMetrics(meta), QFontMetrics(body)
         if self.inline:
-            self._paint_inline(painter, index, rect, left, body, meta, colors, acting)
+            self._paint_inline(painter, index, rect, left, body, meta, colors, acting, selected)
             painter.restore()
             return
         lines = self._body_lines(index.data(BODY_ROLE) or "", body_metrics,
@@ -1914,6 +2058,9 @@ class RowDelegate(QStyledItemDelegate):
         # of the text colour to stay readable.
         painter.setPen(QColor(mix(tone, colors["text"], 0.35) if selected else tone))
         said = index.data(META_ROLE) or ""
+        if self.low and acting:
+            width -= (self._pill_size(option.font, flash)[0] if flash else
+                      len(self.actions_for(index)) * (self.ACTION + 4)) + 4
         if isinstance(said, list):
             if not acting and self.slots:
                 # One line whatever its width, so it may use the actions'
@@ -1943,8 +2090,8 @@ class RowDelegate(QStyledItemDelegate):
         font = self._pill_font(option.font)
         icon = 14
         width, height = self._pill_size(option.font, word)
-        pill = QRectF(rect.right() - self.PAD_H - width, rect.center().y() - height / 2,
-                      width, height)
+        middle = rect.bottom() - 6 - self.ACTION / 2 if self.low else rect.center().y()
+        pill = QRectF(rect.right() - self.PAD_H - width, middle - height / 2, width, height)
         back = mix(colors["surface"], colors["accent"], 0.2) if selected else colors["surface"]
         painter.setPen(QPen(QColor(colors["accent"]), 1))
         painter.setBrush(QColor(mix(back, colors["accent"], 0.18)))
@@ -1957,11 +2104,13 @@ class RowDelegate(QStyledItemDelegate):
         painter.drawText(QRectF(x + icon + 6, pill.y(), width, pill.height()),
                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, word)
 
-    def _paint_inline(self, painter, index, rect, left, body, meta, colors, acting):
+    def _paint_inline(self, painter, index, rect, left, body, meta, colors, acting,
+                      selected=False):
         """One line: the body, the meta text muted in a column of its own, and
         the row's tag in a pill at the right end, before the actions."""
         middle = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        right = rect.right() - self.PAD_H - (self._trailing(index) if acting else 0)
+        right = rect.right() - self.PAD_H - (
+            self._trailing(index) if acting else 24 if self.marks and index.data(CHECK_ROLE) else 0)
         tag = index.data(TAG_ROLE) or ""
         if tag:
             font = self._pill_font(body)
@@ -1979,12 +2128,17 @@ class RowDelegate(QStyledItemDelegate):
         # By the list's own width: a scroll bar must not move the column away
         # from the heading over it.
         column = left + int((self.view.width() - 2 * (self.PAD_H + 2)) * self.COLUMN)
-        for text, font, role, x, end in (
-                (index.data(BODY_ROLE) or "", body, "text", left, column - 12 if extra else right),
-                (extra, meta, "muted", column, right)):
+        if isinstance(extra, list):
+            extra = fitting(extra, QFontMetrics(meta), right - column)
+        # Muted needs some of the text colour on the selected row's wash.
+        muted = mix(colors["muted"], colors["text"], 0.35) if selected else colors["muted"]
+        for text, font, color, x, end in (
+                (index.data(BODY_ROLE) or "", body, colors["text"], left,
+                 column - 12 if extra else right),
+                (extra, meta, muted, column, right)):
             if text and end - x > 20:
                 painter.setFont(font)
-                painter.setPen(QColor(colors[role]))
+                painter.setPen(QColor(color))
                 painter.drawText(QRect(x, rect.y(), end - x, rect.height()), middle,
                                  QFontMetrics(font).elidedText(
                                      text, Qt.TextElideMode.ElideRight, end - x))
@@ -2002,12 +2156,12 @@ def fitting(parts, metrics, width):
 
 
 def row_list(view, lines=2, actions=(), marks=False, badges=True, inline=False,
-             slots=0, flash=None, flash_word=""):
+             slots=0, flash=None, flash_word="", low=False):
     """Give a QListWidget the row delegate and the settings it relies on."""
     from PyQt6.QtWidgets import QListView
     view.setObjectName("rows")
     view.setItemDelegate(RowDelegate(view, lines, actions, marks, badges, inline,
-                                     slots, flash, flash_word))
+                                     slots, flash, flash_word, low))
     view.setMouseTracking(True)
     view.setUniformItemSizes(False)
     view.setResizeMode(QListView.ResizeMode.Adjust)
@@ -2445,12 +2599,13 @@ class DropZone(QFrame):
     Wide, the badge, the name and the button share one row; narrower than
     STACK_BELOW the button goes under the name, so the name keeps the width.
     The zone is as tall as what it holds. In a column of its own (set_tall)
-    all three stand in the middle of a target that takes the height it is
-    given, one under the other. Once there is a file (set_loaded) the
-    invitation is over, and with it the dashes."""
+    the invitation is a bigger target, with all three in its middle one under
+    the other. Once there is a file (set_loaded) the invitation is over: the
+    dashes go, and the zone is the one row at every width."""
 
     dropped = pyqtSignal(str)
     STACK_BELOW = 400
+    STACK_LOADED = 300
     TALL = 200
     DASH, GAP, RADIUS = 7, 5, 12
 
@@ -2475,7 +2630,7 @@ class DropZone(QFrame):
         self.top.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.column.addLayout(self.top)
         self.column.addStretch(0)
-        self.stacked = self.tall = self.loaded = False
+        self.stacked = self.tall = self.loaded = self.big = False
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self.setMaximumHeight(180)
 
@@ -2495,28 +2650,42 @@ class DropZone(QFrame):
         """Whether the zone holds a file rather than the invitation to one."""
         if loaded != self.loaded:
             self.loaded = loaded
+            self._shape()
             self.update()
 
     def set_tall(self, tall):
-        """A big target in a column of its own, or as tall as what it holds."""
-        if tall == self.tall:
+        """In a column of its own, or over what the file turns into."""
+        if tall != self.tall:
+            self.tall = tall
+            self._shape()
+
+    def _stacks(self):
+        """Whether the button goes under the name: a file's name says enough
+        in less room than the invitation, which wraps."""
+        return not self.big and self.width() < (self.STACK_LOADED if self.loaded
+                                                else self.STACK_BELOW)
+
+    def _shape(self):
+        big = self.tall and not self.loaded
+        if big == self.big:
+            self._restack()
             return
-        self.tall = tall
-        self._arrange(not tall and self.width() < self.STACK_BELOW)
-        self.top.setDirection(QBoxLayout.Direction.TopToBottom if tall
+        self.big = big
+        self._arrange(self._stacks())
+        self.top.setDirection(QBoxLayout.Direction.TopToBottom if big
                               else QBoxLayout.Direction.LeftToRight)
-        self.top.setStretchFactor(self.title, 0 if tall else 1)
+        self.top.setStretchFactor(self.title, 0 if big else 1)
         for part in (self.badge, self.button):
             self.top.setAlignment(part, Qt.AlignmentFlag.AlignCenter)
-        self.top.setAlignment(self.title, Qt.AlignmentFlag(0) if tall
+        self.top.setAlignment(self.title, Qt.AlignmentFlag(0) if big
                               else Qt.AlignmentFlag.AlignVCenter)
-        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter if tall else
+        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter if big else
                                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         for index in (0, self.column.count() - 1):
-            self.column.setStretch(index, 1 if tall else 0)
-        self.setMinimumHeight(self.TALL if tall else 0)
-        self.setMaximumHeight(16777215 if tall else 180)
-        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding if tall
+            self.column.setStretch(index, 1 if big else 0)
+        self.setMinimumHeight(self.TALL if big else 0)
+        self.setMaximumHeight(self.TALL if big else 180)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed if big
                            else QSizePolicy.Policy.Maximum)
 
     def paintEvent(self, _event):
@@ -2545,14 +2714,14 @@ class DropZone(QFrame):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if not self.tall and (event.size().width() < self.STACK_BELOW) != self.stacked:
+        if self._stacks() != self.stacked:
             # After this resize has been handled, and from the width the
             # zone has by then: moving the button changes the zone's height,
             # which asks the parent to lay out again.
             QTimer.singleShot(0, self._restack)
 
     def _restack(self):
-        self._arrange(not self.tall and self.width() < self.STACK_BELOW)
+        self._arrange(self._stacks())
 
     def _paths(self, event):
         mime = event.mimeData()
@@ -2662,6 +2831,58 @@ class FieldRow(QWidget):
                                   else QBoxLayout.Direction.LeftToRight)
             self.line.setStretch(self.line.count() - 1, 1 if under else 0)
             relayout(self)
+
+
+class DurationBox(QSpinBox):
+    """Seconds, said the way a person would: "5 min", "1 min 30 s", "45 s".
+    The arrows go by whole minutes from a minute up and by quarters of one
+    under it. A number typed without a unit is minutes, as the box shows it."""
+
+    PART = re.compile(r"\s*(\d+)\s*([^\W\d_]*)\.?\s*")
+
+    def textFromValue(self, value):
+        minutes, seconds = divmod(value, 60)
+        return " ".join(part for part in (
+            t("{minutes} min", minutes=minutes) if minutes else "",
+            t("{seconds} s", seconds=seconds) if seconds or not minutes else "") if part)
+
+    def _seconds(self, text):
+        """The seconds `text` says, or None where it says nothing yet."""
+        minute = t("{minutes} min", minutes="").strip().casefold()
+        second = t("{seconds} s", seconds="").strip().casefold()
+        total, at = 0, 0
+        while at < len(text):
+            part = self.PART.match(text, at)
+            if part is None:
+                return None
+            unit = part.group(2).casefold()
+            if unit and not minute.startswith(unit) and not second.startswith(unit):
+                return None
+            total += int(part.group(1)) * (1 if unit and second.startswith(unit) else 60)
+            at = part.end()
+        return total if text.strip() else None
+
+    def valueFromText(self, text):
+        seconds = self._seconds(text)
+        return self.value() if seconds is None else seconds
+
+    def validate(self, text, position):
+        seconds = self._seconds(text)
+        if seconds is not None and self.minimum() <= seconds <= self.maximum():
+            return QValidator.State.Acceptable, text, position
+        return QValidator.State.Intermediate, text, position
+
+    def stepBy(self, steps):
+        value = self.value()
+        for _ in range(abs(steps)):
+            if steps > 0:
+                step = 60 if value >= 60 else 15
+                value = (value // step + 1) * step
+            else:
+                step = 60 if value > 60 else 15
+                value = (value - 1) // step * step
+        self.setValue(value)
+        self.selectAll()
 
 
 def under(field, *notes):

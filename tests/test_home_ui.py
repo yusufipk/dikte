@@ -1,15 +1,17 @@
 """Native workspace navigation, capture boundaries and persisted results."""
 
+import datetime
 import itertools
 import os
 from types import SimpleNamespace
 from unittest import mock
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtGui import QFont, QFontMetrics
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QAbstractButton, QApplication, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QStyleOptionViewItem,
 )
 
 from dikte import config as cfg, home_ui, i18n, meeting, theme, widgets
@@ -569,9 +571,13 @@ class Home(HomeFixture):
         controller.home_window = self.window
         controller._waiters = {}
         cfg.append_history({"text": "Finished"})
-        controller._settle("dictation", {"ok": True, "text": "Finished"})
-        self.assertEqual(self.window.latest_text.toPlainText(), "Finished")
-        self.assertEqual(controller.home_messages["dictation"], "Transcript ready")
+        # Where the text went, not only that there is one.
+        for pasted, words in ((True, "The text was pasted."),
+                              (False, "The text was copied to the clipboard.")):
+            controller._last_paste = pasted
+            controller._settle("dictation", {"ok": True, "text": "Finished"})
+            self.assertEqual(self.window.latest_text.toPlainText(), "Finished")
+            self.assertEqual(controller.home_messages["dictation"], words)
 
 
 class Round4(HomeFixture):
@@ -1316,7 +1322,7 @@ class LiveCapture(HomeFixture):
     def test_the_disc_says_whether_it_records(self):
         button = self.window.capture_button
         for state, paused, role in (("idle", False, ""), ("recording", False, "rec"),
-                                    ("recording", True, "warn"), ("busy", False, "")):
+                                    ("recording", True, "warn"), ("busy", False, "busy")):
             self.controller.state, self.controller.paused = state, paused
             self.controller.recording = state == "recording"
             self.window.refresh()
@@ -1489,7 +1495,7 @@ class FirstRun(HomeFixture):
                 mock.patch.object(window, "_keys", return_value=["Ctrl", "Space"]), \
                 mock.patch.object(self.settings, "work_now") as now:
             window._refresh_setup_hint()
-            self.assertEqual(window.setup_shortcut.text(), "Make it work now")
+            self.assertEqual(window.setup_shortcut.text(), "Use it now")
             window.setup_shortcut.click()
         now.assert_called_once_with()
 
@@ -1717,9 +1723,10 @@ class Minutes(HomeFixture):
         self.controller.meeting_state = "recording"
         self.window.refresh()
         self.settle(8)
-        self.assertLess(listing.height(), before / 2)
-        first = listing.visualItemRect(listing.item(0))
-        self.assertGreaterEqual(listing.viewport().height(), first.bottom() - 3)
+        # Its own row and the one after it, both whole.
+        self.assertLess(listing.height(), before - 50)
+        second = listing.visualItemRect(listing.item(1))
+        self.assertGreaterEqual(listing.viewport().height(), second.bottom() - 3)
         # Reading another one meanwhile brings the list back.
         listing.setCurrentRow(1)
         self.settle(8)
@@ -1785,7 +1792,13 @@ class HistoryRows(HomeFixture):
         room = delegate.action_rects(listing.visualItemRect(listing.item(0)),
                                      delegate.actions_for(index))
         self.assertTrue(room)
-        self.assertLessEqual(delegate._text_width(width, index), min(r.left() for r in room))
+        # The buttons stand under the text, not beside it: 5 px of each is the
+        # room around its glyph.
+        self.assertGreater(delegate._text_width(width, index), min(r.left() for r in room))
+        _body, meta = delegate._fonts(QStyleOptionViewItem())
+        words = (listing.visualItemRect(listing.item(0)).bottom() - delegate.PAD_V
+                 - QFontMetrics(meta).height() - 3)
+        self.assertGreaterEqual(min(r.top() for r in room) + 5, words)
         before = listing.visualItemRect(listing.item(0)).height()
         listing.setCurrentRow(0)
         self.settle()
@@ -1946,25 +1959,89 @@ class Outcomes(HomeFixture):
         self.window.refresh()
         self.assertTrue(self.window.capture_undo.isHidden())
 
-    def test_starting_over_stands_with_what_throws_the_recording_away(self):
+    def test_starting_over_keeps_away_from_the_buttons_beside_stop(self):
         self.controller.state, self.controller.recording = "recording", True
         self.window.refresh()
         self.settle()
         restart = self.window.restart_button
         self.assertTrue(restart.isVisible())
-        self.assertEqual(restart.objectName(), self.window.cancel_button.objectName())
+        self.assertEqual(restart.text(), "Start over")
         self.assertIn("Discard", restart.toolTip())
 
         def middle(widget):
             return widget.mapTo(self.window, widget.rect().center())
         stop = middle(self.window.capture_button)
-        self.assertEqual(middle(restart).y(), middle(self.window.cancel_button).y())
-        self.assertGreater(middle(restart).x(), middle(self.window.cancel_button).x())
+        self.assertLess(restart.mapTo(self.window, restart.rect().bottomLeft()).y(),
+                        self.window.cancel_button.mapTo(self.window, QPoint(0, 0)).y())
+        self.assertLess(middle(restart).x(), stop.x())
+        # Each says what it does, not only in a tooltip.
+        self.assertEqual((self.window.pause_button.text(), self.window.cancel_button.text()),
+                         ("Pause", "Discard"))
         self.assertAlmostEqual(stop.x() - middle(self.window.pause_button).x(),
                                middle(self.window.cancel_button).x() - stop.x(), delta=2)
 
 
+class HistoryDays(HomeFixture):
+    def test_the_day_stands_over_the_first_row_of_each(self):
+        today = datetime.datetime.now().replace(hour=0, minute=1)
+        yesterday = today - datetime.timedelta(days=1)
+        for when, text in ((yesterday, "old bread"), (yesterday, "old milk"),
+                           (today, "new bread"), (today, "new milk")):
+            cfg.append_history({"ts": when.strftime("%Y-%m-%d %H:%M:%S"), "text": text})
+        self.window.show_mode("history")
+        history = self.settings.history
+
+        def days():
+            return [history.item(row).data(widgets.DAY_ROLE) for row in range(history.count())]
+        self.assertEqual(days(), ["Today", "", "Yesterday", ""])
+        self.assertEqual(history.item(0).data(widgets.META_ROLE), "00:01")
+        self.assertTrue(history.item(1).data(widgets.LAST_ROLE))
+        # Over the first the search lets through.
+        self.settings.history_search.setText("bread")
+        self.assertEqual([day for row, day in enumerate(days())
+                          if not history.item(row).isHidden()], ["Today", "Yesterday"])
+
+    def test_the_text_of_a_row_has_the_whole_width(self):
+        cfg.append_history({"ts": "2026-11-12 10:00:00", "text": "word " * 60})
+        self.window.show_mode("history")
+        self.settle()
+        history = self.settings.history
+        delegate, index = history.itemDelegate(), history.model().index(0, 0)
+        width = history.viewport().width()
+        self.assertEqual(delegate._text_width(width, index),
+                         width - 2 * delegate.PAD_H - delegate._lead())
+        # Its buttons are level with the line under the text.
+        rect = history.visualRect(index)
+        for spot in delegate.action_rects(rect, [None, None]):
+            self.assertGreater(spot.center().y(), rect.center().y() + 8)
+            self.assertLess(spot.bottom(), rect.bottom())
+
+
 class AssistantLayout(HomeFixture):
+    def test_the_facts_fit_the_narrowest_window(self):
+        self.window.resize(440, 580)
+        self.window.show_mode("ask")
+        self.settle()
+        row = self.window.ask_scope
+        self.assertLessEqual(row.minimumSizeHint().width(), 440 - 2 * home_ui.MARGIN)
+        for chip in row.chips:
+            self.assertTrue(chip.property("opens"))
+
+    def test_an_empty_conversation_is_a_card_like_every_empty_tab(self):
+        self.window.show_mode("ask")
+        for width in (640, 1440):
+            self.window.resize(width, 700)
+            self.settle()
+            self.assertEqual(self.window.ask_pane.objectName(), "card")
+        cfg.append_history({"ts": datetime.datetime.now().isoformat(sep=" ", timespec="seconds"),
+                            "text": "Done.", "mode": "ask", "question": "Do it."})
+        self.window.refresh_results()
+        self.window.refresh()
+        self.assertEqual(self.window.ask_pane.objectName(), "pane")
+        self.window.resize(640, 700)
+        self.settle()
+        self.assertEqual(self.window.ask_pane.objectName(), "")
+
     def test_with_nothing_asked_the_button_stands_under_the_invitation(self):
         for width in (640, 1440):
             with self.subTest(width=width):

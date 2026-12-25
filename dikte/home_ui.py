@@ -252,7 +252,8 @@ class CaptureButton(QPushButton):
 
     def set_live(self, role):
         """The disc in the colour of what goes on: "rec" while it records,
-        "warn" while that is paused, "" otherwise."""
+        "warn" while that is paused, "busy" while the last recording is on its
+        way (no colour of its own, so that the ring stands out), "" otherwise."""
         if (self.property("live") or "") != role:
             self.setProperty("live", role)
             self.style().unpolish(self)
@@ -324,20 +325,16 @@ class Spinner(QWidget):
         painter.end()
 
 
-# What a round button takes, its edge included (theme, QToolButton#round).
-ROUND = 42
-
-
-def _round(name, tooltip, callback, danger=False):
-    """A round icon button beside the main one, with its words as tooltip."""
-    button = QToolButton()
-    button.setObjectName("roundDanger" if danger else "round")
-    button.setToolTip(tooltip)
-    button.setAccessibleName(tooltip)
+def _pill(name, words, callback, danger=False):
+    """A button beside the main one while something records: an icon and its
+    word. All of them are as wide as the longest word any of them says, so the
+    one between two stays in the middle and none moves when a word changes."""
+    button = widgets.body_sized(_button(words, callback, "pillDanger" if danger else "pill"))
     button.setIconSize(QSize(18, 18))
-    button.setAutoRaise(False)
-    button.clicked.connect(callback)
     button.glyph = name
+    metrics = button.fontMetrics()
+    button.setFixedWidth(max(metrics.horizontalAdvance(t(word))
+                             for word in ("Pause", "Resume", "Discard")) + 18 + 34)
     policy = button.sizePolicy()
     policy.setRetainSizeWhenHidden(True)
     button.setSizePolicy(policy)
@@ -851,25 +848,28 @@ class HomeWindow(QWidget):
         self.capture_button.setIcon(self._mic_icon)
         self.capture_button.setIconSize(QSize(44, 44))
         self.capture_button.setFixedSize(112, 112)
-        # Pause on one side of the button, and on the other the two that throw
-        # the recording away, in the colour that says so. Hidden, they keep
-        # their room so the button never jumps, and the gap left of pause is
-        # what keeps it on the axis.
-        self.pause_button = _round("pause", t("Pause"), self._pause)
-        self.cancel_button = _round("trash", t("Discard"), self._cancel_capture, danger=True)
-        self.restart_button = _round("retry", t("Discard this recording and record again"),
-                                     self._start_over, danger=True)
-        self.restart_button.setAccessibleName(t("Start over"))
-        balance = QWidget()
-        balance.setFixedWidth(ROUND)
+        # Pause on one side of the button and Discard on the other. Hidden,
+        # they keep their room so the button never jumps.
+        self.pause_button = _pill("pause", t("Pause"), self._pause)
+        self.cancel_button = _pill("trash", t("Discard"), self._cancel_capture, danger=True)
+        # Start over cannot be taken back, so it keeps away from the two: at
+        # the other end of the profile chip's line (_place_profile_chip).
+        self.restart_button = QToolButton(self)
+        self.restart_button.setObjectName("chiplink")
+        self.restart_button.setProperty("tall", True)
+        self.restart_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.restart_button.setIconSize(QSize(14, 14))
+        self.restart_button.setText(t("Start over"))
+        self.restart_button.setToolTip(t("Discard this recording and record again"))
+        self.restart_button.clicked.connect(self._start_over)
+        self.restart_button.hide()
         self.capture_row = QWidget()
         capture_column = self._capture_column = QVBoxLayout(self.capture_row)
         capture_column.setContentsMargins(0, 0, 0, 0)
         capture_column.setSpacing(LINE_GAP)
         self._capture_buttons = QWidget()
         self._capture_buttons.setLayout(self._centered(
-            balance, self.pause_button, self.capture_button,
-            self.cancel_button, self.restart_button))
+            self.pause_button, self.capture_button, self.cancel_button))
         # The strip: the state at its head, level with the profile chip at its
         # right end, or under it where the two would meet
         # (_place_profile_chip). In the state's place, while nothing records,
@@ -881,8 +881,8 @@ class HomeWindow(QWidget):
         self._capture_top.setRowStretch(2, 1)
         self.capture_header.setContentsMargins(0, 0, 0, STATE_GAP - LINE_GAP)
         self._capture_top.addWidget(self.capture_header, 1, 0, 2, 1, Qt.AlignmentFlag.AlignTop)
-        self._capture_top.addWidget(self.profile_chip, 0, 0, Qt.AlignmentFlag.AlignRight
-                                    | Qt.AlignmentFlag.AlignTop)
+        for chip, side in self._corner_chips():
+            self._capture_top.addWidget(chip, 0, 0, side | Qt.AlignmentFlag.AlignTop)
         self._chip_place = None
         self._chip_words = ""
         capture_column.addWidget(self._capture_strip)
@@ -1091,6 +1091,11 @@ class HomeWindow(QWidget):
         self._dictation_main = main
         return page
 
+    def _corner_chips(self):
+        """The two at the ends of the state's line, and which end."""
+        return ((self.restart_button, Qt.AlignmentFlag.AlignLeft),
+                (self.profile_chip, Qt.AlignmentFlag.AlignRight))
+
     def _file_page(self):
         # No title: the tab says what the page is, and the page's own state
         # (a file transcribing) is in its card.
@@ -1207,8 +1212,10 @@ class HomeWindow(QWidget):
         # it is chosen in.
         self.ask_scope = widgets.ChipRow(max_width=190)
         self.ask_button = _button("", self._ask, "primary")
-        self.ask_pause = _round("pause", t("Pause"), self._pause)
-        self.ask_cancel = _round("trash", t("Discard"), self._cancel_ask, danger=True)
+        self.ask_pause = _pill("pause", t("Pause"), self._pause)
+        self.ask_cancel = _pill("trash", t("Discard"), self._cancel_ask, danger=True)
+        for button in (self.ask_pause, self.ask_cancel):
+            button.setProperty("plain", True)
         # A running request is stopped, not thrown away. Its button takes the
         # place and the size of the one it replaces, so nothing in the row
         # moves while the answer is on its way.
@@ -1241,10 +1248,13 @@ class HomeWindow(QWidget):
             [self.ask_pause, self.ask_action, self.ask_cancel, self.ask_new])
         self.ask_error = widgets.StatusLine()
         self.ask_thread = ChatThread()
+        widgets.EdgeFades(self.ask_thread)
         # Before the first question the invitation and the buttons stand
-        # together a little above the middle (_refresh_ask).
+        # together in a card, where the other tabs' empty cards have theirs
+        # (_refresh_ask).
         self.ask_empty = widgets.EmptyState(
-            "sparkle", t("Ask by voice; the conversation shows here."), framed=False)
+            "sparkle", t("Say for example: “Write a short invitation to Thursday's meeting.”"),
+            framed=False)
         for part in (self.ask_scope, self.ask_empty, self.ask_error, header):
             part.setContentsMargins(0, 0, widgets.SCROLL_BAR, 0)
         self.ask_pane = QFrame()
@@ -1259,7 +1269,23 @@ class HomeWindow(QWidget):
         pane.addStretch(0)
         page, self._ask_layout = self._template(self.ask_scope, (self.ask_pane, 1), fit=True)
         self._ask_wide = False
+        self._ask_frame = ""
         return page
+
+    def _frame_ask(self, empty):
+        """The card every empty tab shows while nothing has been asked, a
+        frame round the conversation in a wide window, and none in a small
+        one, where the width goes to the replies."""
+        frame = "card" if empty else "pane" if self._ask_wide else ""
+        if frame == self._ask_frame:
+            return
+        self._ask_frame = frame
+        widgets.set_role(self.ask_pane, frame)
+        pad, bar = (widgets.CARD_PAD, widgets.SCROLL_BAR) if frame else (0, 0)
+        self._ask_column.setContentsMargins(pad, pad, pad - bar, pad)
+        margins = self._ask_layout.contentsMargins()
+        self._ask_layout.setContentsMargins(0, margins.top(), bar, 0)
+        self.ask_scope.setContentsMargins(0, 0, 0 if frame else widgets.SCROLL_BAR, 0)
 
     def _history_page(self):
         # No title: the list is the page, its search over it, and each row
@@ -1572,12 +1598,6 @@ class HomeWindow(QWidget):
         QTimer.singleShot(0, self._place_profile_chip)
         if wide != self._ask_wide:
             self._ask_wide = wide
-            widgets.set_role(self.ask_pane, "pane" if wide else "")
-            pad, bar = (widgets.CARD_PAD, widgets.SCROLL_BAR) if wide else (0, 0)
-            self._ask_column.setContentsMargins(pad, pad, pad - bar, pad)
-            margins = self._ask_layout.contentsMargins()
-            self._ask_layout.setContentsMargins(0, margins.top(), bar, 0)
-            self.ask_scope.setContentsMargins(0, 0, 0 if wide else widgets.SCROLL_BAR, 0)
             self.refresh()
         if wide:
             QTimer.singleShot(0, self._fit_recent)
@@ -1621,6 +1641,8 @@ class HomeWindow(QWidget):
         self._arrange_dictation()
         QTimer.singleShot(0, self._fit_latest)
         self._arrange_history()
+        if self.ask_scope.max_width != self._chip_room():
+            self.refresh()
 
     def eventFilter(self, watched, event):
         if watched is getattr(self, "latest_text", None) and event.type() == QEvent.Type.KeyPress:
@@ -1712,7 +1734,7 @@ class HomeWindow(QWidget):
         self._mic_icon = microphone_icon(color=colors["accent_text"])
         self._stop_icon = microphone_icon(recording=True, color=colors["accent_text"])
         self.settings_button.setIcon(settings_icon(colors["muted"]))
-        self.capture_button.set_ring_color(colors["text"])
+        self.capture_button.set_ring_color(colors["accent"])
         for name, _title, glyph in self.MODES:
             icon = QIcon()
             for ratio in (1.0, 2.0):
@@ -1721,12 +1743,12 @@ class HomeWindow(QWidget):
                 icon.addPixmap(widgets.glyph_pixmap(glyph, colors["accent"], 16, ratio),
                                QIcon.Mode.Normal, QIcon.State.On)
             self.mode_buttons[name].setIcon(icon)
-        self._busy_icon = busy_icon(colors["accent_text"])
+        self._busy_icon = busy_icon(colors["muted"])
         self.profile_chip.setIcon(widgets.glyph("profile", colors["muted"], 14))
         self.settings.restyle_minutes()
-        for button in (self.pause_button, self.cancel_button, self.restart_button,
-                       self.ask_pause, self.ask_cancel):
-            role = "danger" if button.objectName() == "roundDanger" else "text"
+        self.restart_button.setIcon(widgets.glyph("retry", colors["muted"], 14))
+        for button in (self.pause_button, self.cancel_button, self.ask_pause, self.ask_cancel):
+            role = "danger" if button.objectName() == "pillDanger" else "text"
             button.setIcon(widgets.glyph(button.glyph, colors[role], 18))
         for painted in self.findChildren(widgets.PAINTED):
             painted.restyle()
@@ -1792,7 +1814,8 @@ class HomeWindow(QWidget):
         first_run = not ready and not recording and not busy
         self.capture_button.setEnabled((recording or not app.recording) and not first_run)
         self.capture_button.set_busy(busy)
-        self.capture_button.set_live(("warn" if app.paused else "rec") if recording else "")
+        self.capture_button.set_live(("warn" if app.paused else "rec") if recording
+                                     else "busy" if busy else "")
         self.capture_action.setText(action)
         widgets.set_role(self.capture_action, "muted" if busy else "action")
         # First run: the ways to set up, and none of what they unlock yet.
@@ -1810,9 +1833,7 @@ class HomeWindow(QWidget):
         # Paused: the meter holds still in the paused colour, as the corner
         # indicator does, rather than looking like a live red capture.
         self.capture_meter.set_role("warn" if recording and app.paused else "rec")
-        pause = t("Resume") if app.paused else t("Pause")
-        self.pause_button.setToolTip(pause)
-        self.pause_button.setAccessibleName(pause)
+        self.pause_button.setText(t("Resume") if app.paused else t("Pause"))
         colors = theme.palette(self._theme_name)
         glyph = "play" if app.paused else "pause"
         if self.pause_button.glyph != glyph:
@@ -1928,7 +1949,7 @@ class HomeWindow(QWidget):
         keys = self._keys()
         self._key_state = self.settings.shortcut_state("toggle") if keys else "missing"
         waits = self._key_state == "login"
-        self.setup_shortcut.setText(t("Make it work now") if waits else t("Install shortcut")
+        self.setup_shortcut.setText(t("Use it now") if waits else t("Install shortcut")
                                     if keys else t("Assign shortcut"))
         self.setup_shortcut.setToolTip(
             self.settings._listener_tip() if waits else t("Works after you log in again.")
@@ -2001,23 +2022,30 @@ class HomeWindow(QWidget):
                 chip.setText(label)
             if place != self._chip_place:
                 self._chip_place = place
-                self._capture_top.removeWidget(chip)
-                self._chip_corner.layout().removeWidget(chip)
-                if corner:
-                    self._chip_corner.layout().addWidget(chip)
-                else:
-                    self._capture_top.addWidget(chip, 1 if up else 0, 0, Qt.AlignmentFlag.AlignRight
-                                                | Qt.AlignmentFlag.AlignTop)
-                chip.setVisible(shown)
+                for part, side in self._corner_chips():
+                    visible = not part.isHidden()
+                    self._capture_top.removeWidget(part)
+                    self._chip_corner.layout().removeWidget(part)
+                    if corner:
+                        self._chip_corner.layout().insertWidget(
+                            0 if part is self.restart_button else -1, part)
+                    else:
+                        self._capture_top.addWidget(part, 1 if up else 0, 0,
+                                                    side | Qt.AlignmentFlag.AlignTop)
+                    part.setVisible(visible)
             # The state on the middle line of the chip beside it.
-            head = max(line.height() + 2, chip.sizeHint().height())
+            ends = max(part.sizeHint().height() for part, _side in self._corner_chips())
+            head = max(line.height() + 2, ends)
+            margins = self._chip_corner.layout().contentsMargins()
+            self._chip_corner.setMinimumHeight(margins.top() + ends)
             self.capture_status.setMinimumHeight(head)
             height = (head + self.capture_header.grid.verticalSpacing()
                       + self.capture_meter.height() + STATE_GAP - LINE_GAP)
             gap = self._capture_top.verticalSpacing()
-            beside = chip.sizeHint().height() + gap if shown and place != "corner" else 0
+            beside = ends + gap if shown and place != "corner" else 0
             if place == "over":
-                height += beside
+                # Start over is on that line too, whether the chip is or not.
+                height += ends + gap
             notice = self.capture_error.notice.minimumSizeHint().height()
             height = max(height, beside + gap + notice + NOTICE_GAP)
             if self._capture_strip.minimumHeight() != height:
@@ -2299,7 +2327,8 @@ class HomeWindow(QWidget):
         shortcut = conf["assistant_shortcut"]
         # Bound methods, not lambdas: the row compares its chips to skip
         # rebuilding them on every refresh.
-        chips = [("key", t("Permission: {permission}", permission=short),
+        chips = [("shield", short if self._chip_room() < 100
+                  else t("Permission: {permission}", permission=short),
                   t("Permissions: {permission}", permission=permission), self._change_assistant),
                  ("keyboard", shortcut or t("Assign shortcut"),
                   t("Shortcut: {shortcut}", shortcut=shortcut) if shortcut
@@ -2317,8 +2346,7 @@ class HomeWindow(QWidget):
             folder = re.split(r"[\\/]", directory.rstrip("\\/"))[-1] or directory
             chips.append(("folder", folder, t("Working directory: {directory}", directory=directory),
                           self._change_assistant))
-        # A small window has room for the start of a long name only.
-        self.ask_scope.max_width = (260 if self._ask_wide else 190 if self.width() >= 600 else 96)
+        self.ask_scope.max_width = self._chip_room()
         self.ask_scope.set_chips(chips, t(
             "A spoken command goes to the assistant. Its reply is copied without automatic pasting."))
         state = app.ask_state
@@ -2344,9 +2372,7 @@ class HomeWindow(QWidget):
         self.ask_button.setEnabled(recording or (state == "idle" and not app.recording))
         self.ask_action.setCurrentWidget(self.ask_stop if busy else self.ask_button)
         self.ask_pause.setVisible(recording)
-        pause = t("Resume") if app.paused else t("Pause")
-        self.ask_pause.setToolTip(pause)
-        self.ask_pause.setAccessibleName(pause)
+        self.ask_pause.setText(t("Resume") if app.paused else t("Pause"))
         glyph = "play" if app.paused else "pause"
         if self.ask_pause.glyph != glyph:
             self.ask_pause.glyph = glyph
@@ -2361,8 +2387,9 @@ class HomeWindow(QWidget):
         empty = not said and not busy
         self.ask_thread.setVisible(not empty)
         self.ask_empty.setVisible(empty and not recording)
-        self._ask_column.setStretch(0, 2 if empty else 0)
-        self._ask_column.setStretch(self._ask_column.count() - 1, 3 if empty else 0)
+        self._frame_ask(empty)
+        self._ask_column.setStretch(0, 1 if empty else 0)
+        self._ask_column.setStretch(self._ask_column.count() - 1, 2 if empty else 0)
         self._show_thread()
         if busy:
             # Where the answer will be, not over the buttons.
@@ -2371,6 +2398,11 @@ class HomeWindow(QWidget):
         self._say(self.ask_error, messages.get("ask", ""),
                   "" if available else t("Install the selected assistant CLI or configure its connection in Settings."),
                   t("The assistant is not set up yet."))
+
+    def _chip_room(self):
+        """How long the words on one chip of the assistant's row may be: a
+        small window has room for the start of a long name only."""
+        return 260 if self._ask_wide else 190 if self.width() >= 600 else 78
 
     def _ask_stage(self, stage):
         """A stage of a request as a sentence: who is doing it where that is

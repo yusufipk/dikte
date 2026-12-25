@@ -146,7 +146,10 @@ def style_summary(style):
 # --- the dictionary ---------------------------------------------------------
 
 class EntryDialog(QDialog):
-    """One dictionary record: the word, and how it should be written."""
+    """One dictionary record, in the words and the order of the list: the
+    word as it should be written, and what is heard for it. `record` gives it
+    back the way it is stored, where the heard form is the term and the word
+    its spelling."""
 
     def __init__(self, parent=None, term="", spelling=""):
         super().__init__(parent)
@@ -163,16 +166,17 @@ class EntryDialog(QDialog):
         form.setVerticalSpacing(9)
         form.setHorizontalSpacing(14)
         column.addLayout(form)
-        self.term = QLineEdit(term)
-        self.term.setPlaceholderText(t("e.g. dikte"))
-        self.spelling = QLineEdit(spelling)
-        self.spelling.setPlaceholderText(t("Optional, e.g. Dikte"))
-        self.spelling.setToolTip(t(
-            "Leave the spelling empty when the word is already written the way "
-            "you want it. With one, the cleanup model is told to write the "
-            "word that way."))
-        form.addRow(t("Word or expression"), self.term)
-        form.addRow(t("Preferred spelling"), self.spelling)
+        self._given = (term, spelling)
+        self.word = QLineEdit(spelling or term)
+        self.word.setPlaceholderText(t("e.g. Dikte"))
+        self.heard = QLineEdit(term if spelling not in ("", term) else "")
+        self.heard.setPlaceholderText(t("Optional"))
+        self.heard.setToolTip(t(
+            "Only for a word that keeps coming out wrong: what is written now. "
+            "The cleanup model is told to write the word above instead."))
+        self._shown = (self.word.text(), self.heard.text())
+        form.addRow(t("Word"), self.word)
+        form.addRow(t("When heard as"), self.heard)
         self.cancel_button = QPushButton(t("Cancel"))
         self.cancel_button.setAutoDefault(False)
         self.cancel_button.clicked.connect(self.reject)
@@ -184,6 +188,15 @@ class EntryDialog(QDialog):
         column.addSpacing(12)
         column.addLayout(self.button_row)
         self.setMinimumWidth(420)
+
+    def record(self):
+        """(term, spelling) as the dictionary stores them."""
+        word, heard = self.word.text(), self.heard.text()
+        if (word, heard) == self._shown:
+            return self._given
+        if heard.strip() and word.strip():
+            return heard, word
+        return word or heard, ""
 
 
 class _Heads(QWidget):
@@ -460,7 +473,7 @@ class DictionaryEditor(QWidget):
     def _add(self):
         dialog = EntryDialog(self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.add_entry(dialog.term.text(), dialog.spelling.text())
+            self.add_entry(*dialog.record())
 
     def _edit(self):
         chosen = self._selected()
@@ -469,8 +482,7 @@ class DictionaryEditor(QWidget):
         record = self._entries[chosen[0]]
         dialog = EntryDialog(self, record["term"], record["spelling"])
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            if not self.edit_entry(chosen[0], dialog.term.text(),
-                                   dialog.spelling.text()):
+            if not self.edit_entry(chosen[0], *dialog.record()):
                 QMessageBox.information(self, t("Dictionary"), t(
                     "That word is already in the dictionary."))
 
@@ -1247,6 +1259,10 @@ class ProfilesEditor(QWidget):
     def _arranged(self, wide):
         """Side by side or stacked: the list sized again."""
         self.split.box.setSpacing(PAIR_GAP if wide else 4)
+        # Over the editor a profile is one line, its programs in a column of
+        # their own, so that more of the editor is in view under the list.
+        self.list.itemDelegate().inline = not wide
+        self.list.scheduleDelayedItemsLayout()
         self._queue_align()
 
     def _show_editor(self, *_):

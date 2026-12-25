@@ -17,7 +17,7 @@ from typing import ClassVar
 from unittest import mock
 
 from PyQt6.QtCore import QPoint, QPointF, QRect, Qt
-from PyQt6.QtGui import QHideEvent, QShowEvent, QWheelEvent
+from PyQt6.QtGui import QHideEvent, QShowEvent, QValidator, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QLabel,
                              QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
@@ -30,6 +30,7 @@ from dikte import ggml
 from dikte import hardware
 from dikte import hotkey
 from dikte import hub
+from dikte import i18n
 from dikte import ipc
 from dikte import overlay as overlay_module
 from dikte import paste
@@ -1191,7 +1192,7 @@ class KdeSettings(Settings):
 
     def shown(self, window, which):
         """Which of a row's state, Install and clearing cross are there."""
-        state, install, clear, _now = window._shortcut_buttons[which]
+        state, install, clear, _now, _tick = window._shortcut_buttons[which]
         return [not state.isHidden(), not install.isHidden(), clear.isVisible()]
 
     def test_a_shortcut_row_offers_the_one_thing_left_to_do(self):
@@ -1214,8 +1215,9 @@ class KdeSettings(Settings):
             window._refresh_shortcut_status("pause")
             self.assertEqual(self.shown(window, "pause"), [True, False, True])
             self.assertEqual(status.text(), "")
-            state = window._shortcut_buttons["pause"][0]
-            self.assertEqual((state.text(), state.objectName()), ("Installed", "muted"))
+            state, *_others, tick = window._shortcut_buttons["pause"]
+            self.assertEqual(state.text(), "Installed")
+            self.assertFalse(tick.isHidden())
         with mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value="Ctrl+Alt+O"):
             window._refresh_shortcut_status("pause")
             self.assertEqual(self.shown(window, "pause"), [False, True, True])
@@ -1301,11 +1303,13 @@ class KdeSettings(Settings):
             box.setCurrentText("Ctrl+Alt+P")
             window._install_shortcut("pause")
             self.assertEqual(window.shortcut_state("pause"), "login")
-            # One word for the state, and the way round the wait under it.
-            state, _install, _clear, now = window._shortcut_buttons["pause"]
-            self.assertEqual((state.text(), state.objectName()), ("After login", "warning"))
-            self.assertEqual(status.text(), "")
-            self.assertFalse(now.isHidden())
+            # What it waits for in a line, and the way round the wait where
+            # Install was; no tick yet.
+            state, install, _clear, now, tick = window._shortcut_buttons["pause"]
+            self.assertEqual((status.text(), status.objectName()),
+                             ("Works after you log in again.", "warning"))
+            self.assertEqual([part.isHidden() for part in (now, state, tick, install)],
+                             [False, True, True, True])
             # Saved by the install itself: nothing is left for Apply.
             self.assertFalse(window.apply_button.isEnabled())
             self.assertEqual(told, [True])
@@ -1316,8 +1320,9 @@ class KdeSettings(Settings):
             self.assertTrue(cfg.Config()["evdev_hotkey"])
             self.assertTrue(window.evdev_enabled.isChecked())
             self.assertEqual(applied, [True])
-            self.assertEqual((state.text(), state.objectName()), ("Installed", "muted"))
-            self.assertTrue(now.isHidden())
+            self.assertEqual((state.text(), status.text()), ("Installed", ""))
+            self.assertEqual([part.isHidden() for part in (now, state, tick)],
+                             [True, False, False])
             self.assertEqual(window._dirty_pages, {"general"})
             self.assertNotEqual(cfg.Config()["audio_cues"], window.audio_cues.isChecked())
         modal.assert_not_called()
@@ -3594,7 +3599,8 @@ class Round6(Settings):
         self.assertEqual(window.file_run.objectName(), "primary")
         window._on_file_progress("Saved: episode.txt, episode.srt")
         window._on_file_finished("Hello", [(0.0, 1.0, "Hello")])
-        self.assertEqual(window.file_saved.text(), "Saved in Podcast.")
+        self.assertEqual(window.file_saved.text(), "The text was saved next to the file.")
+        self.assertIn("Podcast", window.file_saved.toolTip())
         self.assertIn("episode.srt", window.file_saved.toolTip())
         self.assertFalse(window.file_saved.isHidden())
         # Transcribing it once more is no longer what the page is about.
@@ -3810,6 +3816,49 @@ class Round6(Settings):
         self.assertEqual(buttons[-2:], [dialog.cancel_button, dialog.save_button])
         self.assertEqual(dialog.save_button.objectName(), "primary")
 
+    def test_the_entry_dialog_uses_the_words_of_the_list(self):
+        def dialog(*record):
+            made = profiles_ui.EntryDialog(None, *record)
+            self.addCleanup(made.deleteLater)
+            return made
+        # The word as it should be written first, then what is heard for it.
+        edited = dialog("klod kod", "Claude Code")
+        self.assertEqual((edited.word.text(), edited.heard.text()), ("Claude Code", "klod kod"))
+        self.assertEqual(edited.record(), ("klod kod", "Claude Code"))
+        edited.heard.setText("klot kod")
+        self.assertEqual(edited.record(), ("klot kod", "Claude Code"))
+        edited.heard.clear()
+        self.assertEqual(edited.record(), ("Claude Code", ""))
+        plain = dialog("Kubernetes", "")
+        self.assertEqual((plain.word.text(), plain.heard.text()), ("Kubernetes", ""))
+        # Opened and saved, a record stays exactly as it was stored.
+        self.assertEqual(dialog("PR", "PR").record(), ("PR", "PR"))
+
+    def test_a_length_of_time_is_said_in_minutes(self):
+        box = widgets.DurationBox()
+        self.addCleanup(box.deleteLater)
+        box.setRange(10, 3600)
+        for seconds, words in ((300, "5 min"), (90, "1 min 30 s"), (45, "45 s")):
+            box.setValue(seconds)
+            self.assertEqual(box.text(), words)
+            self.assertEqual(box.valueFromText(words), seconds)
+        for start, steps, end in ((300, 1, 360), (300, -1, 240), (90, 1, 120), (90, -1, 60),
+                                  (60, -1, 45), (45, 1, 60), (15, -1, 10), (3600, 1, 3600)):
+            box.setValue(start)
+            box.stepBy(steps)
+            self.assertEqual(box.value(), end, (start, steps))
+        # A bare number is minutes, as the box shows it; more than fits waits.
+        self.assertEqual(box.valueFromText("7"), 420)
+        acceptable = QValidator.State.Acceptable
+        self.assertEqual(box.validate("7", 1)[0], acceptable)
+        for unfinished in ("", "400", "5 x"):
+            self.assertNotEqual(box.validate(unfinished, 0)[0], acceptable)
+        i18n.set_language("tr")
+        self.addCleanup(i18n.set_language, "en")
+        box.setValue(90)
+        self.assertEqual(box.text(), "1 dk 30 sn")
+        self.assertEqual(box.valueFromText("2 dk 5 sn"), 125)
+
     def test_a_long_file_name_keeps_its_extension(self):
         name = widgets.FileName("a-very-long-interview-recording-name-03.m4a")
         self.addCleanup(name.deleteLater)
@@ -3910,12 +3959,20 @@ class FieldParts(DikteTest):
         self.assertGreater(button.y(), zone.title.geometry().bottom())
         for part in (zone.badge, button):
             self.assertAlmostEqual(part.geometry().center().x(), zone.rect().center().x(), delta=1)
-        # It takes the height it is given, with a file in it as without.
-        for loaded in (True, False):
-            zone.set_loaded(loaded)
-            self.assertGreaterEqual(zone.minimumHeight(), zone.TALL)
-            self.assertGreater(zone.maximumHeight(), 2000)
+        # A target of one size, not one that swallows the column.
+        self.assertEqual(zone.height(), zone.TALL)
+        # With a file in it, one row: the badge, the name and the button.
+        zone.set_loaded(True)
+        for _ in range(5):
+            QApplication.processEvents()
+        self.assertLess(zone.sizeHint().height(), 80)
+        self.assertAlmostEqual(button.geometry().center().y(),
+                               zone.badge.geometry().center().y(), delta=2)
+        self.assertGreater(button.x(), zone.title.geometry().right())
+        zone.set_loaded(False)
+        self.assertEqual(zone.minimumHeight(), zone.TALL)
         zone.set_tall(False)
+        self.assertEqual(zone.minimumHeight(), 0)
         self.assertLessEqual(zone.maximumHeight(), 180)
 
 
@@ -4026,6 +4083,29 @@ class ColumnsGrid(DikteTest):
         self.assertEqual(left_top(a)[1], left_top(b)[1])
         self.assertEqual(left_top(c)[0], left_top(a)[0])
         self.assertTrue(all(box.isVisible() for box in (a, b, c)))
+
+    def test_one_column_may_part_what_two_columns_stack(self):
+        a, b, c, d = self.sections(4, 1, 1, 2)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        self.addCleanup(area.deleteLater)
+        columns = widgets.Columns([(a, [b, c]), (d,)], order=[a, b, d, c])
+        area.setWidget(columns)
+        area.show()
+        self.addCleanup(area.hide)
+
+        def top(box):
+            return box.mapTo(columns, QPoint(0, 0)).y()
+        for width in (500, 1200, 500, 1200):
+            with self.subTest(width=width):
+                area.resize(width, 900)
+                for _ in range(8):
+                    QApplication.processEvents()
+                self.assertEqual(columns.wide, width == 1200)
+                order = (b, c, d) if columns.wide else (a, b, d, c)
+                self.assertEqual([top(box) for box in order], sorted(top(box) for box in order))
+                self.assertTrue(all(box.isVisible() for box in (a, b, c, d)))
+                self.assertEqual(top(a) == top(b), columns.wide)
 
 
 class ClosedCombo(DikteTest):

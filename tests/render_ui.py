@@ -37,6 +37,7 @@ from dikte.setup_ui import SetupDialog, refusal
 # Sizes are (width, height). A height of None grows a settings page until
 # nothing on it is left to scroll; a size of None is the dialog's own.
 HOME = (640, 580)       # the size the home window first opens at
+NARROW = (440, 580)     # as narrow as it gets
 DESKTOP = (1440, 900)
 RECORDED = 12           # seconds on a dictation's clock
 MEETING_LENGTH = 754    # and on a meeting's
@@ -229,6 +230,7 @@ def home_screens(app):
     home.refresh()
     home._feed_meters()
     yield "dictation-recording", home, HOME
+    yield "dictation-recording-narrow", home, NARROW
     controller.paused = True
     yield "dictation-paused", home, HOME
     controller.state, controller.recording, controller.paused = "busy", False, False
@@ -301,6 +303,7 @@ def home_screens(app):
     home.refresh()
     home._feed_meters()
     yield "ask-recording", home, HOME
+    yield "ask-recording-narrow", home, NARROW
     controller.ask_state, controller.recording = "busy", False
     messages["ask_question"] = "Bu değişikliği anlatan kısa bir sürüm notu yazar mısın?"
     messages["ask_stage"] = t(assistant.CLAUDE_TOOLS["Read"])
@@ -419,6 +422,11 @@ def settings_screens(app):
     settings._discard_changes()
     settings.show_page("profiles")
     settings.profiles_editor.select(1)
+    settings.resize(720, 760)
+    settings.show()
+    settle()
+    settings.profiles_editor._show_editor()
+    yield "settings-profiles-picked", settings, (720, 760)
     yield "settings-profiles-edit", settings, (940, None)
     yield "settings-profiles-edit-wide", settings, (DESKTOP[0], None)
     # A style and a target language that the two switches leave unused.
@@ -478,7 +486,7 @@ def overlay_screens(app):
         yield live("overlay-meeting", bar)
         bar.show_busy(t("Cleaning up…"))
         yield still("overlay-busy", bar)
-        bar.show_done(t("Transcript ready: {preview}", preview=samples.DICTATION[:48] + "…"))
+        bar.show_done(t("Pasted: {preview}", preview=samples.DICTATION[:48] + "…"))
         yield still("overlay-done", bar)
         bar.show_warning(t("Cleanup failed. Pasted the raw text."))
         yield still("overlay-warning", bar)
