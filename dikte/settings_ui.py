@@ -48,7 +48,7 @@ from . import widgets
 from . import worker
 from .filetranscribe import FileTranscriber
 from .i18n import t
-from .setup_ui import KEY_PAGES
+from .setup_ui import KEY_PAGES, refusal
 from . import theme
 
 UI_LANGUAGES = [("Automatic (system)", "auto"), ("Turkish", "tr"), ("English", "en")]
@@ -1450,6 +1450,9 @@ class SettingsWindow(QDialog):
         self._key_fields = {}
         self._testers = {}
         self._key_links = {}
+        self._key_ways = {}
+        self._keys_tested = {}
+        self._keys_refused = set()
         self._testing = set()
         self._shown_provider = ""
         # What _save compares against to know a rebuild is due.
@@ -2333,20 +2336,16 @@ class SettingsWindow(QDialog):
                 preset.addItem(t(who.service), name)
         key = QLineEdit()
         key.setEchoMode(QLineEdit.EchoMode.Password)
-        # The same tick, Test and answer line as the named services' keys.
-        self._mark_key(key)
+        # The same Test and answer line as the named services' keys.
         test = QPushButton(t("Test"))
         test.clicked.connect(lambda: self._test_preset(role))
-        answer = QLabel("")
-        answer.setObjectName("muted")
-        answer.setWordWrap(True)
-        answer.hide()
+        answer, answer_row = self._key_answer(f"preset:{role}")
         key_holder = QWidget()
         key_column = QVBoxLayout(key_holder)
         key_column.setContentsMargins(0, 0, 0, 0)
         key_column.setSpacing(4)
         key_column.addWidget(self._row(key, self._test_or_get(f"preset:{role}", test)))
-        key_column.addWidget(answer)
+        key_column.addLayout(answer_row)
         self._testers[f"preset:{role}"] = (test, answer)
         url = QLineEdit()
         url.setPlaceholderText("http://localhost:8000/v1")
@@ -2364,7 +2363,7 @@ class SettingsWindow(QDialog):
             rows.update(model=model, fetch=fetch)
         self._preset_widgets[role] = rows
         preset.currentIndexChanged.connect(lambda: self._preset_changed(role))
-        key.textChanged.connect(lambda *_: self._sync_test(f"preset:{role}"))
+        key.textChanged.connect(lambda *_: self._key_typed(f"preset:{role}"))
         key.editingFinished.connect(lambda: self._share_preset_key(role))
         url.editingFinished.connect(lambda: self._share_preset_key(role))
         return box
@@ -2429,10 +2428,7 @@ class SettingsWindow(QDialog):
         rows["key"].setToolTip(t("Left empty, the {variable} environment variable is used.",
                                     variable=who.key.upper()))
         # An answer about the previous endpoint says nothing about this one.
-        self._sync_test(f"preset:{role}")
-        _button, answer = self._testers[f"preset:{role}"]
-        answer.clear()
-        answer.hide()
+        self._key_typed(f"preset:{role}")
         if role != "transcribe" or self._shown_provider == "custom":
             self._show_preset_model(role)
         if role == "transcribe" and self._shown_provider == "custom":
@@ -3158,13 +3154,6 @@ class SettingsWindow(QDialog):
             "next command starts fresh."
         ))
         thread_form.addRow(t("New conversation"), self.assistant_session_minutes)
-        reset = widgets.GlyphAction("plus", t("Start a new conversation now"))
-        reset.clicked.connect(self._reset_assistant_session)
-        self.assistant_session_status = QLabel("")
-        self.assistant_session_status.setObjectName("muted")
-        # One line beside its button at every width: the state is a few words.
-        self.assistant_session_status.setWordWrap(False)
-        thread_form.addRow("", self._row(self.assistant_session_status, reset))
 
         # What is sent, cleaned up first or not, and what becomes of the reply.
         self.assistant_cleanup = QCheckBox(t("Clean the transcript up before sending it"))
@@ -3619,7 +3608,9 @@ class SettingsWindow(QDialog):
         widgets.roomy(self.file_run, self.file_stop)
         self.file_run.setMinimumWidth(widgets.PRIMARY_MIN)
         self.file_stop.setMinimumWidth(widgets.PRIMARY_MIN)
-        run_row = QHBoxLayout()
+        # Hidden as a whole until there is a file, its margin with it.
+        self.file_actions = QWidget()
+        run_row = QHBoxLayout(self.file_actions)
         run_row.setContentsMargins(0, 6, 0, 0)
         run_row.setSpacing(widgets.GROUP_GAP)
         self.file_status = QLabel("")
@@ -3642,7 +3633,7 @@ class SettingsWindow(QDialog):
         run_row.addWidget(self.file_run, 0, Qt.AlignmentFlag.AlignVCenter)
         run_row.addLayout(going, 1)
         run_row.addWidget(self.file_stop, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addLayout(run_row)
+        layout.addWidget(self.file_actions)
         # Where the finished text went, and the way there.
         self.file_saved = widgets.Notice(tone="success")
         self.file_folder = ""
@@ -3654,6 +3645,17 @@ class SettingsWindow(QDialog):
             QUrl.fromLocalFile(self.file_folder)))
         self.file_saved.add_action(open_folder)
         layout.addWidget(self.file_saved)
+        # Why the last run, or saving its text, did not work; the main button
+        # is the way to run it again (_sync_file_actions).
+        self.file_error = widgets.Notice(tone="danger")
+        self.file_failure = None
+        self.file_connection = QPushButton(t("Open settings"))
+        self.file_connection.setObjectName("link")
+        self.file_connection.setAutoDefault(False)
+        self.file_connection.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.file_connection.clicked.connect(lambda: self.history_action.emit("check"))
+        self.file_error.add_action(self.file_connection)
+        layout.addWidget(self.file_error)
 
         self.file_output = QPlainTextEdit()
         self.file_output.document().setDocumentMargin(0)
@@ -3661,6 +3663,7 @@ class SettingsWindow(QDialog):
         self.file_output.setMinimumHeight(100)
         widgets.cap_reading(self.file_output)
         widgets.EdgeFades(self.file_output, "surface")
+        widgets.MutedTimes(self.file_output)
 
         copy = self.file_copy = QPushButton(t("Copy"))
         copy.clicked.connect(
@@ -3709,10 +3712,17 @@ class SettingsWindow(QDialog):
         options stay as they were started with."""
         busy = not self.file_stop.isHidden()
         self.file_drop.set_loaded(bool(getattr(self, "file_path", "")))
-        self.file_pick.setText(t("Change…") if self.file_drop.loaded else t("Choose file…"))
+        chosen = self.file_drop.loaded
+        self.file_pick.setText(t("Change…") if chosen else t("Choose file…"))
         self.file_pick.setEnabled(not busy)
+        # One thing to do at a time: pick a file, then transcribe it.
+        widgets.set_role(self.file_pick, "" if chosen else "primary")
         self.file_options.setEnabled(not busy)
-        self.file_run.setEnabled(bool(getattr(self, "file_path", "")) and not busy)
+        self.file_actions.setVisible(chosen or busy)
+        self.file_run.setVisible(not busy)
+        self.file_run.setEnabled(chosen and not busy)
+        self.file_run.setText(t("Try again") if self.file_failure and self.file_failure[1]
+                              else t("Transcribe"))
         written = bool(self.file_output.toPlainText().strip())
         # Done with this file: what to do with its text comes before another
         # run of it. A file picked next is one to transcribe again.
@@ -3741,8 +3751,7 @@ class SettingsWindow(QDialog):
             margins = card.layout().contentsMargins()
             column = options.parentWidget().layout()
             height = (margins.top() + self.file_drop.TALL + 4 + column.spacing()
-                      + options.layout().heightForWidth(options.width()) + column.spacing()
-                      + 6 + self.file_run.sizeHint().height() + margins.bottom())
+                      + options.layout().heightForWidth(options.width()) + margins.bottom())
         if self.file_split.minimumHeight() != height:
             self.file_split.setMinimumHeight(height)
 
@@ -3786,7 +3795,7 @@ class SettingsWindow(QDialog):
             asking_form, "ask", t("Spoken command"),
             missing_tip=t("No global shortcut installed. The tray menu asks it too."),
         )
-        box = self._shortcut_row(asking_form, "assist", t("Selected text"))
+        box = self._shortcut_row(asking_form, "assist", t("Ask about a selection"))
         # The key does nothing while the feature is off, so it is greyed out;
         # a key set earlier can still be cleared (_enable_assist_shortcut).
         row = box.parentWidget()
@@ -4088,14 +4097,10 @@ class SettingsWindow(QDialog):
                            variable=variable))
         label = service or cfg.TRANSCRIBERS[provider].service
         field.setAccessibleName(t("{service} key", service=label))
-        self._mark_key(field)
         button = QPushButton(t("Test"))
         button.clicked.connect(tester)
-        field.textChanged.connect(lambda *_: self._sync_test(provider))
-        answer = QLabel("")
-        answer.setObjectName("muted")
-        answer.setWordWrap(True)
-        answer.hide()
+        field.textChanged.connect(lambda *_: self._key_typed(provider))
+        answer, answer_row = self._key_answer(provider)
         holder = QWidget()
         column = QVBoxLayout(holder)
         column.setContentsMargins(0, 0, 0, 0)
@@ -4103,7 +4108,7 @@ class SettingsWindow(QDialog):
         if above is not None:
             column.addWidget(above)
         column.addWidget(self._row(field, self._test_or_get(provider, button)))
-        column.addWidget(answer)
+        column.addLayout(answer_row)
         home = QWidget()
         row = QHBoxLayout(home)
         row.setContentsMargins(0, 0, 0, 0)
@@ -4129,15 +4134,7 @@ class SettingsWindow(QDialog):
     def _test_or_get(self, provider, test):
         """The place after a key field: Test, or while there is no key to try,
         the way to the page the service hands its keys out on (_sync_test)."""
-        get = QPushButton(t("Get a key"))
-        get.setObjectName("link")
-        get.setCursor(Qt.CursorShape.PointingHandCursor)
-        get.setAutoDefault(False)
-        get.setToolTip(t("Opens the service's key page in your browser."))
-        get.clicked.connect(lambda: QDesktopServices.openUrl(
-            QUrl(KEY_PAGES[self._key_service(provider)])))
-        get.hide()
-        self._key_links[provider] = get
+        get = self._key_links[provider] = self._key_link(provider)
         slot = QWidget()
         turns = QHBoxLayout(slot)
         turns.setContentsMargins(0, 0, 0, 0)
@@ -4147,23 +4144,50 @@ class SettingsWindow(QDialog):
         slot.setProperty("turns", True)
         return slot
 
+    def _key_link(self, provider):
+        get = QPushButton(t("Get a key"))
+        get.setObjectName("link")
+        get.setCursor(Qt.CursorShape.PointingHandCursor)
+        get.setAutoDefault(False)
+        get.setToolTip(t("Opens the service's key page in your browser."))
+        get.clicked.connect(lambda: QDesktopServices.openUrl(
+            QUrl(KEY_PAGES[self._key_service(provider)])))
+        get.hide()
+        return get
+
+    def _key_answer(self, provider):
+        """The line under a key for what testing it said, and after a refusal
+        the way to another key: (the label, the row to lay out)."""
+        answer = QLabel("")
+        answer.setObjectName("muted")
+        answer.setWordWrap(True)
+        answer.hide()
+        another = self._key_ways[provider] = self._key_link(provider)
+        row = QHBoxLayout()
+        row.setSpacing(widgets.GROUP_GAP)
+        row.addWidget(answer, 1)
+        row.addWidget(another, 0, Qt.AlignmentFlag.AlignTop)
+        return answer, row
+
+    def _key_typed(self, provider):
+        """Another key: what the last test said was not about this one."""
+        self._sync_test(provider)
+        if provider in self._testers:
+            _button, answer = self._testers[provider]
+            answer.clear()
+            answer.hide()
+            self._key_ways[provider].hide()
+
+    def _key_field(self, provider):
+        return (self._preset_widgets[provider.split(":", 1)[1]]["key"]
+                if provider.startswith("preset:") else self._key_fields[provider])
+
     def _key_service(self, provider):
         """The service a key belongs to: `provider`, or the preset shown."""
         if provider.startswith("preset:"):
             rows = self._preset_widgets[provider.split(":", 1)[1]]
             return rows["preset"].currentData() or "other"
         return provider
-
-    @staticmethod
-    def _mark_key(field):
-        """A tick in a field that holds a key, so the set ones can be told
-        from the empty ones without revealing either."""
-        tick = widgets.GlyphLabel("check", "accent", 16)
-        tick.setToolTip(t("Key set"))
-        tick.setAccessibleName(t("Key set"))
-        tick.hide()
-        widgets.mark_inside(field, tick)
-        field.textChanged.connect(lambda text: tick.setVisible(bool(text.strip())))
 
     @staticmethod
     def _key_slot():
@@ -5146,7 +5170,11 @@ class SettingsWindow(QDialog):
         """
         _button, answer = self._testers[provider]
         self._testing.add(provider)
+        self._keys_tested[provider] = self._key_field(provider).text().strip()
+        self._keys_refused.discard(provider)
+        service = self._key_service(provider)
         self._sync_test(provider)
+        self._key_ways[provider].hide()
         answer.setText(t("Trying…"))
         answer.show()
 
@@ -5154,7 +5182,9 @@ class SettingsWindow(QDialog):
             try:
                 self._test_done.emit(provider, True, ask())
             except api.ApiError as exc:
-                self._test_done.emit(provider, False, str(exc))
+                if exc.status in (401, 403):
+                    self._keys_refused.add(provider)
+                self._test_done.emit(provider, False, refusal(service, exc))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -5167,7 +5197,16 @@ class SettingsWindow(QDialog):
             asked = getattr(self, "_preset_tested", {}).get(role)
             if asked != self._preset_widgets[role]["preset"].currentData():
                 return  # another preset was picked while this one was tried
-        answer.setText(("✓ " if ok else "✗ ") + message)
+        typed = self._key_field(provider).text().strip()
+        if self._keys_tested.pop(provider, typed) != typed:
+            return  # the answer is about a key no longer in the field
+        # A refused key: where to get another one says what to do about it.
+        another = (not ok and provider in self._keys_refused
+                   and self._key_service(provider) in KEY_PAGES)
+        self._key_ways[provider].setVisible(another)
+        said = message.split("\n")[0]
+        answer.setText(("✓ " if ok else "✗ ") + (widgets.first_sentence(said) if another else said))
+        answer.setToolTip("" if ok else message)
         answer.setObjectName("muted" if ok else "danger")
         answer.style().unpolish(answer)
         answer.style().polish(answer)
@@ -5214,12 +5253,29 @@ class SettingsWindow(QDialog):
 
     # ---- audio file ------------------------------------------------------
 
-    def _file_say(self, text, failed=False):
+    def _file_say(self, text):
         """The file tab's status line, taking no room while it is empty."""
         self.file_saved.set("")
-        widgets.set_role(self.file_status, "danger" if failed else "muted")
+        self.file_error.set("")
+        self.file_failure = None
         self.file_status.setText(text)
         self.file_status.setVisible(bool(text))
+
+    def file_failed(self, error, run=True):
+        """Say what went wrong in a strip, the way the other tabs do: the
+        `run`, or else saving its text. The whole message is its tooltip."""
+        self._file_say("")
+        self.file_failure = (error, run)
+        reason = widgets.without_code((error.strip().splitlines() or [""])[0])
+        # Where to go is the link's to say.
+        account = run and bool(widgets.account_problem(error))
+        if account:
+            reason = widgets.first_sentence(reason)
+        said = (t("Transcription failed. {reason}", reason=reason) if run
+                else t("Saving failed. {reason}", reason=reason))
+        self.file_error.set(said.strip(), error)
+        self.file_connection.setVisible(account)
+        self._sync_file_actions()
 
     def _choose_file(self):
         start = self.conf["file_last_dir"] or os.path.expanduser("~")
@@ -5236,7 +5292,7 @@ class SettingsWindow(QDialog):
             return
         self.file_path = path
         self.file_label.setText(os.path.basename(path))
-        if path != self.file_result_source:
+        if path != self.file_result_source or self.file_failure:
             self._file_say("")
         self._sync_file_actions()
         self.conf["file_last_dir"] = os.path.dirname(path)
@@ -5325,7 +5381,7 @@ class SettingsWindow(QDialog):
         self._file_idle()
 
     def _on_file_failed(self, error):
-        self._file_say(t("Failed: {error}", error=error), failed=True)
+        self.file_failed(error)
         self._file_idle()
 
     def _file_idle(self):
@@ -5369,7 +5425,7 @@ class SettingsWindow(QDialog):
             self._file_kept(kept, t("Saved: {path}", path=path), beside=bool(source)
                             and os.path.realpath(kept) == os.path.realpath(os.path.dirname(source)))
         except OSError as exc:
-            self._file_say(t("Failed: {error}", error=exc), failed=True)
+            self.file_failed(str(exc), run=False)
 
     # ---- shortcuts -------------------------------------------------------
 
@@ -5579,7 +5635,9 @@ class SettingsWindow(QDialog):
             # Dikte takes as it starts, which the page says once.
             status.setText(t("Not installed yet.") if typed and hotkey.installs_shortcuts()
                            else "")
-        widgets.set_role(status, "warning" if waits else "muted")
+        # In the colour of a warning while the key does not work.
+        undone = status.text() and not current and hotkey.installs_shortcuts()
+        widgets.set_role(status, "warning" if waits or undone else "muted")
         status.setVisible(bool(status.text()))
 
     def _cleanup_provider_changed(self):
@@ -5621,7 +5679,7 @@ class SettingsWindow(QDialog):
         if not binary:
             self.models_label.set()
         elif found:
-            self.models_label.set(t("Found: {path}", path=found))
+            self._say_installed(self.models_label, self.cleanup_provider, found)
         else:
             self.models_label.warn(
                 t("{binary} was not found on your PATH.", binary=binary), t(
@@ -5652,23 +5710,18 @@ class SettingsWindow(QDialog):
         if not binary:
             self.assistant_found.set()
         elif found:
-            self.assistant_found.setText(t("Found: {path}", path=found))
+            self._say_installed(self.assistant_found, self.assistant_provider, found)
         else:
             self.assistant_found.warn(
                 t("{binary} was not found on your PATH.", binary=binary), t(
                     "{binary} is not on your PATH, so this cannot run yet. Install "
                     "it, or pick another one above.", binary=binary))
-        age = assistant.session_age()
-        if age is None:
-            self.assistant_session_status.setText(t("No conversation going."))
-        else:
-            self.assistant_session_status.setText(
-                t("Last used {minutes} min ago.", minutes=int(age // 60))
-            )
 
-    def _reset_assistant_session(self):
-        assistant.clear_session()
-        self._refresh_assistant_status()
+    @staticmethod
+    def _say_installed(line, box, path):
+        """That the program picked in `box` is there; where is a tooltip."""
+        line.set("✓ " + t("{name} is installed.", name=box.currentText()))
+        line.line.setToolTip(path)
 
     def _choose_assistant_dir(self):
         chosen = QFileDialog.getExistingDirectory(

@@ -310,6 +310,8 @@ def home_screens(app):
     settings._on_file_failed(t("No answer for {seconds} s.", seconds=60))
     yield "file-failed", home, HOME
     yield "file-failed-narrow", home, NARROW
+    settings._on_file_failed(str(api.explain(api.ApiError("", 401), "OpenRouter")))
+    yield "file-refused-narrow", home, NARROW
     settings._on_file_progress(t("Saved: {path}", path="podcast-bölüm-12.txt, podcast-bölüm-12.srt"))
     settings._on_file_finished(samples.FILE_TRANSCRIPT, [(0.0, 5.0, "")])
     yield "file", home, (620, 640)
@@ -419,7 +421,14 @@ def empty_screens(app):
     app.settings.show_page("editing")
     yield "settings-editing-empty", app.settings, (940, None)
     app.settings.show_page("api")
+    app.conf["openrouter_api_key"] = ""
+    app.settings._discard_changes()
     yield "settings-api-no-key", app.settings, SETTINGS
+    app.conf["openrouter_api_key"] = "screenshot-only"
+    app.settings._discard_changes()
+    app.settings._keys_refused.add("openrouter")
+    app.settings._on_test_done("openrouter", False, refusal("openrouter", api.ApiError("", 401)))
+    yield "settings-api-refused", app.settings, SETTINGS
     app.settings.show_page("profiles")
     yield "settings-profiles-empty", app.settings, (940, None)
 

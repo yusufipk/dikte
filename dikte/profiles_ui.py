@@ -666,7 +666,7 @@ class ProfilesEditor(QWidget):
         # one of the switches being off greys out a part of that profile, the
         # part says so (_off_note).
         self.in_use, self.use_form = widgets.section(t("Profile in use"))
-        self.use_form.addRow(t("Choice"), self.use)
+        self.use_form.addRow(t("Profile"), self.use)
         self.use_form.addRow(self.use_style)
         self.use_form.addRow(self.translation)
         layout.addWidget(self.in_use)

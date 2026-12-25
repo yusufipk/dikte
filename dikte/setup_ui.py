@@ -151,7 +151,7 @@ class SetupDialog(QDialog):
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
         self.key.setPlaceholderText(t("Paste your key"))
         self.key.setAccessibleName(t("Key"))
-        self.key.textChanged.connect(self._sync)
+        self.key.textChanged.connect(self._key_typed)
         self.test = QPushButton(t("Test"))
         self.test.setAutoDefault(False)
         self.test.clicked.connect(self._test)
@@ -166,6 +166,14 @@ class SetupDialog(QDialog):
             policy.setRetainSizeWhenHidden(True)
             button.setSizePolicy(policy)
         self.answer = widgets.StatusLine()
+        # In a refusal: Test has the place where the first key is offered.
+        self.another_key = QPushButton(t("Get a key"))
+        self.another_key.setObjectName("link")
+        self.another_key.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.another_key.setAutoDefault(False)
+        self.another_key.setToolTip(get_key.toolTip())
+        self.another_key.clicked.connect(self._get_key)
+        self.answer.notice.add_action(self.another_key)
         grid.addWidget(self.answer, 2, 1, 1, 2)
         column.addLayout(grid)
 
@@ -190,6 +198,12 @@ class SetupDialog(QDialog):
         self.key.setText(self._stored_key(self.provider()))
         self._sync()   # the text may be the same, the service is not
         self._answer()
+
+    def _key_typed(self, *_):
+        # What was said of the last key says nothing of this one.
+        self._sync()
+        if self.answer.text():
+            self._answer()
 
     def _get_key(self):
         QDesktopServices.openUrl(QUrl(KEY_PAGES[self.provider()]))
@@ -223,15 +237,19 @@ class SetupDialog(QDialog):
         self._sync()
         if getattr(self, "_tested", None) != self.provider():
             return  # the answer is about a service no longer picked
+        if getattr(self, "_tested_key", None) not in (None, self.key.text().strip()):
+            return  # or about a key no longer in the field
         if ok:
             self._answer(message)
         else:
-            self._answer("", message.splitlines()[0], message, "danger")
-            # Straight to what has to change: pasting replaces the key. Not
-            # when another one is already being typed.
-            if getattr(self, "_tested_key", None) in (None, self.key.text().strip()):
-                self.key.setFocus()
-                self.key.selectAll()
+            said = message.splitlines()[0]
+            key = self.key.text().strip() or self._environment_key()
+            refused = (self.provider(), key) in self._refused
+            self.another_key.setVisible(refused)
+            self._answer("", widgets.first_sentence(said) if refused else said, message, "danger")
+            # Straight to what has to change: pasting replaces the key.
+            self.key.setFocus()
+            self.key.selectAll()
 
     def _answer(self, *what):
         self._refit()
@@ -460,7 +478,8 @@ class SetupDialog(QDialog):
             self.progress.setValue(int(done * 1000 / total))
         what = t("Downloading the speech engine…") if job == "program" \
             else t("Downloading the model…")
-        share = f" {percent(done * 100 // total)}" if total else ""
+        share = (" " + widgets.meta_line(percent(done * 100 // total), t(
+            "{done} of {total}", done=rough_size(done), total=rough_size(total))) if total else "")
         self.local_status.set(what + share)
 
     def _download_ended(self, _name, error):
@@ -575,7 +594,8 @@ class SetupDialog(QDialog):
             self.get_key.setHidden(known)
         else:
             busy = self.box._downloading or not self.box.install_button.isEnabled()
-            self.go.setEnabled(not busy)
+            # While something comes in, Cancel is the only thing to press.
+            self.go.setVisible(not busy)
             self.go.setText(t("Use this model") if self._local_ready()
                             else t("Download and use"))
 

@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QL
                              QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
                              QSpinBox, QVBoxLayout, QWidget)
 
+from dikte import api
 from dikte import audio
 from dikte import cleanup
 from dikte import config as cfg
@@ -935,6 +936,33 @@ class Settings(DikteTest):
         self.assertEqual(answer.text(), "✓ it works")
         self.assertTrue(button.isEnabled())
         self.assertEqual(window._testers["openai"][1].text(), "")
+
+    def test_a_refused_key_offers_another_until_it_changes(self):
+        window = self.window(self.config(openrouter_api_key="old"))
+        answer, another = window._testers["openrouter"][1], window._key_ways["openrouter"]
+        for status, refused in ((401, True), (403, True), (500, False)):
+            with self.subTest(status=status), \
+                    mock.patch.object(api, "openrouter_key_status",
+                                      side_effect=api.ApiError("no", status)), \
+                    mock.patch.object(settings_ui.threading, "Thread") as thread:
+                window._key_fields["openrouter"].setText(f"typed {status}")
+                window._test_openrouter()
+                thread.call_args.kwargs["target"]()
+                self.assertTrue(answer.text().startswith("✗ "))
+                self.assertEqual(another.isHidden(), not refused)
+                window._key_fields["openrouter"].setText("another")
+                self.assertEqual(answer.text(), "")
+                self.assertTrue(another.isHidden())
+
+    def test_an_answer_about_a_key_that_was_replaced_is_dropped(self):
+        window = self.window(self.config(openrouter_api_key="old"))
+        with mock.patch.object(api, "openrouter_key_status", return_value="works"), \
+                mock.patch.object(settings_ui.threading, "Thread") as thread:
+            window._test_openrouter()
+            window._key_fields["openrouter"].setText("new")
+            thread.call_args.kwargs["target"]()
+        self.assertEqual(window._testers["openrouter"][1].text(), "")
+        self.assertTrue(window._testers["openrouter"][0].isEnabled())
 
     def test_the_preset_test_button_asks_the_preset_shown(self):
         window = self.window(self.config(cleanup_provider="custom",
@@ -3643,6 +3671,10 @@ class Round6(Settings):
         found = window.assistant_found
         self.assertTrue(found.text())
         self.assertFalse(found.isHidden())
+        with mock.patch.object(settings_ui.shutil, "which", return_value="/usr/bin/claude"):
+            window._refresh_assistant_status()
+        self.assertEqual(found.text(), "✓ Claude Code is installed.")
+        self.assertEqual(found.line.toolTip(), "/usr/bin/claude")
         # Right under the box it is about, in the same column.
         self.assertIs(found.parentWidget(), window.assistant_provider.parentWidget())
         window._select_data(window.assistant_provider, "openrouter")
@@ -3658,6 +3690,7 @@ class Round6(Settings):
         with mock.patch.object(settings_ui.hotkey, "installs_shortcuts", return_value=True), \
                 mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value=""):
             window._refresh_shortcut_status("pause")
+            self.assertEqual(window._shortcut_rows["pause"][1].objectName(), "warning")
             self.assertFalse(window.apply_button.isEnabled())
             window.audio_cues.toggle()
             self.assertTrue(window.apply_button.isEnabled())

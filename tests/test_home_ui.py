@@ -7,8 +7,8 @@ import time
 from types import SimpleNamespace
 from unittest import mock
 
-from PyQt6.QtCore import QPoint, QRect, Qt
-from PyQt6.QtGui import QFont, QFontMetrics
+from PyQt6.QtCore import QEvent, QPoint, QRect, Qt
+from PyQt6.QtGui import QFocusEvent, QFont, QFontMetrics
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QAbstractButton, QApplication, QLabel, QLineEdit, QMessageBox, QPushButton,
@@ -1055,6 +1055,19 @@ class LocalSetup(HomeFixture):
         for button in (dialog.box.install_button, dialog.box.download_button):
             self.assertTrue(button.isHidden())
 
+    def test_a_download_says_how_much_and_leaves_only_cancel(self):
+        dialog = self.dialog()
+        self.assertFalse(dialog.go.isHidden())
+        dialog.box._downloading = True
+        dialog._sync()
+        dialog._show_progress("model", 247_000_000, 574_000_000)
+        self.assertEqual(dialog.local_status.text(),
+                         "Downloading the model… 43%  ·  240 MB of 550 MB")
+        self.assertTrue(dialog.go.isHidden())
+        dialog.box._downloading = False
+        dialog._sync()
+        self.assertFalse(dialog.go.isHidden())
+
     def test_the_expert_box_is_folded_away(self):
         dialog = self.dialog()
         self.assertFalse(dialog.advanced.expanded())
@@ -1704,6 +1717,31 @@ class Minutes(HomeFixture):
         self.assertFalse(self.settings.minutes_copy.isVisible())
         self.assertFalse(self.window.meeting_error.isVisible())
 
+    def test_minutes_can_be_called_off_while_another_meeting_is_read(self):
+        self.save_meeting()
+        self.settings.meetings = SimpleNamespace(running_base="", busy=True, stopping=False,
+                                                 stop=mock.Mock(return_value=True))
+        self.controller.meeting_state = "working"
+        self.window.show_mode("meeting")
+        self.window.refresh()
+        self.settle()
+        self.assertFalse(self.window.meeting_stop.isVisible())
+        self.settings.minutes_list.setCurrentRow(1)
+        for width in (440, 720, 1440):
+            with self.subTest(width=width):
+                self.window.resize(width, 640)
+                self.window.refresh()
+                self.settle(8)
+                self.assertTrue(self.window.meeting_stop.isVisible())
+                words = self.window.meeting_hint
+                self.assertGreaterEqual(words.width(), words.sizeHint().width())
+        self.window.meeting_stop.click()
+        self.settings.meetings.stop.assert_called_once_with()
+        self.controller.meeting_state = "idle"
+        self.window.refresh()
+        self.assertFalse(self.window.meeting_stop.isVisible())
+        self.assertNotIn("record again", self.window.meeting_hint.text())
+
     def test_a_refused_key_puts_the_settings_first(self):
         self.settings.meetings = SimpleNamespace(running_base="", busy=False)
         self.failed("Bad key (HTTP 401)")
@@ -1742,7 +1780,12 @@ class Minutes(HomeFixture):
         self.window.refresh()
         self.settle()
         self.assertTrue(self.window.meeting_progress.isVisible())
-        self.assertFalse(self.window.meeting_hint.isVisible())
+        # The button says there why it waits, and the row what is going on.
+        self.assertEqual(self.window.meeting_hint.text(),
+                         "You can record again once the minutes are done.")
+        self.assertTrue(self.window.meeting_hint.isVisible())
+        self.assertIn("writing the minutes",
+                      self.settings.minutes_list.item(0).data(widgets.META_ROLE))
         # Where the minutes will be, over the bar; the title goes on counting.
         self.assertRegex(self.window.meeting_stage.text(), r"\d s$")
         # As many as the list shows, the one being written included.
@@ -1900,6 +1943,50 @@ class LatestCard(HomeFixture):
                 self.assertTrue(window.latest_text.isVisible())
                 self.assertEqual(self.bottom_gap(), empty)
                 self.assertLessEqual(empty, home_ui.MARGIN + 2)
+
+
+    def test_the_texts_before_it_fill_the_room_a_short_one_leaves(self):
+        window = self.window
+        for number in range(12):
+            cfg.append_history({"ts": f"2026-11-08 09:{number:02}:00", "text": f"Text {number}."})
+        cfg.append_history({"ts": "2026-11-08 09:30:00", "text": "An answer.", "mode": "ask"})
+        cfg.append_history({"ts": "2026-11-08 09:31:00", "text": "", "failed": True})
+        cfg.append_history({"ts": "2026-11-08 10:00:00", "text": "Words."})
+        window.resize(720, 640)
+        window.refresh_results()
+        self.settle(8)
+        listing = window.earlier_list
+        disc = window.capture_button.mapTo(window, QPoint(0, 0))
+        shown = [listing.item(row).text() for row in range(listing.count())
+                 if not listing.isRowHidden(row)]
+        self.assertTrue(listing.isVisible())
+        self.assertGreaterEqual(len(shown), 2)
+        self.assertEqual(shown, [f"Text {11 - row}." for row in range(len(shown))])
+        # Whole rows, inside the card, which still ends at the margin.
+        self.assertEqual(listing.height(), len(shown) * listing.sizeHintForRow(0))
+        self.assertLessEqual(window.earlier.geometry().bottom(), window.latest_card.height() - 8)
+        self.assertLessEqual(self.bottom_gap(), home_ui.MARGIN + 2)
+        # Reached with the keyboard, a row says so until it is left.
+        listing.setFocus(Qt.FocusReason.TabFocusReason)
+        QApplication.sendEvent(listing, QFocusEvent(QEvent.Type.FocusIn,
+                                                    Qt.FocusReason.TabFocusReason))
+        self.assertTrue(listing.item(0).isSelected())
+        QApplication.sendEvent(listing, QFocusEvent(QEvent.Type.FocusOut))
+        self.assertFalse(listing.item(0).isSelected())
+        window._open_recent(listing.item(1))
+        self.assertEqual(window.mode, "history")
+        self.assertEqual(self.settings._selected_rows()[0]["text"], "Text 10.")
+        # A long text takes the room, and nothing moves over it.
+        window.show_mode("dictation")
+        window._set_result({"text": "Words. " * 400, "ts": "2026-11-08 11:00:00"}, {})
+        self.settle(8)
+        self.assertFalse(listing.isVisible())
+        self.assertEqual(window.capture_button.mapTo(window, QPoint(0, 0)), disc)
+        window.resize(1440, 900)
+        window._set_result({"text": "Words.", "ts": "2026-11-08 11:01:00"}, {})
+        self.settle(8)
+        self.assertTrue(window.recent_panel.isVisible())
+        self.assertFalse(listing.isVisible())
 
 
 class CaptureStrip(HomeFixture):
@@ -2526,10 +2613,18 @@ class SilentMicrophone(HomeFixture):
                            (("theirs",), settings.meeting_system),
                            (("mine", "theirs"), settings.meeting_mic)):
             with self.subTest(quiet=quiet):
+                # Silent for the meters too, whose timer runs meanwhile.
+                self.controller.overlay.levels = [0.0 if "mine" in quiet else 0.5] * 22
+                self.controller.overlay.levels2 = [0.0 if "theirs" in quiet else 0.5] * 22
                 window._heard_at = {side: now - 60 if side in quiet else now
                                     for side in ("mine", "theirs")}
                 window.refresh()
                 self.assertTrue(window.meeting_silence.text())
+                self.settle()
+                self.assertLess(window.meeting_silence.mapTo(window, QPoint(0, 0)).y(),
+                                window.mic_meter.mapTo(window, QPoint(0, 0)).y())
+                for side, title in window.meeting_sides.items():
+                    self.assertEqual(title.objectName() == "warning", side in quiet)
                 with mock.patch.object(box, "setFocus") as focus:
                     window.meeting_source.click()
                 self.assertEqual(settings.current_page(), "meeting")
@@ -2656,10 +2751,64 @@ class FilePage(HomeFixture):
                 self.assertLess(abs(settings.file_status.mapTo(self.window, QPoint(0, 0)).y()
                                     - stop.mapTo(self.window, QPoint(0, 0)).y()), stop.height())
         self.assertEqual(settings.file_status.objectName(), "muted")
+
+    def test_a_failed_run_is_a_strip_and_the_button_tries_again(self):
+        settings = self.settings
+        self.window.show_mode("file")
+        settings._use_file("/tmp/talk.m4a")
+        settings._on_file_failed("OpenRouter rejected the API key (HTTP 401). Check it.\nmore")
+        self.settle()
+        self.assertTrue(settings.file_error.isVisible())
+        self.assertEqual(settings.file_error.text(),
+                         "Transcription failed. OpenRouter rejected the API key.")
+        self.assertIn("HTTP 401", settings.file_error.toolTip())
+        self.assertFalse(settings.file_status.isVisible())
+        self.assertEqual(settings.file_run.text(), "Try again")
+        self.assertTrue(settings.file_connection.isVisible())
+        settings.file_connection.click()
+        self.assertEqual(settings.current_page(), "api")
+        self.controller.open_settings.assert_called_once_with()
+        with mock.patch.object(settings.transcriber, "start") as start:
+            settings.file_run.click()
+        start.assert_called_once()
+        settings._on_file_progress("Transcribing chunk 1/5…")
+        self.assertFalse(settings.file_error.isVisible())
         settings._on_file_failed("No answer for 60 s.")
-        self.assertEqual(settings.file_status.objectName(), "danger")
-        settings._file_say("")
-        self.assertEqual(settings.file_status.objectName(), "muted")
+        self.assertFalse(settings.file_connection.isVisible())
+        settings._use_file("/tmp/other.m4a")
+        self.assertFalse(settings.file_error.isVisible())
+        self.assertEqual(settings.file_run.text(), "Transcribe")
+
+    def test_a_text_that_could_not_be_saved_is_not_a_run_to_repeat(self):
+        settings = self.settings
+        settings._use_file("/tmp/talk.m4a")
+        settings.file_output.setPlainText("Words.")
+        with mock.patch("dikte.settings_ui.QFileDialog.getSaveFileName",
+                        return_value=("/nowhere/at/all/talk.txt", "")):
+            settings._save_transcript()
+        self.assertIn("Saving failed.", settings.file_error.text())
+        self.assertEqual(settings.file_run.text(), "Transcribe")
+
+    def test_there_is_one_thing_to_do_at_a_time(self):
+        settings = self.settings
+        self.window.show_mode("file")
+        self.assertEqual(settings.file_pick.objectName(), "primary")
+        self.assertFalse(settings.file_run.isVisible())
+        settings._use_file("/tmp/talk.m4a")
+        self.assertNotEqual(settings.file_pick.objectName(), "primary")
+        self.assertTrue(settings.file_run.isVisible())
+        self.assertEqual(settings.file_run.objectName(), "primary")
+
+    def test_the_times_of_a_transcript_are_muted(self):
+        editor = self.settings.file_output
+        editor.setPlainText("[00:05] Words [00:06] here.\nNo time")
+        muted = theme.palette(self.conf["theme"])["muted"]
+        first, second = editor.document().begin(), editor.document().begin().next()
+        spans = [(part.start, part.length, part.format.foreground().color().name().upper())
+                 for part in first.layout().formats()]
+        self.assertEqual(spans, [(0, 7, muted.upper())])
+        self.assertEqual(second.layout().formats(), [])
+        self.assertEqual(editor.toPlainText(), "[00:05] Words [00:06] here.\nNo time")
 
     def test_subtitle_lines_are_broken_only_where_there_are_times(self):
         settings = self.settings
@@ -2683,11 +2832,25 @@ class RefusedKey(HomeFixture):
             dialog.key.setText("bad")
             self.assertTrue(dialog.test.isEnabled() and dialog.go.isEnabled())
             dialog._refused.add((dialog.provider(), "bad"))
-            dialog._on_checked(False, "Refused")
+            dialog._tested = dialog.provider()
+            dialog._on_checked(False, "The service rejected this key. Check the key.")
             self.assertFalse(dialog.go.isEnabled())
+            # The way to another key stands in the refusal itself.
+            self.assertEqual(dialog.answer.notice.text(), "The service rejected this key.")
+            self.assertFalse(dialog.another_key.isHidden())
+            with mock.patch.object(setup_ui.QDesktopServices, "openUrl") as opened:
+                dialog.another_key.click()
+            self.assertEqual(opened.call_args[0][0].toString(),
+                             setup_ui.KEY_PAGES[dialog.provider()])
             self.assertTrue(dialog.test.isEnabled())
             dialog.key.setText("better")
             self.assertTrue(dialog.go.isEnabled())
+            # What was said of the last key says nothing of this one, nor
+            # does an answer that comes in late.
+            self.assertEqual(dialog.answer.text(), "")
+            dialog._tested_key = "bad"
+            dialog._on_checked(False, "The service rejected this key. Check the key.")
+            self.assertEqual(dialog.answer.text(), "")
             dialog.key.setText("bad")
             self.assertFalse(dialog.go.isEnabled())
             dialog.key.setText("")

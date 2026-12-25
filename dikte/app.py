@@ -2089,6 +2089,9 @@ class Dikte:
         self.settings_window.file_segments = getattr(old, "file_segments", [])
         self.settings_window._set_srt(bool(self.settings_window.file_segments))
         self.settings_window._file_say(old.file_status.text())
+        if old.file_failure:
+            self.settings_window.file_failed(*old.file_failure)
+        self.settings_window._sync_file_actions()
         self.settings_window.show()
         self.settings_window.raise_()
         self.settings_window.activateWindow()

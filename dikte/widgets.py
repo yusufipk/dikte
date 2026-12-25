@@ -14,7 +14,7 @@ from typing import ClassVar
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, QSizeF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (QAction, QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPainterPath,
-                         QLinearGradient, QPalette, QPen, QPixmap, QTextOption, QValidator)
+                         QLinearGradient, QPalette, QPen, QPixmap, QSyntaxHighlighter, QTextOption, QValidator)
 from PyQt6.QtWidgets import (
     QBoxLayout, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPlainTextEdit,
     QPushButton, QScrollArea, QTextEdit,
@@ -2104,6 +2104,9 @@ class RowDelegate(QStyledItemDelegate):
         # Whether every row shows its actions, muted, and not only the one
         # under the pointer: for a list that says nothing else about them.
         self.resting = False
+        # Whether the meta text of an inline row ends at the row's right end
+        # rather than starting in its column.
+        self.at_end = False
         # What a search looks for: marked wherever a row says it.
         self.needle = ""
         if self.slots:
@@ -2432,6 +2435,8 @@ class RowDelegate(QStyledItemDelegate):
         column = left + int((self.view.width() - 2 * (self.PAD_H + 2)) * self.COLUMN)
         if isinstance(extra, list):
             extra = fitting(extra, QFontMetrics(meta), right - column)
+        if self.at_end and extra:
+            column = max(column, right - QFontMetrics(meta).horizontalAdvance(extra) - 1)
         # Muted needs some of the text colour on the selected row's wash.
         muted = mix(colors["muted"], colors["text"], 0.35) if selected else colors["muted"]
         for text, font, color, x, end in (
@@ -2642,6 +2647,29 @@ def cap_reading(editor, width=READING_MAX):
 
 # ---- small pieces of the home window ---------------------------------------
 
+class MutedTimes(QSyntaxHighlighter):
+    """The [00:00] a line of a transcript starts with, muted, so that the eye
+    goes to the words; drawn only, the text is as it was."""
+
+    TIME = re.compile(r"\[\d+:\d\d(?::\d\d)?\]")
+
+    def __init__(self, editor):
+        super().__init__(editor)
+        self.editor = editor
+        self.setDocument(editor.document())
+
+    def highlightBlock(self, text):
+        stamp = self.TIME.match(text)
+        if stamp:
+            self.setFormat(0, stamp.end(), QColor(colors_for(self.editor)["muted"]))
+
+    def restyle(self):
+        self.rehighlight()
+
+
+PAINTED += (MutedTimes,)
+
+
 class StateHeader(QWidget):
     """The head of a home tab: its state title, the lines under it (a meter,
     a hint, chips) and its actions.
@@ -2723,6 +2751,9 @@ class StateHeader(QWidget):
             if isinstance(item, QLabel):
                 item.setAlignment(centre if self.centred else left)
                 grid.addWidget(item, index, 0)
+            elif not self.centred:
+                # A line of its own has the room under the buttons too.
+                grid.addWidget(item, index, 0, 1, 2)
             elif item.maximumWidth() < 16777215:
                 # A capped item (a meter) goes where the title's text is.
                 grid.addWidget(item, index, 0, centre if self.centred else left)
@@ -3221,16 +3252,6 @@ def under(field, *notes):
     for item in (field, *notes):
         column.addWidget(item)
     return holder
-
-
-def mark_inside(field, mark):
-    """`mark` (a small tick) at the right end inside a line edit, whose text
-    stops before it."""
-    row = QHBoxLayout(field)
-    row.setContentsMargins(0, 0, 6, 0)
-    row.addStretch(1)
-    row.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter)
-    field.setTextMargins(0, 0, mark.width() + 4, 0)
 
 
 class KeyRecorder(QObject):

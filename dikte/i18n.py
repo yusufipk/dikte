@@ -299,7 +299,7 @@ TR = {
     "The screen the recording starts on": "Kaydın başladığı ekran",
     "{name} (not connected)": "{name} (bağlı değil)",
     "Follow the active screen while recording":
-        "Kayıt sırasında etkin ekrana geç",
+        "Gösterge etkin ekranı izlesin",
     "Indicator corner": "Gösterge köşesi",
     "bottom-left": "sol-alt",
     "bottom-right": "sağ-alt",
@@ -626,7 +626,6 @@ TR = {
     "Ask {name}": "{name} sor",
     "Stop and ask {name}": "Kaydı bitir ve {name} sor",
     "Start a new conversation": "Yeni sohbet başlat",
-    "Start a new conversation now": "Şimdi yeni sohbet başlat",
     "Stop {name}": "{name} durdur",
     "Stopping…": "Durduruluyor…",
     "{name} starts fresh next time.": "{name} bir sonrakine sıfırdan başlayacak.",
@@ -706,7 +705,7 @@ TR = {
         "yukarıdan başka birini seç.",
     "The conversation": "Sohbet",
     "The answer": "Cevap",
-    "Found: {path}": "Bulundu: {path}",
+    "{name} is installed.": "{name} kurulu.",
     "No KDE shortcut installed. The tray menu asks it too.":
         "Kurulu KDE kısayolu yok. Tepsi menüsünden de sorulabilir.",
     "A name like “sonnet” always means the newest model of that line. Opus "
@@ -750,8 +749,6 @@ TR = {
         "Birbirinden bu kadar süre içinde gelen komutlar tek bir sohbettir; "
         "böylece “onu perşembeye al” dediğinde “o”nun ne olduğu bilinir. Bu "
         "sürenin ardından bir sonraki komut sıfırdan başlar.",
-    "No conversation going.": "Süren bir sohbet yok.",
-    "Last used {minutes} min ago.": "En son {minutes} dk önce kullanıldı.",
     "Paste it into the focused window": "Odaktaki pencereye yapıştır",
     "It is copied to the clipboard either way.": "Panoya her hâlükârda kopyalanır.",
     "Clean the transcript up before sending it": "Göndermeden önce metni temizle",
@@ -911,6 +908,9 @@ TR = {
     "waiting to be written up": "tutanak bekliyor",
     "transcript ready, minutes missing": "metin hazır, tutanak eksik",
     "failed": "başarısız",
+    "writing the minutes": "tutanak çıkarılıyor",
+    "You can record again once the minutes are done.":
+        "Tutanak bitince yeniden kaydedebilirsin.",
     "Done: {title}": "Bitti: {title}",
     "This one is being written up right now.": "Bunun tutanağı şu anda çıkarılıyor.",
     "Delete this meeting, its minutes and its recording?":
@@ -1201,6 +1201,7 @@ TR = {
 
     # Asking about selected text.
     "Selected text": "Seçili metin",
+    "Ask about a selection": "Seçili metni sor",
     "Ask about the selected text": "Seçili metin hakkında sor",
     "Select text, press the shortcut and say what to do with it. The answer "
     "opens in a window; nothing is pasted until you press Replace selection. "
@@ -1532,7 +1533,6 @@ TR = {
     "Write in the style of the profile": "Yazım üslubunu profile göre değiştir",
     "Match by program": "Programa göre eşleştir",
     "Translate where the profile says so": "Profilde seçilen dile çevir",
-    "Choice": "Seçim",
     "Where the {name} profile is used": "{name} profili nerede kullanılsın",
     "Use learned styles": "Öğrenilen üslubu kullan",
     "Default (automatic unavailable)": "Varsayılan (otomatik kullanılamıyor)",
@@ -1576,6 +1576,7 @@ TR = {
     "Recording now": "Kaydediliyor",
     "No sound": "Ses gelmiyor",
     "Transcription failed. {reason}": "Yazıya çevrilemedi. {reason}",
+    "Saving failed. {reason}": "Kaydedilemedi. {reason}",
     "{model} (default)": "{model} (varsayılan)",
     "Assistant request failed": "Asistan isteği başarısız oldu",
     "Dictation failed": "Dikte başarısız oldu",
@@ -1585,7 +1586,6 @@ TR = {
     "Turns on Ask about the selected text.": "Seçili metin hakkında sor özelliğini açar.",
     "Left empty, the {variable} environment variable is used.":
         "Boş bırakılırsa {variable} ortam değişkeni kullanılır.",
-    "Key set": "Anahtar girildi",
     "Paste your key": "Anahtarını yapıştır",
     "Paste your key (optional)": "Anahtarını yapıştır (isteğe bağlı)",
     "Active profile": "Etkin profil",
@@ -1641,6 +1641,7 @@ TR = {
     "The memory figure is an estimate.": "Bellek miktarı bir tahmindir.",
     "Downloading the speech engine…": "Konuşma motoru indiriliyor…",
     "Downloading the model…": "Model indiriliyor…",
+    "{done} of {total}": "{done} / {total}",
     "Cleanup still sends the text to {service}.": "Temizleme, metni yine de {service} sağlayıcısına gönderir.",
     "Nothing leaves this computer.": "Hiçbir şey bu bilgisayardan çıkmaz.",
     "Speech model": "Konuşma modeli",
@@ -1722,8 +1723,7 @@ TR = {
     "The text was copied without cleanup.": "Metin temizlenmeden kopyalandı.",
     "Open settings": "Ayarları aç",
     ", {seconds} s": ", {seconds} sn",
-    "Install shortcut": "Kısayolu kur",
-    "Automatic, with checks": "Otomatik, denetimli",
+    "Automatic, with checks": "Güvenlik denetimiyle",
     "Only what is safe": "Yalnızca güvenli olanlar",
     "Write in the working directory": "Çalışma klasörüne yazabilir",
     "Other API keys": "Diğer API anahtarları",

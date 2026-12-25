@@ -114,6 +114,7 @@ QPushButton#tile {
     background: @surface; border: 1px solid @card_edge; border-radius: 12px;
     padding: 0; text-align: left;
 }
+QPushButton#tile[recommended="true"] { border-color: @accent; }
 QPushButton#tile:hover { background: @hover; border-color: @accent; }
 QPushButton#tile:focus { border: 2px solid @accent; }
 QLabel#tiletitle { font-weight: 600; }
@@ -403,8 +404,8 @@ QToolButton#pillDanger::menu-arrow { image: none; width: 0; height: 0; }
 QPushButton#pill[plain="true"], QPushButton#pillDanger[plain="true"] {
     border-radius: 16px; padding: 6px 10px; min-height: 18px;
 }
-/* What ends a recording has the shape of the buttons around it. */
-QPushButton#primary[live="true"] { border-radius: 16px; }
+/* What starts and ends a recording has the shape of the buttons around it. */
+QPushButton[live="true"] { border-radius: 16px; }
 QPushButton#pill:hover { background: @hover; }
 QPushButton#pillDanger:hover, QToolButton#pillDanger:hover { background: @danger_tint; }
 QPushButton#pill:focus { border: 2px solid @accent; }
