@@ -5173,10 +5173,10 @@ class SettingsWindow(QDialog):
         self._sync_history_actions()
 
     def _filter_history(self, *_):
-        needle = self.history_search.text().strip().casefold()
+        needle = profiles.fold(self.history_search.text().strip())
         for index in range(self.history.count()):
             item = self.history.item(index)
-            hidden = bool(needle) and needle not in item.text().casefold()
+            hidden = bool(needle) and needle not in profiles.fold(item.text())
             item.setHidden(hidden)
             if hidden:
                 item.setSelected(False)
