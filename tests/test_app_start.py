@@ -230,6 +230,7 @@ class OlderMinutes(unittest.TestCase):
         target = app.Dikte.__new__(app.Dikte)
         target.meeting_state, target.meeting_base = state, "20260801-100000"
         target.home_messages, self.answers = {app.MEETING: ""}, []
+        target._mic_prompt = None
         target._waiters = {app.MEETING: [self.answers.append]}
         for name in ("_refresh_tray", "overlay", "tray", "home_window"):
             setattr(target, name, mock.Mock())
