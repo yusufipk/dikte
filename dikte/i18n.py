@@ -1739,6 +1739,9 @@ TR = {
     "Shortcuts work without logging in again":
         "Kısayollar yeniden oturum açmadan çalışsın",
     "Use it now": "Hemen çalıştır",
+    "Use the shortcut now": "Kısayolu hemen çalıştır",
+    "Hide; the work goes on": "Gizle, iş sürüyor",
+    "Does not work without a shortcut.": "Kısayolu olmadan çalışmaz.",
     "After login": "Oturum açınca",
     "For when the {desktop} shortcut is not active yet. Dikte reads the keys itself, from /dev/input. The only difference: the key combination also reaches the focused application.":
         "{desktop} kısayolu henüz etkin değilken kullanılır. Dikte tuşları /dev/input üzerinden kendisi okur. Tek farkı, tuş kombinasyonunun odaktaki uygulamaya da gitmesidir.",
@@ -1778,8 +1781,14 @@ TR = {
     "The text was saved next to the file.": "Metin, dosyanın yanına kaydedildi.",
     "Saved in {folder}.": "{folder} klasörüne kaydedildi.",
     "Change…": "Değiştir…",
-    "Say for example:\n“Write a short invitation to Thursday's meeting.”":
-        "Örneğin şöyle de:\n“Perşembe toplantısı için kısa bir davet yaz.”",
+    "Say for example:": "Örneğin şöyle de:",
+    "“Write a short invitation to Thursday's meeting.”":
+        "“Perşembe toplantısı için kısa bir davet yaz.”",
+    "“Suggest three titles for a video about coffee.”":
+        "“Kahve videosu için üç başlık öner.”",
+    "“Summarize the latest changes in this folder.”":
+        "“Bu klasördeki son değişiklikleri özetle.”",
+    "“Explain inflation in two sentences.”": "“Enflasyonu iki cümleyle anlat.”",
     "KWin only reads shortcut settings at startup, so a shortcut installed here works after you log in again.":
         "KWin kısayol ayarlarını yalnızca açılışta okur, bu yüzden burada kurulan kısayol yeniden oturum açınca çalışır.",
     "Timeout": "Zaman aşımı",

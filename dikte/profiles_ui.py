@@ -843,7 +843,7 @@ class ProfilesEditor(QWidget):
         self.writing_form = form
 
         # Learning from examples: optional, so collapsed until wanted. The
-        # fields come with its switch.
+        # fields are greyed out until its switch is on.
         self.teach = QWidget()
         teach = QVBoxLayout(self.teach)
         teach.setContentsMargins(0, 0, 0, 0)
@@ -1563,8 +1563,7 @@ class ProfilesEditor(QWidget):
                 *self.style_boxes.values(), self.instruction)] + [(self.target, self.translation)]:
             field.setEnabled(switch.isChecked())
             self.writing_form.labelForField(field).setEnabled(switch.isChecked())
-        self.teach.setVisible(self.style_learning.isChecked())
-        widgets.relayout(self.teach)
+        self.teach.setEnabled(self.style_learning.isChecked())
 
     def _row_actions(self, index):
         """What a row offers: Rename and Delete behind its dots. Default can

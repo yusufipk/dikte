@@ -547,9 +547,9 @@ class ActiveProfile(DikteTest):
     def test_example_fields_come_with_learned_styles(self):
         editor = self.editor(self.config(style_learning=False))
         editor.learning.set_expanded(True)
-        self.assertTrue(editor.teach.isHidden())
+        self.assertFalse(editor.teach.isEnabled())
         editor.style_learning.click()
-        self.assertFalse(editor.teach.isHidden())
+        self.assertTrue(editor.teach.isEnabled())
 
     def test_no_translation_is_called_off(self):
         editor = self.editor(self.config())

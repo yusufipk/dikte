@@ -160,6 +160,8 @@ class Overlay(QWidget):
         # unmapped in _conceal so they cannot intercept clicks.
         if dismissable:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
+            # It is never the active window, which is where Qt keeps tooltips.
+            self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)
         else:
             flags |= Qt.WindowType.WindowTransparentForInput
         self.setWindowFlags(flags)
@@ -352,6 +354,7 @@ class Overlay(QWidget):
 
     def _appear(self):
         self._say_state()
+        self.setToolTip(t("Hide; the work goes on") if self._can_dismiss else "")
         self._resize_to_content()
         self._reposition()
         if not self.isVisible():
@@ -673,15 +676,16 @@ class Overlay(QWidget):
         return self.dismissable and self.state == "busy"
 
     def _draw_dismiss(self, painter):
-        """A faint cross on the right: without it there is nothing to say the
-        box can be clicked away, and a feature nobody can see is not one."""
+        """A faint bar on the right, the sign for putting a window away: without
+        it there is nothing to say the box can be clicked away, and a feature
+        nobody can see is not one. Not a cross, which would promise to stop
+        the work."""
         cx, cy = self.width() - 18.0, HEIGHT / 2
         pen = QPen(QColor(self.colors["muted"]), 1.6)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawLine(QPointF(cx - 4, cy - 4), QPointF(cx + 4, cy + 4))
-        painter.drawLine(QPointF(cx + 4, cy - 4), QPointF(cx - 4, cy + 4))
+        painter.drawLine(QPointF(cx - 5, cy + 4), QPointF(cx + 5, cy + 4))
 
     def _draw_message(self, painter, message=None):
         message = self.message if message is None else message
@@ -689,7 +693,7 @@ class Overlay(QWidget):
         # The words in the text colour, readable on any backdrop; the icon on
         # the left carries the red or the amber.
         painter.setPen(self.colors["text"])
-        # Leave the cross its corner rather than running the text under it.
+        # Leave the bar its corner rather than running the text under it.
         box = QRectF(46, 0, self.width() - 60 - (18 if self._can_dismiss else 0),
                      HEIGHT)
         metrics = QFontMetrics(self._label_font())

@@ -295,12 +295,17 @@ def home_screens(app):
     cfg.append_history(failure)
     messages["dictation"] = t("Failed: {error}", error=timeout)
     yield "dictation-error", home, HOME
+    yield "dictation-error-narrow", home, NARROW
     cfg.delete_history([failure])
     messages.clear()
 
     home.show_mode("file")
     settings._use_file(str(Path.home() / "Ses kayıtları" / samples.FILE_NAME))
     yield "file-chosen", home, HOME
+    home.show()
+    QApplication.setActiveWindow(home)
+    settings.file_run.setFocus(Qt.FocusReason.TabFocusReason)
+    yield "file-chosen-focus", home, HOME
     with mock.patch.object(settings.transcriber, "start"):
         settings._run_file()
     settings._on_file_progress(t("Transcribing chunk {index}/{count}…", index=2, count=5))
@@ -417,6 +422,7 @@ def empty_screens(app):
             mock.patch.object(settings_ui.hotkey, "shortcut_needs_restart", return_value=True):
         app.settings.shortcuts_changed.emit()
         yield "dictation-invite-login", app.home, HOME
+        yield "dictation-invite-login-narrow", app.home, NARROW
     app.settings.shortcuts_changed.emit()
     app.settings.show_page("editing")
     yield "settings-editing-empty", app.settings, (940, None)

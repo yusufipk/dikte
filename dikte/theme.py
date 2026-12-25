@@ -45,6 +45,10 @@ SOUND_LIGHT = dict(rec="#D52E3F", ask="#7048B4", them="#2460A0")
 # from the words around it by a line under it instead of by its colour.
 LINK_LINE = {"dark": "underline"}
 
+# The focus frame of a filled button: the role that stands out from the fill
+# and from the card around it.
+RING = {"light": "text", "dracula": "text"}
+
 # How far a card's edge leans from its fill towards the text colour. On the
 # dark themes a filled card already stands out from the background; on white
 # the light grey fill alone barely does, so the light theme draws a visible
@@ -89,6 +93,7 @@ def palette(name=DEFAULT):
                                CARD_EDGE.get(name, CARD_EDGE[DEFAULT]))
     # The track behind the home tabs: one segmented control, not five boxes.
     colors["track"] = _mix(colors["base"], colors["surface"], 0.7)
+    colors["ring"] = colors[RING.get(name, "outline")]
     # Apply with nothing to apply: still shaped and placed as the primary
     # button, so the footer does not change its layout when an edit arrives.
     colors["primary_idle"] = _mix(colors["surface"], colors["accent"], 0.12)
@@ -129,8 +134,14 @@ QPushButton:pressed, QPushButton:checked { background: @border; }
 QPushButton:focus, QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus,
 QTextBrowser:focus, QListWidget:focus { border: 2px solid @accent; }
 QPushButton:disabled { color: @disabled_text; background: @disabled_bg; }
-QPushButton#primary { background: @accent; color: @accent_text; font-weight: 600; }
+QPushButton#primary {
+    background: @accent; color: @accent_text; border-color: @accent; font-weight: 600;
+}
 QPushButton#primary:hover { background: @accent; border-color: @text; }
+/* The accent of every other focus frame would not show on a fill of it. */
+QPushButton#primary:focus { border: 3px solid @ring; padding: 4px 8px; }
+QPushButton#primary[roomy="true"]:focus { padding: 4px 14px; }
+QPushButton#primary[footer="true"]:focus { padding: 5px 14px; }
 /* Still shaped as the primary button: a pale fill until it can be pressed. */
 QPushButton#primary:disabled {
     background: @primary_idle; color: @disabled_text; border: 1px solid @primary_idle;
@@ -228,8 +239,8 @@ QComboBox::drop-down {
     width: 26px; border: none; background: transparent;
 }
 QComboBox::down-arrow { image: url("__ICONS__/chevron-down@icon_suffix.svg"); width: 12px; height: 12px; }
-/* Nothing drops down from a greyed-out one. */
-QComboBox::down-arrow:disabled { image: none; }
+/* Greyed out it is still a list, not a field to type in. */
+QComboBox::down-arrow:disabled { image: url("__ICONS__/chevron-down-off@icon_suffix.svg"); }
 QSpinBox { padding: 3px 20px 4px 0; min-height: 18px; }
 QSpinBox > QLineEdit { border: none; background: transparent; padding: 0; }
 QSpinBox::up-button, QSpinBox::down-button {
@@ -339,8 +350,13 @@ QFrame#noticeDanger { background: @danger_tint; border: 1px solid @danger; borde
 QFrame#noticeInfo { background: @surface; border: 1px solid @outline; border-radius: 8px; }
 QFrame#notice QPushButton#link, QFrame#noticeInfo QPushButton#link,
 QFrame#noticeDanger QPushButton#link {
-    color: @text; text-decoration: underline;
+    background: transparent; border: 1px solid @outline; border-radius: 6px;
+    padding: 1px 8px; color: @text; text-decoration: none;
 }
+QFrame#notice QPushButton#link:hover, QFrame#noticeInfo QPushButton#link:hover,
+QFrame#noticeDanger QPushButton#link:hover { background: @hover; }
+QFrame#notice QPushButton#link:focus, QFrame#noticeInfo QPushButton#link:focus,
+QFrame#noticeDanger QPushButton#link:focus { border: 2px solid @text; padding: 0 7px; }
 QGroupBox#flat { border: none; margin-top: 0; padding: 0; }
 QFrame#rule { background: @border; max-height: 1px; min-height: 1px; border: none; }
 QFrame#vrule { background: @border; max-width: 1px; min-width: 1px; border: none; }

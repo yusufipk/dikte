@@ -721,6 +721,11 @@ class Middle(QHBoxLayout):
         self.setStretch(2, int(bool(width)))
 
 
+# The room over and under what stands alone in a card: next to the card's own
+# edges anything further from the middle looks misplaced.
+IN_CARD = 4, 5
+
+
 class EmptyState(QFrame):
     """What a list says while it has nothing in it: a glyph, one line and, if
     something can be done about it, a button, in the middle of the card the
@@ -751,7 +756,7 @@ class EmptyState(QFrame):
         pad = CARD_PAD if framed else 0
         column.setContentsMargins(pad, pad, pad, pad)
         column.setSpacing(GROUP_GAP)
-        column.addStretch(1)
+        column.addStretch(IN_CARD[0])
         self.badge = Badge(name, "accent", 44)
         column.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignHCenter)
         self.label = QLabel(text)
@@ -773,8 +778,7 @@ class EmptyState(QFrame):
         if callback is not None:
             self.button.clicked.connect(callback)
         column.addLayout(buttons)
-        # A little above the middle, where the eye takes the middle to be.
-        column.addStretch(2)
+        column.addStretch(IN_CARD[1])
         self.button.setVisible(bool(action))
         self.other.hide()
 
@@ -1000,6 +1004,7 @@ class Notice(QFrame):
 
 class StatusLine(QWidget):
     """A status under a control: a plain muted line, a notice strip, or both.
+    The line can start with a glyph, a tick for something that is in order.
 
     `text()` is everything it says in full, the details a notice keeps in its
     tooltip included, so a reader of the state (or a test) never has to know
@@ -1016,15 +1021,23 @@ class StatusLine(QWidget):
         self.line.setWordWrap(True)
         if muted:
             self.line.setObjectName("muted")
-        column.addWidget(self.line)
+        self.sign = GlyphLabel("check", "accent", 16)
+        said = QHBoxLayout()
+        said.setSpacing(5)
+        said.addWidget(self.sign)
+        said.addWidget(self.line, 1)
+        column.addLayout(said)
         self.notice = Notice()
         column.addWidget(self.notice)
         self._full = ""
         self.set()
 
-    def set(self, line="", warning="", detail="", tone="warning"):
-        """`line` as plain text; `warning` in a notice strip, `detail` in its
-        tooltip."""
+    def set(self, line="", warning="", detail="", tone="warning", sign=""):
+        """`line` as plain text, after the glyph `sign` if there is one;
+        `warning` in a notice strip, `detail` in its tooltip."""
+        if sign:
+            self.sign.set_glyph(sign, "accent")
+        self.sign.setVisible(bool(line and sign))
         self.line.setText(line)
         self.line.setVisible(bool(line))
         self.notice.set_tone(tone)
@@ -2154,7 +2167,7 @@ class RowDelegate(QStyledItemDelegate):
         rects = []
         right = rect.right() - self.PAD_H
         top = (rect.bottom() - 6 - self.ACTION if self.low
-               else rect.center().y() - self.ACTION // 2)
+               else rect.y() + (rect.height() - self.ACTION) // 2)
         for _ in (self.actions if actions is None else actions):
             rects.insert(0, QRect(right - self.ACTION, top, self.ACTION, self.ACTION))
             right -= self.ACTION + 4

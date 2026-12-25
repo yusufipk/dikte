@@ -92,6 +92,8 @@ SINGLE_COLUMN = 720
 WIDE_SETUP = 560
 # The narrowest the profile chip is cut to before it takes a line of its own.
 CHIP_MIN = 130
+# The window height under which the empty assistant page gives one example.
+LOW = 560
 # The room under a notice above the record button, the lines' own gap aside.
 NOTICE_GAP = 4
 # Between the lines around the record button, between the meter and the button
@@ -431,6 +433,10 @@ class SetupTile(QPushButton):
         self.recommended = _label(t("Recommended"), "badgeText", True)
         self.recommended.setWordWrap(False)
         self.recommended.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Maximum)
+        # Its height is the title line's in both, so the lines under it are level.
+        policy = self.recommended.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.recommended.setSizePolicy(policy)
         self.recommended.setVisible(recommended)
         arrow = widgets.GlyphLabel("chevron", "muted", 18)
         for label in (self.title, self.line, self.recommended, arrow):
@@ -950,7 +956,7 @@ class HomeWindow(QWidget):
         self._capture_strip = QWidget()
         self._capture_top = QGridLayout(self._capture_strip)
         self._capture_top.setContentsMargins(0, 0, 0, 0)
-        self._capture_top.setVerticalSpacing(4)
+        self._capture_top.setVerticalSpacing(7)
         self._capture_top.setRowStretch(2, 1)
         self.capture_header.setContentsMargins(0, 0, 0, STATE_GAP - LINE_GAP)
         self._capture_top.addWidget(self.capture_header, 1, 0, 2, 1, Qt.AlignmentFlag.AlignTop)
@@ -1411,8 +1417,17 @@ class HomeWindow(QWidget):
         # together in a card, where the other tabs' empty cards have theirs
         # (_refresh_ask).
         self.ask_empty = widgets.EmptyState(
-            "sparkle", t("Say for example:\n“Write a short invitation to Thursday's meeting.”"),
-            framed=False)
+            "sparkle", t("Say for example:"), framed=False)
+        self.ask_empty.label.setObjectName("muted")
+        # Plain lines, since a click on one would do nothing.
+        examples = QVBoxLayout()
+        examples.setContentsMargins(0, 0, 0, 8)
+        examples.setSpacing(8)
+        self.ask_examples = [_label("", "", True) for _ in range(3)]
+        for example in self.ask_examples:
+            examples.addWidget(example)
+        self.ask_empty.layout().insertLayout(
+            self.ask_empty.layout().indexOf(self.ask_empty.label) + 1, examples)
         for part in (self.ask_scope, self.ask_empty, self.ask_error, header):
             part.setContentsMargins(0, 0, widgets.SCROLL_BAR, 0)
         self.ask_pane = QFrame()
@@ -2228,7 +2243,8 @@ class HomeWindow(QWidget):
         keys = self._keys()
         self._key_state = self.settings.shortcut_state("toggle") if keys else "missing"
         waits = self._key_state == "login"
-        self.setup_shortcut.setText(t("Use it now") if waits else t("Install now")
+        # Right under Record, so it says that it is the shortcut it starts.
+        self.setup_shortcut.setText(t("Use the shortcut now") if waits else t("Install now")
                                     if keys else t("Assign shortcut"))
         self.setup_shortcut.setToolTip(
             self.settings._listener_tip() if waits else t("Works after you log in again.")
@@ -2731,8 +2747,10 @@ class HomeWindow(QWidget):
         self.ask_thread.setVisible(not empty)
         self.ask_empty.setVisible(empty and not recording)
         self._frame_ask(empty)
-        self._ask_column.setStretch(0, 1 if empty else 0)
-        self._ask_column.setStretch(self._ask_column.count() - 1, 2 if empty else 0)
+        above, below = widgets.IN_CARD if empty else (0, 0)
+        self._ask_column.setStretch(0, above)
+        self._ask_column.setStretch(self._ask_column.count() - 1, below)
+        self._show_examples(provider in ("claude", "codex", "agy"))
         self._show_thread()
         if busy:
             # Where the answer will be, not over the buttons.
@@ -2741,6 +2759,17 @@ class HomeWindow(QWidget):
         self._say(self.ask_error, messages.get("ask", ""),
                   "" if available else t("Install the selected assistant CLI or configure its connection in Settings."),
                   t("The assistant is not set up yet."))
+
+    def _show_examples(self, acts):
+        """Requests for the empty conversation, the last one only for an
+        assistant that `acts` on this computer; one where the window is low."""
+        said = (t("“Write a short invitation to Thursday's meeting.”"),
+                t("“Suggest three titles for a video about coffee.”"),
+                t("“Summarize the latest changes in this folder.”") if acts
+                else t("“Explain inflation in two sentences.”"))
+        for index, (example, words) in enumerate(zip(self.ask_examples, said)):
+            example.setText(words)
+            example.setVisible(index == 0 or self.height() >= LOW)
 
     def _chip_room(self):
         """How long the words on one chip of the assistant's row may be; the

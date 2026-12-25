@@ -933,7 +933,9 @@ class Settings(DikteTest):
         window._key_fields["openrouter"].setText("typed")
         window._on_test_done("openrouter", True, "it works")
         button, answer = window._testers["openrouter"]
-        self.assertEqual(answer.text(), "✓ it works")
+        self.assertEqual(answer.text(), "it works")
+        self.assertFalse(answer.sign.isHidden())
+        self.assertTrue(answer.notice.isHidden())
         self.assertTrue(button.isEnabled())
         self.assertEqual(window._testers["openai"][1].text(), "")
 
@@ -948,11 +950,26 @@ class Settings(DikteTest):
                 window._key_fields["openrouter"].setText(f"typed {status}")
                 window._test_openrouter()
                 thread.call_args.kwargs["target"]()
-                self.assertTrue(answer.text().startswith("✗ "))
+                self.assertEqual(answer.notice.objectName(), "noticeDanger")
+                self.assertFalse(answer.notice.isHidden())
+                self.assertTrue(answer.line.isHidden())
                 self.assertEqual(another.isHidden(), not refused)
                 window._key_fields["openrouter"].setText("another")
                 self.assertEqual(answer.text(), "")
                 self.assertTrue(another.isHidden())
+
+    def test_asking_about_a_selection_says_that_it_needs_a_key(self):
+        window = self.window(self.config(selection_assist=False))
+        summary = window._shortcut_summaries["assist"]
+        self.assertEqual((summary.text(), summary.objectName()), ("Not assigned", "muted"))
+        window.selection_assist.setChecked(True)
+        self.assertEqual((summary.text(), summary.objectName()),
+                         ("Does not work without a shortcut.", "warning"))
+        self.assertEqual(summary.link.text(), "Assign shortcut")
+        window._shortcut_rows["assist"][0].setCurrentText("Ctrl+Alt+S")
+        self.assertEqual((summary.text(), summary.objectName()), ("Ctrl+Alt+S", ""))
+        # The other two can be started with a button, so there it is no fault.
+        self.assertEqual(window._shortcut_summaries["meeting"].text(), "Not assigned")
 
     def test_an_answer_about_a_key_that_was_replaced_is_dropped(self):
         window = self.window(self.config(openrouter_api_key="old"))
@@ -975,7 +992,7 @@ class Settings(DikteTest):
             thread.call_args.kwargs["target"]()
         self.assertEqual(check.call_args.args[:2], ("deepseek", "ds-typed"))
         window._on_test_done("preset:cleanup", True, "fine")
-        self.assertEqual(window._testers["preset:cleanup"][1].text(), "✓ fine")
+        self.assertEqual(window._testers["preset:cleanup"][1].text(), "fine")
         # Another preset clears an answer that was about the previous one.
         window._select_data(rows["preset"], "opencode")
         self.assertEqual(window._testers["preset:cleanup"][1].text(), "")
@@ -1890,6 +1907,16 @@ class Overlay(DikteTest):
         from PyQt6.QtCore import Qt
         flags = self.overlay().windowFlags()
         self.assertTrue(flags & Qt.WindowType.WindowTransparentForInput)
+
+    def test_the_sign_that_hides_it_says_the_work_goes_on(self):
+        widget = self.overlay(dismissable=True)
+        self.addCleanup(widget.dismiss)
+        widget.show_recording(asking=True)
+        self.assertEqual(widget.toolTip(), "")
+        widget.show_busy("Asking Claude…")
+        self.assertEqual(widget.toolTip(), "Hide; the work goes on")
+        widget.show_done("Done")
+        self.assertEqual(widget.toolTip(), "")
 
     def test_the_one_that_takes_clicks_unmaps_when_dismissed(self):
         widget = self.overlay(dismissable=True)
@@ -3673,7 +3700,8 @@ class Round6(Settings):
         self.assertFalse(found.isHidden())
         with mock.patch.object(settings_ui.shutil, "which", return_value="/usr/bin/claude"):
             window._refresh_assistant_status()
-        self.assertEqual(found.text(), "✓ Claude Code is installed.")
+        self.assertEqual(found.text(), "Claude Code is installed.")
+        self.assertFalse(found.sign.isHidden())
         self.assertEqual(found.line.toolTip(), "/usr/bin/claude")
         # Right under the box it is about, in the same column.
         self.assertIs(found.parentWidget(), window.assistant_provider.parentWidget())
@@ -4136,7 +4164,8 @@ class ThemeIcons(DikteTest):
         for name in theme.PALETTES:
             colors, sheet = theme.palette(name), theme.stylesheet(name, 10)
             for icon, role in (("chevron-down", "muted"), ("chevron-up", "muted"),
-                               ("check", "accent_text"), ("tick", "text")):
+                               ("check", "accent_text"), ("tick", "text"),
+                               ("chevron-down-off", "disabled_text")):
                 with self.subTest(theme=name, icon=icon):
                     path = re.search(rf'url\("([^"]*/{icon}[^"/]*\.svg)"\)', sheet).group(1)
                     with open(path, encoding="utf-8") as file:

@@ -1322,16 +1322,14 @@ class GrowingText(QPlainTextEdit):
 
 
 class FailedMeeting(QWidget):
-    """A meeting whose minutes could not be written, in the reader: the cause,
-    what is left of it and what to do, as one block with one left edge."""
+    """A meeting whose minutes could not be written, in the reader: the cause
+    and what is left of it in a strip, and under it what to do."""
 
     WIDTH = 560
 
     def __init__(self, more, parent=None):
         super().__init__(parent)
         self.notice = widgets.Notice(tone="danger")
-        self.kept = QLabel()
-        self.kept.setWordWrap(True)
         self.retry = QPushButton(t("Try again"))
         self.settings = QPushButton()
         self.more = more
@@ -1341,7 +1339,6 @@ class FailedMeeting(QWidget):
         inside.setContentsMargins(0, 0, 0, 0)
         inside.setSpacing(12)
         inside.addWidget(self.notice)
-        inside.addWidget(self.kept)
         self.buttons = QHBoxLayout()
         self.buttons.setSpacing(widgets.BUTTON_GAP)
         for button in (self.retry, self.settings, more):
@@ -1356,15 +1353,14 @@ class FailedMeeting(QWidget):
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         # As high as EmptyState puts what it says, whose place this takes.
-        column.addStretch(1)
+        column.addStretch(widgets.IN_CARD[0])
         column.addLayout(row)
-        column.addStretch(2)
+        column.addStretch(widgets.IN_CARD[1])
 
-    def set(self, said, detail, kept, settings_first):
-        """The cause with its details in the tooltip, what is left, and
-        whether the way to the settings comes before another try."""
+    def set(self, said, detail, settings_first):
+        """What happened with its details in the tooltip, and whether the way
+        to the settings comes before another try."""
         self.notice.set(said, detail)
-        self.kept.setText(kept)
         first, second = ((self.settings, self.retry) if settings_first
                          else (self.retry, self.settings))
         self.buttons.insertWidget(0, first)
@@ -2339,13 +2335,13 @@ class SettingsWindow(QDialog):
         # The same Test and answer line as the named services' keys.
         test = QPushButton(t("Test"))
         test.clicked.connect(lambda: self._test_preset(role))
-        answer, answer_row = self._key_answer(f"preset:{role}")
+        answer = self._key_answer(f"preset:{role}")
         key_holder = QWidget()
         key_column = QVBoxLayout(key_holder)
         key_column.setContentsMargins(0, 0, 0, 0)
         key_column.setSpacing(4)
         key_column.addWidget(self._row(key, self._test_or_get(f"preset:{role}", test)))
-        key_column.addLayout(answer_row)
+        key_column.addWidget(answer)
         self._testers[f"preset:{role}"] = (test, answer)
         url = QLineEdit()
         url.setPlaceholderText("http://localhost:8000/v1")
@@ -3539,7 +3535,7 @@ class SettingsWindow(QDialog):
         options = QWidget()
         layout = QVBoxLayout(options)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setSpacing(12)
 
         pick = QPushButton(t("Choose file…"))
         pick.clicked.connect(self._choose_file)
@@ -3553,7 +3549,6 @@ class SettingsWindow(QDialog):
         self.file_drop.set_tall(True)
         self.file_label = self.file_drop.title
         layout.addWidget(self.file_drop)
-        layout.addSpacing(4)
 
         # In a box of their own, greyed out as one while a file is worked on:
         # what they say then is what the run was started with.
@@ -3611,7 +3606,7 @@ class SettingsWindow(QDialog):
         # Hidden as a whole until there is a file, its margin with it.
         self.file_actions = QWidget()
         run_row = QHBoxLayout(self.file_actions)
-        run_row.setContentsMargins(0, 6, 0, 0)
+        run_row.setContentsMargins(0, 2, 0, 0)
         run_row.setSpacing(widgets.GROUP_GAP)
         self.file_status = QLabel("")
         self.file_status.setTextFormat(Qt.TextFormat.PlainText)
@@ -3645,10 +3640,16 @@ class SettingsWindow(QDialog):
             QUrl.fromLocalFile(self.file_folder)))
         self.file_saved.add_action(open_folder)
         layout.addWidget(self.file_saved)
-        # Why the last run, or saving its text, did not work; the main button
-        # is the way to run it again (_sync_file_actions).
+        # Why the last run, or saving its text, did not work. After a run it
+        # stands where the progress was, with the way to run it again.
         self.file_error = widgets.Notice(tone="danger")
         self.file_failure = None
+        self.file_retry = QPushButton(t("Try again"))
+        self.file_retry.setObjectName("link")
+        self.file_retry.setAutoDefault(False)
+        self.file_retry.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.file_retry.clicked.connect(self._run_file)
+        self.file_error.add_action(self.file_retry)
         self.file_connection = QPushButton(t("Open settings"))
         self.file_connection.setObjectName("link")
         self.file_connection.setAutoDefault(False)
@@ -3718,11 +3719,11 @@ class SettingsWindow(QDialog):
         # One thing to do at a time: pick a file, then transcribe it.
         widgets.set_role(self.file_pick, "" if chosen else "primary")
         self.file_options.setEnabled(not busy)
-        self.file_actions.setVisible(chosen or busy)
+        again = bool(chosen and not busy and self.file_failure and self.file_failure[1])
+        self.file_retry.setVisible(again)
+        self.file_actions.setVisible((chosen or busy) and not again)
         self.file_run.setVisible(not busy)
         self.file_run.setEnabled(chosen and not busy)
-        self.file_run.setText(t("Try again") if self.file_failure and self.file_failure[1]
-                              else t("Transcribe"))
         written = bool(self.file_output.toPlainText().strip())
         # Done with this file: what to do with its text comes before another
         # run of it. A file picked next is one to transcribe again.
@@ -3750,7 +3751,7 @@ class SettingsWindow(QDialog):
         if self.file_transcript.isHidden():
             margins = card.layout().contentsMargins()
             column = options.parentWidget().layout()
-            height = (margins.top() + self.file_drop.TALL + 4 + column.spacing()
+            height = (margins.top() + self.file_drop.TALL + column.spacing()
                       + options.layout().heightForWidth(options.width()) + margins.bottom())
         if self.file_split.minimumHeight() != height:
             self.file_split.setMinimumHeight(height)
@@ -4100,7 +4101,7 @@ class SettingsWindow(QDialog):
         button = QPushButton(t("Test"))
         button.clicked.connect(tester)
         field.textChanged.connect(lambda *_: self._key_typed(provider))
-        answer, answer_row = self._key_answer(provider)
+        answer = self._key_answer(provider)
         holder = QWidget()
         column = QVBoxLayout(holder)
         column.setContentsMargins(0, 0, 0, 0)
@@ -4108,7 +4109,7 @@ class SettingsWindow(QDialog):
         if above is not None:
             column.addWidget(above)
         column.addWidget(self._row(field, self._test_or_get(provider, button)))
-        column.addLayout(answer_row)
+        column.addWidget(answer)
         home = QWidget()
         row = QHBoxLayout(home)
         row.setContentsMargins(0, 0, 0, 0)
@@ -4156,26 +4157,18 @@ class SettingsWindow(QDialog):
         return get
 
     def _key_answer(self, provider):
-        """The line under a key for what testing it said, and after a refusal
-        the way to another key: (the label, the row to lay out)."""
-        answer = QLabel("")
-        answer.setObjectName("muted")
-        answer.setWordWrap(True)
-        answer.hide()
-        another = self._key_ways[provider] = self._key_link(provider)
-        row = QHBoxLayout()
-        row.setSpacing(widgets.GROUP_GAP)
-        row.addWidget(answer, 1)
-        row.addWidget(another, 0, Qt.AlignmentFlag.AlignTop)
-        return answer, row
+        """The place under a key for what testing it said: a line, or a strip
+        with the way to another key after a refusal, as in the setup."""
+        answer = widgets.StatusLine()
+        self._key_ways[provider] = answer.notice.add_action(self._key_link(provider))
+        return answer
 
     def _key_typed(self, provider):
         """Another key: what the last test said was not about this one."""
         self._sync_test(provider)
         if provider in self._testers:
             _button, answer = self._testers[provider]
-            answer.clear()
-            answer.hide()
+            answer.set()
             self._key_ways[provider].hide()
 
     def _key_field(self, provider):
@@ -5175,8 +5168,7 @@ class SettingsWindow(QDialog):
         service = self._key_service(provider)
         self._sync_test(provider)
         self._key_ways[provider].hide()
-        answer.setText(t("Trying…"))
-        answer.show()
+        answer.set(t("Trying…"))
 
         def work():
             try:
@@ -5205,12 +5197,10 @@ class SettingsWindow(QDialog):
                    and self._key_service(provider) in KEY_PAGES)
         self._key_ways[provider].setVisible(another)
         said = message.split("\n")[0]
-        answer.setText(("✓ " if ok else "✗ ") + (widgets.first_sentence(said) if another else said))
-        answer.setToolTip("" if ok else message)
-        answer.setObjectName("muted" if ok else "danger")
-        answer.style().unpolish(answer)
-        answer.style().polish(answer)
-        answer.show()
+        if ok:
+            answer.set(said, sign="check")
+        else:
+            answer.set("", widgets.first_sentence(said) if another else said, message, "danger")
 
     # ---- updates ---------------------------------------------------------
 
@@ -5323,10 +5313,14 @@ class SettingsWindow(QDialog):
             return
         # Keep the previous transcript and its timings until a replacement arrives.
         self._file_source = self.file_path
+        at_button = self.file_run.hasFocus() or self.file_retry.hasFocus()
         self.file_run.hide()
         self.file_stop.setEnabled(True)
         self.file_stop.show()
         self._sync_file_actions()
+        if at_button:
+            # The keyboard stays with the button that took the pressed one's place.
+            self.file_stop.setFocus()
         self._on_file_step(0, 0)
         self.file_progress.show()
         self.transcriber.start(
@@ -5381,8 +5375,11 @@ class SettingsWindow(QDialog):
         self._file_idle()
 
     def _on_file_failed(self, error):
+        at_stop = self.file_stop.hasFocus()
         self.file_failed(error)
         self._file_idle()
+        if at_stop and not self.file_retry.isHidden():
+            self.file_retry.setFocus()
 
     def _file_idle(self):
         self.file_run.show()
@@ -5578,10 +5575,12 @@ class SettingsWindow(QDialog):
         summary = getattr(self, "_shortcut_summaries", {}).get(which)
         if summary is not None:
             shown = typed or (hotkey.default_combo(which) if which == "toggle" else "")
-            summary.setText(shown or t("Not assigned"))
-            summary.setObjectName("" if shown else "muted")
-            summary.style().unpolish(summary)
-            summary.style().polish(summary)
+            # Asking about a selection has no button anywhere else: switched on
+            # without a key it does nothing.
+            idle = which == "assist" and not shown and self.selection_assist.isChecked()
+            summary.setText(shown or (t("Does not work without a shortcut.") if idle
+                                      else t("Not assigned")))
+            widgets.set_role(summary, "" if shown else "warning" if idle else "muted")
             summary.link.setText(t("Change") if shown else t("Assign shortcut"))
             summary.link.setAccessibleName(t("Change: {name}", name=t("Shortcut")) if shown
                                            else t("Assign shortcut"))
@@ -5720,7 +5719,7 @@ class SettingsWindow(QDialog):
     @staticmethod
     def _say_installed(line, box, path):
         """That the program picked in `box` is there; where is a tooltip."""
-        line.set("✓ " + t("{name} is installed.", name=box.currentText()))
+        line.set(t("{name} is installed.", name=box.currentText()), sign="check")
         line.line.setToolTip(path)
 
     def _choose_assistant_dir(self):
@@ -5954,9 +5953,9 @@ class SettingsWindow(QDialog):
         error = (row.get("error") or "").strip() if failed else ""
         reason = widgets.without_code(error.splitlines()[0]) if error else ""
         said = " ".join(part for part in (t("The minutes could not be written."), reason) if part)
-        self.minutes_notice.set("", f"{said} {kept}" if failed and written else "",
-                                error, "danger")
-        self.minutes_trouble.set(said, error, kept, settings_first)
+        said = f"{said} {kept}"
+        self.minutes_notice.set("", said if failed and written else "", error, "danger")
+        self.minutes_trouble.set(said, error, settings_first)
         if not written:
             # The button in the middle of the reader is the one for it.
             self.minutes_retry.hide()

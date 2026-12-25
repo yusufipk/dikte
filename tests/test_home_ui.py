@@ -1571,7 +1571,7 @@ class FirstRun(HomeFixture):
                 mock.patch.object(window, "_keys", return_value=["Ctrl", "Space"]), \
                 mock.patch.object(self.settings, "work_now") as now:
             window._refresh_setup_hint()
-            self.assertEqual(window.setup_shortcut.text(), "Use it now")
+            self.assertEqual(window.setup_shortcut.text(), "Use the shortcut now")
             window.setup_shortcut.click()
         now.assert_called_once_with()
 
@@ -1704,7 +1704,7 @@ class Minutes(HomeFixture):
         self.assertIn("Out of credit", notice.text())
         self.assertNotIn("HTTP", notice.text())
         self.assertIn("HTTP 402", notice.toolTip())
-        self.assertIn("kept", self.settings.minutes_trouble.kept.text())
+        self.assertIn("kept", notice.text())
         # Trying again without credit fails the same way: another model first.
         self.assertEqual([button.text() for button in self.buttons()
                           if button.objectName() == "primary"], ["Open model settings"])
@@ -1712,7 +1712,7 @@ class Minutes(HomeFixture):
         # One block: the cause, the recording and the buttons share an edge.
         block = self.settings.minutes_trouble
         self.assertEqual(len({part.mapTo(self.window, part.rect().topLeft()).x()
-                              for part in (block.notice, block.kept, block.settings)}), 1)
+                              for part in (block.notice, block.settings)}), 1)
         self.assertFalse(self.settings.minutes_bar.isVisible())
         self.assertFalse(self.settings.minutes_copy.isVisible())
         self.assertFalse(self.window.meeting_error.isVisible())
@@ -1769,7 +1769,7 @@ class Minutes(HomeFixture):
     def test_a_failed_meeting_with_no_recording_has_nothing_to_retry(self):
         self.settings.meetings = SimpleNamespace(running_base="", busy=False)
         self.failed(audio=False)
-        self.assertEqual(self.settings.minutes_trouble.kept.text(), "The recording is gone.")
+        self.assertIn("The recording is gone.", self.settings.minutes_trouble.notice.text())
         self.assertNotIn("Try again", [button.text() for button in self.buttons()])
         self.assertEqual(self.window.meeting_button.objectName(), "primary")
 
@@ -2253,6 +2253,21 @@ class HistoryDays(HomeFixture):
 
 
 class AssistantLayout(HomeFixture):
+    def test_the_empty_assistant_gives_examples_it_can_do(self):
+        self.window.show_mode("ask")
+        self.settle()
+        words = [example.text() for example in self.window.ask_examples]
+        self.assertIn("folder", words[2])
+        self.assertTrue(all(example.isVisible() for example in self.window.ask_examples))
+        # Only answering, it is not asked to read files.
+        self.window.conf["assistant_provider"] = "openrouter"
+        self.window.refresh()
+        self.assertNotIn("folder", self.window.ask_examples[2].text())
+        self.window.resize(440, 400)
+        self.window.refresh()
+        self.assertEqual([example.isVisible() for example in self.window.ask_examples],
+                         [True, False, False])
+
     def test_the_facts_fit_the_narrowest_window(self):
         self.window.resize(440, 580)
         self.window.show_mode("ask")
@@ -2752,7 +2767,7 @@ class FilePage(HomeFixture):
                                     - stop.mapTo(self.window, QPoint(0, 0)).y()), stop.height())
         self.assertEqual(settings.file_status.objectName(), "muted")
 
-    def test_a_failed_run_is_a_strip_and_the_button_tries_again(self):
+    def test_a_failed_run_is_a_strip_that_tries_again(self):
         settings = self.settings
         self.window.show_mode("file")
         settings._use_file("/tmp/talk.m4a")
@@ -2763,21 +2778,24 @@ class FilePage(HomeFixture):
                          "Transcription failed. OpenRouter rejected the API key.")
         self.assertIn("HTTP 401", settings.file_error.toolTip())
         self.assertFalse(settings.file_status.isVisible())
-        self.assertEqual(settings.file_run.text(), "Try again")
+        # One way to run it again, in the strip, as on the other tabs.
+        self.assertTrue(settings.file_retry.isVisible())
+        self.assertFalse(settings.file_run.isVisible())
         self.assertTrue(settings.file_connection.isVisible())
         settings.file_connection.click()
         self.assertEqual(settings.current_page(), "api")
         self.controller.open_settings.assert_called_once_with()
         with mock.patch.object(settings.transcriber, "start") as start:
-            settings.file_run.click()
+            settings.file_retry.click()
         start.assert_called_once()
+        self.assertTrue(settings.file_stop.isVisible())
         settings._on_file_progress("Transcribing chunk 1/5…")
         self.assertFalse(settings.file_error.isVisible())
         settings._on_file_failed("No answer for 60 s.")
         self.assertFalse(settings.file_connection.isVisible())
         settings._use_file("/tmp/other.m4a")
         self.assertFalse(settings.file_error.isVisible())
-        self.assertEqual(settings.file_run.text(), "Transcribe")
+        self.assertTrue(settings.file_run.isVisible())
 
     def test_a_text_that_could_not_be_saved_is_not_a_run_to_repeat(self):
         settings = self.settings
@@ -2787,7 +2805,8 @@ class FilePage(HomeFixture):
                         return_value=("/nowhere/at/all/talk.txt", "")):
             settings._save_transcript()
         self.assertIn("Saving failed.", settings.file_error.text())
-        self.assertEqual(settings.file_run.text(), "Transcribe")
+        self.assertTrue(settings.file_retry.isHidden())
+        self.assertFalse(settings.file_run.isHidden())
 
     def test_there_is_one_thing_to_do_at_a_time(self):
         settings = self.settings
@@ -2928,8 +2947,18 @@ class Contrast(DikteTest):
                 self.assertIn("{ placeholder-text-color: " + theme.palette(name)["muted"],
                               theme.stylesheet(name, 10))
 
-    def test_links_in_a_notice_take_the_text_colour(self):
+    def test_what_a_notice_offers_is_a_button_in_the_text_colour(self):
         for name in theme.PALETTES:
             sheet = theme.stylesheet(name, 10)
             rule = sheet.split("QFrame#noticeDanger QPushButton#link {")[1].split("}")[0]
-            self.assertIn(theme.palette(name)["text"], rule)
+            self.assertIn("color: " + theme.palette(name)["text"], rule)
+            self.assertIn("border: 1px solid", rule)
+            self.assertIn("text-decoration: none", rule)
+
+    def test_the_frame_of_a_focused_primary_button_shows(self):
+        for name in theme.PALETTES:
+            with self.subTest(theme=name):
+                colors = theme.palette(name)
+                self.assertGreaterEqual(self.ratio(colors["ring"], colors["accent"]), 2)
+                for under in ("base", "surface"):
+                    self.assertGreaterEqual(self.ratio(colors["ring"], colors[under]), 3)
