@@ -262,6 +262,37 @@ class Ffmpeg(DikteTest):
         self.assertEqual(kwargs["errors"], "replace")
 
 
+class MediaSeconds(unittest.TestCase):
+    def seconds(self, said):
+        with mock.patch.object(ft.subprocess, "run",
+                               return_value=mock.Mock(stderr=said)) as run:
+            return ft.media_seconds("/tmp/talk.m4a"), run
+
+    def test_the_length_is_read_off_what_ffmpeg_says_about_the_file(self):
+        seconds, run = self.seconds(
+            "Input #0, mov, from '/tmp/Duration: 09:00:00.m4a':\n"
+            "  Duration: 01:02:03.50, start: 0.000000, bitrate: 128 kb/s\n")
+        self.assertEqual(seconds, 3723.5)
+        self.assertEqual(run.call_args[0][0][-1], "file:" + os.path.abspath("/tmp/talk.m4a"))
+
+    def test_a_playlist_called_a_recording_opens_nothing(self):
+        """ffmpeg goes by what is in the file, and a playlist has addresses in it."""
+        command = self.seconds("")[1].call_args[0][0]
+        self.assertEqual(command[command.index("-protocol_whitelist") + 1], "file")
+        formats = command[command.index("-format_whitelist") + 1].split(",")
+        for holds_its_own in ("mov", "matroska", "mp3", "wav", "ogg", "flac", "aac", "asf", "avi"):
+            self.assertIn(holds_its_own, formats)
+        for points_elsewhere in ("hls", "concat", "dash", "sdp", "rtsp", "imf"):
+            self.assertNotIn(points_elsewhere, formats)
+        self.assertLess(command.index("-format_whitelist"), command.index("-i"))
+
+    def test_a_length_that_cannot_be_told_is_none(self):
+        self.assertEqual(self.seconds("  Duration: N/A, bitrate: N/A\n")[0], 0)
+        self.assertEqual(self.seconds("talk.m4a: Invalid data found\n")[0], 0)
+        with mock.patch.object(ft.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertEqual(ft.media_seconds("/tmp/talk.m4a"), 0)
+
+
 class Chunks(DikteTest):
     """What each provider is handed, and in how many pieces."""
 

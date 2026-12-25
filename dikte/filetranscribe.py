@@ -68,6 +68,9 @@ Cancelled = api.Aborted
 
 class FileTranscriber(QObject):
     progress = pyqtSignal(str)
+    # Chunks done and chunks in all; (0, 0) while there is no telling how far
+    # the step under way has got.
+    step = pyqtSignal(int, int)
     finished = pyqtSignal(str, list)   # text, [(start, end, text)] when timestamped
     failed = pyqtSignal(str)
 
@@ -188,6 +191,7 @@ class FileTranscriber(QObject):
                            index=index, count=len(chunks))
                          if len(chunks) > 1 else t("Transcribing…"))
                 self.progress.emit(stage)
+                self.step.emit(*((index - 1, len(chunks)) if len(chunks) > 1 else (0, 0)))
                 if speakers:
                     heard = self._attempt(lambda: api.transcribe_speakers(
                         target,
@@ -232,6 +236,7 @@ class FileTranscriber(QObject):
             if do_cleanup and text:
                 self._check()
                 self.progress.emit(t("Cleaning up…"))
+                self.step.emit(0, 0)
                 text = self._cleanup(text, timestamps, speakers)
 
             self._check()
@@ -572,6 +577,33 @@ def _ffmpeg(args, out, aborter=None):
         raise api.ApiError(t("Could not read the file: {error}",
                              error=tail[-1] if tail else proc.returncode))
     return out
+
+
+# What media_seconds lets ffmpeg open: containers that hold their own sound.
+# ffmpeg goes by the content, whatever the name says, and a playlist passed off
+# as a recording would have it open the addresses inside, a network share's too.
+PLAIN_FORMATS = ("mov", "matroska", "webm", "mp3", "wav", "w64", "ogg", "flac", "aac", "asf",
+                 "avi", "mpeg", "mpegts", "flv", "ac3", "eac3", "aiff", "caf", "amr", "au",
+                 "wv", "ape", "tta")
+
+
+def media_seconds(path):
+    """How long an audio or video file is, as ffmpeg reads it off its header,
+    or 0 where that cannot be told."""
+    try:
+        said = subprocess.run(
+            ["ffmpeg", "-nostdin", "-hide_banner", "-protocol_whitelist", "file",
+             "-format_whitelist", ",".join(PLAIN_FORMATS), "-i", "file:" + os.path.abspath(path)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=20, creationflags=paths.NO_WINDOW, check=False).stderr
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0.0
+    found = re.search(r"^\s*Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)", said, re.MULTILINE)
+    if not found:
+        return 0.0
+    hours, minutes, seconds = found.groups()
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
 
 
 def wav_seconds(wav_path):

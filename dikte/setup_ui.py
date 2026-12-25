@@ -8,19 +8,18 @@ saves is exactly what Settings would have saved, and the full form stays one
 link away.
 """
 
-import re
 import threading
 
-from PyQt6.QtCore import Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
 
 from . import api, ggml, theme, widgets
 from . import config as cfg
-from .i18n import t
+from .i18n import percent, t
 
 # The services offered here, OpenRouter first: its one key also writes meeting
 # minutes and cleans transcripts up, so it is the one that needs nothing else.
@@ -47,31 +46,9 @@ def service_name(name):
     return t(cfg.TRANSCRIBERS[name].service)
 
 
-def friendly_model(name):
-    """A whisper file as people call the model: "ggml-large-v3-turbo-q5_0.bin"
-    is "Whisper Large v3 Turbo". The quantisation and the file are left to
-    the tooltip and the Advanced part."""
-    stem = re.sub(r"\.bin$", "", name or "")
-    stem = re.sub(r"^ggml-", "", stem)
-    stem = re.sub(r"-(q\d[\w]*|f16|f32)$", "", stem, flags=re.IGNORECASE)
-    english = stem.endswith(".en")
-    stem = stem.removesuffix(".en")
-    words = [word if re.fullmatch(r"v\d+", word) else word.capitalize()
-             for word in stem.split("-") if word]
-    title = " ".join(["Whisper"] + words) if words else name
-    return t("{model} (English)", model=title) if english else title
-
-
-def rough_size(count):
-    """A size the way a person says it: "550 MB", "0.9 GB", "2.9 GB". A
-    first-run choice needs the scale, not the fourth digit."""
-    megabytes = count / (1024 * 1024)
-    if megabytes < 1:
-        return "1 MB"
-    if megabytes < 900:
-        step = 10 if megabytes >= 100 else 1
-        return f"{round(megabytes / step) * step:.0f} MB"
-    return f"{megabytes / 1024:.1f} GB"
+# The model's own name; its file is left to the tooltip and to Advanced.
+friendly_model = ggml.model_title
+rough_size = ggml.rough_size
 
 
 def memory_need(size):
@@ -80,6 +57,16 @@ def memory_need(size):
     fitted to whisper.cpp's published figures (75 MB of tiny needs about
     270 MB, 2.9 GB of large about 3.9 GB), not a measurement."""
     return int(size * 1.2 + 250 * 1024 * 1024)
+
+
+def refusal(provider, exc):
+    """What a failed key test says: its first line is shown, the rest waits
+    in the tooltip. The key is right here, so a refused one is not sent to
+    Settings the way api.explain() words it for a dictation."""
+    if exc.status in (401, 403):
+        return (t("{service} rejected this key. Check the key.", service=service_name(provider))
+                + f"\nHTTP {exc.status}")
+    return str(exc)
 
 
 class SetupDialog(QDialog):
@@ -91,16 +78,21 @@ class SetupDialog(QDialog):
 
     def __init__(self, settings, route="cloud", parent=None, open_full=None):
         super().__init__(parent)
+        # How much taller _fit has made the dialog, to give back.
+        self._grown = 0
         self.settings = settings
         # How the full Settings window is opened, so it comes up the way the
         # application always opens it.
         self._open_settings = open_full
         self.conf = settings.conf
         self.route = route
+        # The keys a service turned down, each with the service.
+        self._refused = set()
+        self._testing = False
         self.setWindowTitle(t("Set up transcription"))
         theme.apply(self, self.conf["theme"])
         column = QVBoxLayout(self)
-        column.setContentsMargins(22, 18, 22, 16)
+        column.setContentsMargins(*[widgets.DIALOG_PAD] * 4)
         column.setSpacing(12)
         heading = QLabel(t("Connect a transcription service") if route == "cloud"
                          else t("Transcribe on this computer"))
@@ -110,26 +102,21 @@ class SetupDialog(QDialog):
             self._cloud(column)
         else:
             self._local(column)
-        buttons = QHBoxLayout()
         self.full = QPushButton(t("All model settings"))
         self.full.setObjectName("link")
         self.full.setCursor(Qt.CursorShape.PointingHandCursor)
         self.full.setAutoDefault(False)
         self.full.clicked.connect(self._open_full)
-        buttons.addWidget(self.full)
-        buttons.addStretch(1)
         cancel = QPushButton(t("Cancel"))
         cancel.setAutoDefault(False)
         cancel.clicked.connect(self.reject)
-        buttons.addWidget(cancel)
         self.go = QPushButton(t("Save and start") if route == "cloud"
                               else t("Download and use"))
         self.go.setObjectName("primary")
         self.go.setAutoDefault(False)
         self.go.clicked.connect(self._save_cloud if route == "cloud" else self._local_next)
-        buttons.addWidget(self.go)
         column.addSpacing(6)
-        column.addLayout(buttons)
+        column.addLayout(widgets.dialog_buttons(cancel, self.go, link=self.full))
         self._checked.connect(self._on_checked)
         self.setMinimumWidth(520)
         # After every widget exists: filling the key in calls _sync, which
@@ -141,10 +128,11 @@ class SetupDialog(QDialog):
     # ---- a service and its key ------------------------------------------
 
     def _cloud(self, column):
-        form = QFormLayout()
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form.setVerticalSpacing(10)
-        form.setHorizontalSpacing(14)
+        # A grid, so that both fields end where the column after them starts.
+        grid = QGridLayout()
+        grid.setVerticalSpacing(10)
+        grid.setHorizontalSpacing(12)
+        grid.setColumnStretch(1, 1)
         self.service = QComboBox()
         for name in CLOUD:
             self.service.addItem(service_name(name), name)
@@ -157,27 +145,37 @@ class SetupDialog(QDialog):
         get_key.setAutoDefault(False)
         get_key.setToolTip(t("Opens the service's key page in your browser."))
         get_key.clicked.connect(self._get_key)
-        row = QHBoxLayout()
-        row.setSpacing(12)
-        row.addWidget(self.service, 1)
-        row.addWidget(get_key)
-        form.addRow(t("Service"), row)
+        grid.addWidget(QLabel(t("Service")), 0, 0)
+        grid.addWidget(self.service, 0, 1, 1, 2)
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
         self.key.setPlaceholderText(t("Paste your key"))
         self.key.setAccessibleName(t("Key"))
-        self.key.textChanged.connect(self._sync)
+        self.key.textChanged.connect(self._key_typed)
         self.test = QPushButton(t("Test"))
         self.test.setAutoDefault(False)
         self.test.clicked.connect(self._test)
-        keys = QHBoxLayout()
-        keys.setSpacing(8)
-        keys.addWidget(self.key, 1)
-        keys.addWidget(self.test)
-        form.addRow(t("Key"), keys)
+        grid.addWidget(QLabel(t("Key")), 1, 0)
+        grid.addWidget(self.key, 1, 1)
+        # Test, or while there is no key to try, where to get one.
+        self.get_key = get_key
+        grid.addWidget(self.test, 1, 2)
+        grid.addWidget(get_key, 1, 2)
+        for button in (self.test, get_key):
+            policy = button.sizePolicy()
+            policy.setRetainSizeWhenHidden(True)
+            button.setSizePolicy(policy)
         self.answer = widgets.StatusLine()
-        form.addRow("", self.answer)
-        column.addLayout(form)
+        # In a refusal: Test has the place where the first key is offered.
+        self.another_key = QPushButton(t("Get a key"))
+        self.another_key.setObjectName("link")
+        self.another_key.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.another_key.setAutoDefault(False)
+        self.another_key.setToolTip(get_key.toolTip())
+        self.another_key.clicked.connect(self._get_key)
+        self.answer.notice.add_action(self.another_key)
+        grid.addWidget(self.answer, 2, 1, 1, 2)
+        column.addLayout(grid)
 
     def provider(self):
         return self.service.currentData() if self.route == "cloud" else "local"
@@ -198,39 +196,87 @@ class SetupDialog(QDialog):
         # A key already in Settings for this service is offered again rather
         # than asked for twice.
         self.key.setText(self._stored_key(self.provider()))
-        self.answer.set()
+        self._sync()   # the text may be the same, the service is not
+        self._answer()
+
+    def _key_typed(self, *_):
+        # What was said of the last key says nothing of this one.
+        self._sync()
+        if self.answer.text():
+            self._answer()
 
     def _get_key(self):
         QDesktopServices.openUrl(QUrl(KEY_PAGES[self.provider()]))
 
     def _test(self):
         provider = self.provider()
-        key = self.key.text().strip()
+        typed = self.key.text().strip()
+        key = typed or self._environment_key()
         base = (self.conf.get(f"{provider}_base_url", cfg.PRESETS[provider].base_url)
                 if provider in cfg.PRESETS else self.conf[cfg.TRANSCRIBERS[provider].url])
-        self.test.setEnabled(False)
         self._testing = True
-        self._tested = provider
-        self.answer.set(t("Trying…"))
+        self._sync()
+        self._tested, self._tested_key = provider, typed
+        self._answer(t("Trying…"))
         from .settings_ui import key_check
 
         def work():
             try:
-                self._checked.emit(True, key_check(provider, key, base))
+                answer = key_check(provider, key, base)
+                self._refused.discard((provider, key))
+                self._checked.emit(True, answer)
             except api.ApiError as exc:
-                self._checked.emit(False, str(exc))
+                if exc.status in (401, 403):
+                    self._refused.add((provider, key))
+                self._checked.emit(False, refusal(provider, exc))
 
         threading.Thread(target=work, daemon=True).start()
 
     def _on_checked(self, ok, message):
         self._testing = False
-        self.test.setEnabled(True)
+        self._sync()
         if getattr(self, "_tested", None) != self.provider():
             return  # the answer is about a service no longer picked
+        if getattr(self, "_tested_key", None) not in (None, self.key.text().strip()):
+            return  # or about a key no longer in the field
         if ok:
-            self.answer.set(message)
+            self._answer(message)
         else:
-            self.answer.set("", message.splitlines()[0], message, "danger")
+            said = message.splitlines()[0]
+            key = self.key.text().strip() or self._environment_key()
+            refused = (self.provider(), key) in self._refused
+            self.another_key.setVisible(refused)
+            self._answer("", widgets.first_sentence(said) if refused else said, message, "danger")
+            # Straight to what has to change: pasting replaces the key.
+            self.key.setFocus()
+            self.key.selectAll()
+
+    def _answer(self, *what):
+        self._refit()
+        self.answer.set(*what)
+
+    def _refit(self):
+        """Before what the dialog says changes: note its own height, and fit
+        it once the change is laid out. Not on screen yet, it takes the
+        height it needs when it is shown."""
+        if not self.isVisible():
+            return
+        self._own = self.height() - self._grown
+        # A bound method: Qt drops the call if the dialog is deleted first.
+        QTimer.singleShot(0, self._fit)
+
+    def _fit(self):
+        """As tall as what it says now: Qt gives a dialog on screen no more
+        height for a wrapped line that appears in it, and the line is cut.
+        What was added goes again with the line."""
+        layout = self.layout()
+        layout.activate()
+        needed = (layout.totalHeightForWidth(self.width()) if layout.hasHeightForWidth()
+                  else layout.totalSizeHint().height())
+        height = max(self._own, needed)
+        self._grown = height - self._own
+        if height != self.height():
+            self.resize(self.width(), height)
 
     def _save_cloud(self):
         provider, key = self.provider(), self.key.text().strip()
@@ -253,9 +299,12 @@ class SetupDialog(QDialog):
         # The full box does the work (the engine, the model, the downloads),
         # folded under Advanced: what this dialog shows is the one model it
         # recommends and one button that fetches everything it needs.
-        self.box = LocalModelBox(ggml.WHISPER, t("On this machine"),
-                                 ggml.whisper_models, ggml.whisper_model_path)
+        self.box = LocalModelBox(ggml.WHISPER, t("On this machine"), ggml.whisper_models,
+                                 ggml.whisper_model_path, offers=False)
         self.box.custom_binary = self.settings.local_whisper.custom_binary
+        # One button here does both downloads, so the box has none: its rows
+        # say what is missing. Fetching one of the two is for Settings.
+        self.box.program_label.setObjectName("muted")
         self.box.load(self.conf["local_model"] or ggml.SUGGESTED_WHISPER)
         self.box.changed.connect(self._local_progress)
         self.box.program_changed.connect(self._local_progress)
@@ -271,10 +320,12 @@ class SetupDialog(QDialog):
         top = QHBoxLayout()
         top.setSpacing(8)
         self.model_name = QLabel()
+        self.model_name.setTextFormat(Qt.TextFormat.PlainText)
         self.model_name.setObjectName("tiletitle")
         top.addWidget(self.model_name)
         self.recommended = QLabel(t("Recommended"))
         self.recommended.setObjectName("badgeText")
+        self.recommended.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.recommended.setToolTip(t("The model this computer runs best."))
         top.addWidget(self.recommended)
         top.addStretch(1)
@@ -305,7 +356,7 @@ class SetupDialog(QDialog):
         self.cleanup_keep = QCheckBox()
         self.cleanup_keep.setChecked(True)
         self.cleanup_keep.setToolTip(t(
-            "Cleanup can be set up on this computer later, under Models in Settings."))
+            "Cleanup can be set up on this computer later, in Settings."))
         self.cleanup_keep.toggled.connect(self._show_privacy)
         column.addWidget(self.cleanup_keep)
 
@@ -392,7 +443,7 @@ class SetupDialog(QDialog):
         name = self.box.selected()
         item = self.box._current_item()
         self.model_name.setText(friendly_model(name) if name else t("Speech model"))
-        self.model_name.setToolTip(name)
+        self.model_name.setToolTip(widgets.plain_tip(name))
         items = self.box._current_items()
         best = ggml.recommended(items, self.box._suggested()) if items else ""
         if best and not self.conf["local_model"] and not self._chose_best:
@@ -420,16 +471,20 @@ class SetupDialog(QDialog):
         self.model_facts.setToolTip(t("The memory figure is an estimate."))
 
     def _show_progress(self, job, done, total):
+        if self.progress.isHidden():
+            self._refit()
         self.progress.show()
         self.progress.setRange(0, 1000 if total else 0)
         if total:
             self.progress.setValue(int(done * 1000 / total))
         what = t("Downloading the speech engine…") if job == "program" \
             else t("Downloading the model…")
-        share = f" {done * 100 // total}%" if total else ""
+        share = (" " + widgets.meta_line(percent(done * 100 // total), t(
+            "{done} of {total}", done=rough_size(done), total=rough_size(total))) if total else "")
         self.local_status.set(what + share)
 
     def _download_ended(self, _name, error):
+        self._refit()
         self.progress.hide()
         if error:
             self.local_status.set("", error.splitlines()[0], error, "danger")
@@ -523,12 +578,25 @@ class SetupDialog(QDialog):
         else:
             self._sync()
 
+    def _environment_key(self):
+        """The key an empty field stands for, if the environment has one."""
+        name = self.provider()
+        return cfg.key_from_environment(
+            (cfg.PRESETS if name in cfg.PRESETS else cfg.TRANSCRIBERS)[name].key)
+
     def _sync(self, *_):
         if self.route == "cloud":
-            self.go.setEnabled(bool(self.key.text().strip()))
+            key = self.key.text().strip() or self._environment_key()
+            known = bool(key)
+            # A key the service has just turned down would only fail again.
+            self.go.setEnabled(known and (self.provider(), key) not in self._refused)
+            self.test.setEnabled(not self._testing and known)
+            self.test.setVisible(known)
+            self.get_key.setHidden(known)
         else:
             busy = self.box._downloading or not self.box.install_button.isEnabled()
-            self.go.setEnabled(not busy)
+            # While something comes in, Cancel is the only thing to press.
+            self.go.setVisible(not busy)
             self.go.setText(t("Use this model") if self._local_ready()
                             else t("Download and use"))
 

@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import wave
 
 # A Wayland client cannot place a window in a screen corner, so the indicator
 # is drawn through XWayland.
@@ -61,6 +62,8 @@ from . import profiles  # noqa: E402
 from . import selection  # noqa: E402
 from . import trayicon  # noqa: E402
 from . import update  # noqa: E402
+from . import widgets  # noqa: E402
+from . import worker  # noqa: E402
 from .i18n import t  # noqa: E402
 from .meeting import MeetingPipeline  # noqa: E402
 from . import answer_window  # noqa: E402
@@ -204,6 +207,14 @@ class _ProfileLookup:
 # has not delivered any sound yet before it gives up on the recording.
 MIC_OPEN_GRACE = 5.0
 
+# A dictation at least this long that is thrown away can be taken back, for
+# this long (seconds): the sound stays in memory only, and then goes.
+UNDO_FROM = 15
+UNDO_FOR = 20
+# A meeting is longer than that and cannot be held again, so whatever its
+# length its file stays for this long.
+MEETING_UNDO_FOR = 60
+
 class Dikte:
     def __init__(self, app):
         self.app = app
@@ -311,6 +322,7 @@ class Dikte:
         self.pipeline.stage.connect(self._on_stage)
         self.pipeline.finished.connect(self._on_finished)
         self.pipeline.failed.connect(self._on_pipeline_failed)
+        self.pipeline.cancelled.connect(self._on_dictation_stopped)
         self.ask_pipeline.stage.connect(self._on_ask_stage)
         self.ask_pipeline.finished.connect(self._on_ask_finished)
         self.ask_pipeline.failed.connect(self._on_ask_error)
@@ -325,6 +337,7 @@ class Dikte:
         self.meetings.progress.connect(self._on_meeting_progress)
         self.meetings.finished.connect(self._on_meeting_finished)
         self.meetings.failed.connect(self._on_meeting_failed)
+        self.meetings.stopped.connect(self._on_meeting_stopped)
         self.evdev.triggered.connect(self._on_evdev)
         self.evdev.failed.connect(self._on_error)
 
@@ -401,7 +414,7 @@ class Dikte:
         self.menu.addAction(self.meeting_action)
 
         self.meeting_cancel_action = QAction(t("Discard the meeting"), self.menu)
-        self.meeting_cancel_action.triggered.connect(self.cancel_meeting)
+        self.meeting_cancel_action.triggered.connect(self._discard_or_restore_meeting)
         self.meeting_cancel_action.setEnabled(False)
         self.menu.addAction(self.meeting_cancel_action)
         self.menu.addSeparator()
@@ -577,7 +590,10 @@ class Dikte:
         }
         self.meeting_action.setText(t(meeting_labels[self.meeting_state]))
         self.meeting_action.setEnabled(self.meeting_state != M_WORKING)
-        self.meeting_cancel_action.setEnabled(self.meeting_state == M_RECORDING)
+        undo = self.meeting_state == M_IDLE and self.discarded_meeting()
+        self.meeting_cancel_action.setText(t("Take the discarded meeting back") if undo
+                                           else t("Discard the meeting"))
+        self.meeting_cancel_action.setEnabled(undo or self.meeting_state == M_RECORDING)
 
         # A meeting speaks last: it runs for an hour and then works for minutes,
         # so it would otherwise own the icon for most of the day.
@@ -770,14 +786,31 @@ class Dikte:
         if not hasattr(self, "home_messages"):
             self.home_messages = {}
         self.home_messages.pop(kind + "_stage", None)
+        self.home_messages.pop(kind + "_outcome", None)
+        self.home_messages.pop(kind + "_stopped", None)
         if payload.get("cancelled"):
             message = t("Stopped.")
+            if kind == DICTATION and payload.get("stopped") and self.pipeline.stopped_row:
+                # The row "Try again" is about, which after a retry need not
+                # be the newest one.
+                message = t("Stopped. The recording is kept in the history.")
+                self.home_messages[kind + "_stopped"] = self.pipeline.stopped_row
         elif payload.get("error"):
             message = t("Failed: {error}", error=payload["error"])
         elif payload.get("warning"):
             message = t("Completed with a warning: {error}", error=payload["warning"])
+            # What became of the words, which the window says before the cause.
+            pasted = getattr(self, "_last_paste", False)
+            uncleaned = _uncleaned(payload.get("raw"), payload.get("text"),
+                                   payload["warning"], pasted)
+            if kind == DICTATION and uncleaned:
+                self.home_messages[kind + "_outcome"] = (
+                    t("The text was pasted without cleanup.") if uncleaned == "pasted"
+                    else t("The text was copied without cleanup."))
         else:
-            message = t("Transcript ready") if kind == DICTATION else ""
+            message = "" if kind != DICTATION else (
+                t("The text was pasted.") if getattr(self, "_last_paste", False)
+                else t("The text was copied to the clipboard."))
         self.home_messages[kind] = message
         window = getattr(self, "home_window", None)
         if window is not None:
@@ -1099,6 +1132,9 @@ class Dikte:
         self.elapsed.restart()
         self.ticker.start()
         self.recorder.start(self.conf["mic_target"], self.conf["max_seconds"])
+        if self.recorder.active:
+            # Not before: a microphone that did not open has replaced nothing.
+            self._discarded = None
         self._give_the_front_back(self.front_before)
 
     def _give_the_front_back(self, was_in_front):
@@ -1251,10 +1287,16 @@ class Dikte:
         if not self.recording:
             return
         asking = self.ask_state == RECORDING
+        # Not for a start over (the silent cancel): its new recording takes
+        # the microphone, and the place on screen that offers this, at once.
+        keep = cue and not asking and self._recorded_seconds() >= UNDO_FROM
         self._stop_held_since = None
         self.ticker.stop()
         self._clear_pause()
-        self.recorder.cancel()
+        if keep:
+            self._keep_discarded(self.recorder.cancel(keep=True))
+        else:
+            self.recorder.cancel()
         if cue:
             self.cues.play("failed")
         # The preference dies with the run it was given for.
@@ -1276,6 +1318,40 @@ class Dikte:
             # recording was thrown away.
             self._set_state(BUSY if self._transcripts_pending else IDLE)
             self._settle(DICTATION, dropped)
+
+    def _keep_discarded(self, sound):
+        if sound[1] < UNDO_FROM / 2:
+            return   # time went by, but hardly any sound came in
+        kept = self._discarded = (sound, getattr(self, "profile_before", None))
+
+        def forget():
+            if self._discarded is kept:
+                self._discarded = None
+        QTimer.singleShot(UNDO_FOR * 1000, forget)
+
+    def discarded(self):
+        """Whether the dictation thrown away last can still be taken back."""
+        return getattr(self, "_discarded", None) is not None
+
+    def restore_discarded(self):
+        """Take back the dictation thrown away last: it goes on as if it had
+        been stopped, and its text is copied. The window it was meant for is
+        behind this one by now, so nothing is pasted."""
+        if not self.discarded() or self.recording:
+            return
+        ((pcm, seconds, rms), profile), self._discarded = self._discarded, None
+        try:
+            path = audio.write_wav(pcm)
+        except (OSError, wave.Error) as exc:
+            self._on_error(t("Could not write the recording: {error}", error=exc))
+            return
+        self.recorder_owner = DICTATION
+        self.front_before, self.profile_before = None, profile
+        self.paste_override[DICTATION] = False
+        self.home_messages[DICTATION] = ""
+        self._set_state(BUSY)
+        self.overlay.show_busy(t("Transcribing…"))
+        self._on_recorded(path, seconds, rms)
 
     def _start_over(self):
         """Throw the dictation being recorded away, as a cancel does, and
@@ -1316,6 +1392,16 @@ class Dikte:
         elif self.ask_state == BUSY:
             self.ask_overlay.show_busy(t("Stopping…"))
             self.ask_pipeline.cancel()
+
+    def stop_transcription(self):
+        """Call off the dictation being transcribed or cleaned up now. A step
+        that cannot be cut has to run out first; until then this says that it
+        is stopping."""
+        if self.state != BUSY or not self.pipeline.abandon():
+            return
+        self.stopping = True
+        self.home_messages["dictation_stage"] = t("Stopping…")
+        self.overlay.show_busy(t("Stopping…"))
 
     def reset_conversation(self):
         """Drop the thread Claude has been following, so the next command starts
@@ -1387,7 +1473,10 @@ class Dikte:
         )
         if not self.meeting_recorder.active:
             return  # start() has already said what went wrong
+        self._forget_discarded_meeting()
         self._give_the_front_back(was_in_front)
+        if isinstance(getattr(self, "home_messages", None), dict):
+            self.home_messages[MEETING] = ""
         self.meeting_base = base
         self.meeting_elapsed.restart()
         self.meeting_ticker.start()
@@ -1407,11 +1496,55 @@ class Dikte:
         if self.meeting_state != M_RECORDING:
             return
         self.meeting_ticker.stop()
-        self.meeting_recorder.cancel()
+        seconds = self.meeting_recorder.cancel(keep=True)
+        if seconds:
+            self._keep_discarded_meeting(self.meeting_base, seconds)
         if self.overlay.state == "meeting":
             self.overlay.dismiss()
         self._set_meeting_state(M_IDLE)
         self._settle(MEETING, {"ok": False, "cancelled": True, "error": "cancelled"})
+
+    def _keep_discarded_meeting(self, base, seconds):
+        kept = self._discarded_meeting = (base, meeting.set_aside(base), seconds)
+
+        def forget():
+            if self._discarded_meeting is kept:
+                self._forget_discarded_meeting()
+                self._refresh_tray()
+        QTimer.singleShot(MEETING_UNDO_FOR * 1000, forget)
+
+    def _forget_discarded_meeting(self):
+        """Now it is gone for good."""
+        kept, self._discarded_meeting = getattr(self, "_discarded_meeting", None), None
+        if kept is not None:
+            with contextlib.suppress(OSError):
+                kept[1].unlink()
+
+    def discarded_meeting(self):
+        """Whether the meeting thrown away last can still be taken back."""
+        return getattr(self, "_discarded_meeting", None) is not None
+
+    def restore_meeting(self):
+        """Take back the meeting thrown away last: it goes on as if it had
+        been stopped, and its minutes are written."""
+        if self.meeting_state != M_IDLE or not self.discarded_meeting():
+            return
+        (base, aside, seconds), self._discarded_meeting = self._discarded_meeting, None
+        path = cfg.meeting_paths(base)[1]
+        try:
+            aside.replace(path)
+        except OSError:
+            self._on_meeting_error(t("The recording is gone: {path}", path=aside))
+            return
+        self.meeting_base = base
+        self._set_meeting_state(M_WORKING)
+        self._on_meeting_recorded(str(path), seconds)
+
+    def _discard_or_restore_meeting(self):
+        if self.meeting_state == M_RECORDING:
+            self.cancel_meeting()
+        else:
+            self.restore_meeting()
 
     def _conceal_meeting_overlay(self):
         if self.overlay.state == "meeting":
@@ -1426,7 +1559,7 @@ class Dikte:
             self.overlay.set_seconds(seconds)
         if self.state == IDLE:
             self.tray.setToolTip(
-                t("Dikte: in a meeting ({time})", time=_clock(seconds))
+                t("Dikte: in a meeting ({time})", time=widgets.clock(seconds))
             )
         if seconds >= self.conf["meeting_max_seconds"]:
             self.stop_meeting()
@@ -1458,33 +1591,52 @@ class Dikte:
             return
         self.overlay.show_done(t("Meeting recorded, writing it up…"), 4000)
 
-    def _on_meeting_progress(self, _base, message):
+    def _on_meeting_progress(self, base, message):
+        if self.meeting_state != M_IDLE and base != self.meeting_base:
+            return  # an older meeting's (see _minutes_over)
         self.meeting_message = message
         if self.state == IDLE and self.meeting_state == M_WORKING:
             self.tray.setToolTip(message)
 
-    def _on_meeting_finished(self, base, title):
+    def _minutes_over(self, base, payload):
+        """A run that wrote minutes has ended. It may be an older meeting's,
+        written up from its own row while another one is recorded: that one
+        keeps its state, whoever waits for it and what its page says."""
+        if self.meeting_state != M_IDLE and base != self.meeting_base:
+            window = getattr(self, "home_window", None)
+            if window is not None:
+                window.refresh_results()
+                window.refresh()
+            return
         self._set_meeting_state(M_IDLE)
+        self._settle(MEETING, payload)
+
+    def _on_meeting_finished(self, base, title):
         doc_path, _ = cfg.meeting_paths(base)
-        self._settle(MEETING, {"ok": True, "base": base, "title": title,
-                               "path": str(doc_path)})
+        self._minutes_over(base, {"ok": True, "base": base, "title": title,
+                                  "path": str(doc_path)})
         self.overlay.show_done(t("Meeting written up: {title}", title=title), 5000)
         self.tray.showMessage(
             t("Dikte: the meeting is written up"), f"{title}\n{doc_path}",
             QSystemTrayIcon.MessageIcon.Information, 10000,
         )
 
-    def _on_meeting_failed(self, _base, error):
-        self._set_meeting_state(M_IDLE)
-        self._settle(MEETING, {"ok": False, "base": _base, "error": error})
+    def _on_meeting_failed(self, base, error):
+        self._minutes_over(base, {"ok": False, "base": base, "error": error})
         first_line = error.strip().splitlines()[0]
-        self.overlay.show_error(t("Meeting failed: {error}", error=first_line))
+        self.overlay.show_error(widgets.without_code(first_line), title=t("The meeting failed"),
+                                remedy=t("Try again from the Meeting tab."))
         self.tray.showMessage(
             t("Dikte: the meeting could not be written up"),
             t("{error}\n\nThe recording has been kept. Meeting → Minutes can "
               "try again.", error=error),
             QSystemTrayIcon.MessageIcon.Warning, 12000,
         )
+
+    def _on_meeting_stopped(self, base):
+        """The minutes were given up on; the Meeting tab offers them again."""
+        self._minutes_over(base, {"ok": False, "cancelled": True, "base": base,
+                                  "error": "stopped"})
 
     def _on_meeting_error(self, message):
         """The recorder itself could not run."""
@@ -1592,6 +1744,8 @@ class Dikte:
         self.ask_overlay.show_busy(message)
 
     def _on_stage(self, message):
+        if getattr(self, "stopping", False):
+            return   # a step of the run that was just called off
         if isinstance(getattr(self, "home_messages", None), dict):
             self.home_messages["dictation_stage"] = message
         # The corner belongs to the recording when one is on: the previous
@@ -1607,6 +1761,8 @@ class Dikte:
         last of them, and an earlier run's result would be the wrong answer.
         """
         self._transcripts_pending -= 1
+        if not self._transcripts_pending:
+            self.stopping = False
         queue = getattr(self, "_queued_retries", None)
         retried = queue.popleft() if queue else False
         if self.state != RECORDING:
@@ -1637,7 +1793,9 @@ class Dikte:
             # While a new recording is on, the flash is skipped: the text
             # arriving where the cursor is says everything it would have.
             self.overlay.show_done(
-                t("Transcript ready: {preview}", preview=_preview(text))
+                t("Pasted: {preview}", preview=_preview(text))
+                if getattr(self, "_last_paste", self.conf["auto_paste"])
+                else t("Copied: {preview}", preview=_preview(text))
             )
         self.cues.play("done")
         self._transcript_settled({"ok": True, "text": text, "raw": _raw,
@@ -1755,8 +1913,27 @@ class Dikte:
             self.tray.showMessage("Dikte", message,
                                   QSystemTrayIcon.MessageIcon.Warning, 8000)
         else:
-            self._report(message, self.overlay)
+            # Its row is in the history by now, with the recording if it was
+            # kept.
+            newest = next(iter(cfg.read_history(1)), {})
+            kept = (newest.get("failed") and (newest.get("error") or "") in message
+                    and worker.is_kept_recording(newest.get("audio")))
+            # In the words the window and the history have for it.
+            self._report(message, self.overlay, t("Transcription failed"),
+                         t("Try again in the Dikte window.") if kept else "")
         self._transcript_settled({"ok": False, "error": message})
+
+    def _on_dictation_stopped(self):
+        """The transcription called off here has ended; nothing was copied."""
+        # Only here: the run before it may report after the stop was asked for.
+        self.stopping = False
+        self.home_messages.pop("dictation_stage", None)
+        self.cues.play("failed")
+        # With another one queued behind it, its progress follows at once.
+        if self.state != RECORDING and self._transcripts_pending <= 1:
+            self.overlay.show_done(t("Stopped."), 2000)
+        self._transcript_settled({"ok": False, "cancelled": True, "error": "stopped",
+                                  "stopped": True})
 
     def _on_recorder_died(self):
         """The capture quit under a live recording: keep what it caught.
@@ -1795,13 +1972,13 @@ class Dikte:
 
     def _on_ask_error(self, message):
         self.cues.play("failed")
-        self._report(message, self.ask_overlay)
+        self._report(message, self.ask_overlay, t("The assistant failed"))
         self._set_ask_state(IDLE)
         self._settle(ASK, {"ok": False, "error": message})
 
-    def _report(self, message, overlay):
+    def _report(self, message, overlay, title="", remedy=""):
         first_line = message.strip().splitlines()[0]
-        overlay.show_error(first_line)
+        overlay.show_error(widgets.without_code(first_line), title=title, remedy=remedy)
         if len(message) > len(first_line):
             self.tray.showMessage("Dikte", message, QSystemTrayIcon.MessageIcon.Warning, 8000)
 
@@ -1937,6 +2114,9 @@ class Dikte:
         self.settings_window.file_segments = getattr(old, "file_segments", [])
         self.settings_window._set_srt(bool(self.settings_window.file_segments))
         self.settings_window._file_say(old.file_status.text())
+        if old.file_failure:
+            self.settings_window.file_failed(*old.file_failure)
+        self.settings_window._sync_file_actions()
         self.settings_window.show()
         self.settings_window.raise_()
         self.settings_window.activateWindow()
@@ -1944,8 +2124,11 @@ class Dikte:
             (self.meetings.progress, old._on_minutes_progress),
             (self.meetings.finished, old._on_minutes_finished),
             (self.meetings.failed, old._on_minutes_failed),
+            (self.meetings.stopped, old._on_minutes_stopped),
+            (old._file_measured, old._on_file_measured),
         ):
             signal.disconnect(callback)
+        self.settings_window.measure_file()
         if home is not None:
             self.home_window = HomeWindow(self, self.settings_window)
             self.home_window.setGeometry(home_geometry)
@@ -2064,6 +2247,7 @@ class Dikte:
         if self.meeting_state == M_RECORDING:
             self.meeting_ticker.stop()
             self.meeting_recorder.stop()
+        self._forget_discarded_meeting()
         self.overlay.dismiss()
         self.ask_overlay.dismiss()
         # Also on the restart path, which replaces the process without ever
@@ -2097,17 +2281,26 @@ def _warning_line(raw, text, warning, pasted):
     service's error; what the user needs in the corner is what happened to
     their words. Translation and paste failures already say that themselves.
     """
+    uncleaned = _uncleaned(raw, text, warning, pasted)
+    if uncleaned:
+        return (t("Cleanup failed. Pasted the raw text.") if uncleaned == "pasted"
+                else t("Cleanup failed. Copied the raw text."))
+    return t("Completed with a warning: {error}",
+             error=warning.splitlines()[0] if warning else "")
+
+
+def _uncleaned(raw, text, warning, pasted):
+    """What was done with words that arrived without their cleanup: "pasted",
+    "copied", or "" where the warning is about something else and says so."""
     first = warning.splitlines()[0] if warning else ""
     own = (t("Translation failed, so the original transcript was copied and not "
              "pasted: {error}", error="").split(":")[0],
            t("Copied, but pasting failed: {error}", error="").split(":")[0])
-    if text == raw and first and not any(first.startswith(part) for part in own):
-        # A paste that failed as well leaves the text on the clipboard only.
-        pasted = pasted and not any(line.startswith(own[1])
-                                    for line in warning.splitlines())
-        return (t("Cleanup failed. Pasted the raw text.") if pasted
-                else t("Cleanup failed. Copied the raw text."))
-    return t("Completed with a warning: {error}", error=first)
+    if text != raw or not first or any(first.startswith(part) for part in own):
+        return ""
+    # A paste that failed as well leaves the text on the clipboard only.
+    failed = any(line.startswith(own[1]) for line in warning.splitlines())
+    return "pasted" if pasted and not failed else "copied"
 
 
 def _preview(text):
@@ -2118,13 +2311,6 @@ def _preview(text):
 def _uses_native_tray_context_menu(platform_name=None):
     """Whether Qt should attach its automatic menu to the status item."""
     return (platform_name or sys.platform) != "darwin"
-
-
-def _clock(seconds):
-    minutes, secs = divmod(int(seconds), 60)
-    hours, minutes = divmod(minutes, 60)
-    return (f"{hours}:{minutes:02d}:{secs:02d}" if hours
-            else f"{minutes}:{secs:02d}")
 
 
 def _present(window, activate=True):
@@ -2329,6 +2515,7 @@ def run_app(args):
     if not QSystemTrayIcon.isSystemTrayAvailable():
         print("dikte: no system tray found, running anyway")
 
+    meeting.drop_discarded()
     dikte = Dikte(app)
     # Handed over so that restart() can let go of it before the replacement
     # tries to take it.

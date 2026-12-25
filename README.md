@@ -65,7 +65,7 @@ dikte
 
 Fedora, Ubuntu, macOS and Windows have their own steps in
 [docs/install.md](docs/install.md). On KDE the shortcuts start working after
-your next login; until then, turn on the built-in listener under Settings →
+your next login; until then, tick **Shortcuts work without logging in again** under Settings →
 Shortcuts, which needs your user in the `input` group.
 
 ## Using it

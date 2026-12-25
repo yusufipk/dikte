@@ -7,7 +7,7 @@ only ever painted into this window, never written to a file or the clipboard.
 
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap
-from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PyQt6.QtWidgets import QDialog, QLabel, QPushButton, QVBoxLayout
 
 from . import phone, qr, widgets
 from .i18n import t
@@ -54,11 +54,12 @@ class PhoneDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(t("Transfer to the phone"))
         column = QVBoxLayout(self)
-        column.setContentsMargins(18, 16, 18, 14)
+        column.setContentsMargins(*[widgets.DIALOG_PAD] * 4)
         column.setSpacing(10)
-        # Said on screen, not only in a tooltip: a photo of this window is
-        # the way the keys would leak, and nobody hovers before taking one.
-        self.hint = QLabel(t("In Dikte on the phone, tap Scan QR. The code holds your API keys."))
+        heading = QLabel(t("Connect the phone"))
+        heading.setObjectName("editortitle")
+        column.addWidget(heading)
+        self.hint = QLabel(t("Open Dikte on the phone and tap Scan QR."))
         self.hint.setObjectName("muted")
         self.hint.setWordWrap(True)
         column.addWidget(self.hint)
@@ -72,20 +73,22 @@ class PhoneDialog(QDialog):
         self._draw(parent.devicePixelRatioF() if parent is not None else 1.0)
         column.addWidget(self.code)
 
+        # Said on screen, not only in a tooltip: a photo of this window is
+        # the way the keys would leak, and nobody hovers before taking one.
+        self.secret = widgets.Notice()
+        self.secret.set(t("Share this code with nobody: it holds your API keys."))
+        column.addWidget(self.secret)
+
         self.status = widgets.StatusLine()
         said = notes(conf, trimmed, unsaved)
         if said:
-            self.status.set(warning=" ".join(said))
+            self.status.set(" ".join(said))
         column.addWidget(self.status)
 
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
         close = QPushButton(t("Close"))
-        close.setObjectName("primary")
         close.setDefault(True)
         close.clicked.connect(self.accept)
-        buttons.addWidget(close)
-        column.addLayout(buttons)
+        column.addLayout(widgets.dialog_buttons(close))
         self.setMinimumWidth(420)
         # The pixmap holds the keys; it goes with the dialog, not with the
         # settings window the dialog is parented to.

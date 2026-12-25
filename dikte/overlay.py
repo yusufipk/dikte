@@ -18,6 +18,7 @@ NOTE_HEIGHT = 18   # a line under a recording that says what came with it
 NOTE_LINES = 2     # how many of them a note may take before it is elided
 MIN_WIDTH = 210
 MAX_WIDTH = 460
+ERROR_HEIGHT = 58   # a failure's two lines
 MARGIN = 28
 GAP = 10        # between two indicators sharing a corner
 FOLLOW_EVERY = 8   # ticks between two looks for the pointer: about four a second
@@ -126,6 +127,8 @@ class Overlay(QWidget):
         self.state = "idle"
         self.message = ""
         self.note = ""   # a line under a recording; see set_note
+        # Under a failure's title: why, and what can be done about it.
+        self.reason = self.remedy = ""
         self.levels = [0.0] * BARS
         self.levels2 = [0.0] * BARS   # the other side, while a meeting records
         self.seconds = 0.0
@@ -157,6 +160,8 @@ class Overlay(QWidget):
         # unmapped in _conceal so they cannot intercept clicks.
         if dismissable:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
+            # It is never the active window, which is where Qt keeps tooltips.
+            self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)
         else:
             flags |= Qt.WindowType.WindowTransparentForInput
         self.setWindowFlags(flags)
@@ -242,13 +247,16 @@ class Overlay(QWidget):
         """Finished, but something the user should know about went wrong."""
         self._finish("warning", message, msec)
 
-    def show_error(self, message, msec=6000):
-        self._finish("error", message, msec)
+    def show_error(self, message, msec=6000, title="", remedy=""):
+        """A failure. With a `title` (what failed) the message goes under it,
+        smaller, followed by the `remedy`, which is never the part cut off."""
+        self._finish("error", title or message, msec, message if title else "", remedy)
 
-    def _finish(self, state, message, msec):
+    def _finish(self, state, message, msec, reason="", remedy=""):
         """An outcome always shows, even one that was told to be quiet: waving
         the progress away asks not to be watched, not to be kept in the dark."""
         self.muted = False
+        self.reason, self.remedy = reason, remedy
         self.state = state
         self.message = message
         self._appear()
@@ -334,7 +342,10 @@ class Overlay(QWidget):
         if self.paused and self.state in LIVE:
             name = t("Paused")
         description = self.message or self.note
-        if name and description and self.state not in LIVE:
+        if self._explained:
+            # The title is the state already.
+            name = f"{self.message}. {self.reason} {self.remedy}".strip()
+        elif name and description and self.state not in LIVE:
             name = f"{name}. {description}"
         if self.accessibleDescription() != description:
             self.setAccessibleDescription(description)
@@ -343,6 +354,7 @@ class Overlay(QWidget):
 
     def _appear(self):
         self._say_state()
+        self.setToolTip(t("Hide; the work goes on") if self._can_dismiss else "")
         self._resize_to_content()
         self._reposition()
         if not self.isVisible():
@@ -383,8 +395,12 @@ class Overlay(QWidget):
         else:
             metrics = QFontMetrics(self._label_font())
             extra = 76 + (18 if self._can_dismiss else 0)
-            width = max(MIN_WIDTH,
-                        min(MAX_WIDTH, metrics.horizontalAdvance(self.message) + extra))
+            wanted = metrics.horizontalAdvance(self.message)
+            if self._explained:
+                wanted = max(wanted, QFontMetrics(self._note_font()).horizontalAdvance(
+                    f"{self.reason} {self.remedy}".strip()))
+                height = ERROR_HEIGHT
+            width = max(MIN_WIDTH, min(MAX_WIDTH, wanted + extra))
         self.resize(width, height)
 
     def _screen(self):
@@ -472,10 +488,9 @@ class Overlay(QWidget):
 
     def set_theme(self, name):
         self.colors = {key: QColor(value) for key, value in theme.palette(name).items()}
-        states = (dict(rec="#D52E3F", ok="#187B4B", err="#BD2735", warn="#946000",
-                       them="#2460A0", ask="#7048B4") if name == "light" else
-                  dict(rec="#F04E52", ok="#50CD8C", err="#F0645A", warn="#F0B450",
-                       them="#6EBEFF", ask="#968CFF"))
+        # What is recorded has its colours in the theme (rec, ask, them).
+        states = (dict(ok="#187B4B", err="#BD2735", warn="#946000") if name == "light" else
+                  dict(ok="#50CD8C", err="#F0645A", warn="#F0B450"))
         self.colors.update({key: QColor(value) for key, value in states.items()})
         self.update()
 
@@ -506,10 +521,17 @@ class Overlay(QWidget):
                 self._draw_time(painter)
             if self.note:
                 self._draw_note(painter)
+        elif self._explained:
+            self._draw_failure(painter)
         else:
             self._draw_message(painter)
             if self._can_dismiss:
                 self._draw_dismiss(painter)
+
+    @property
+    def _explained(self):
+        """A failure with its reason on a line of its own."""
+        return self.state == "error" and bool(self.reason)
 
     @property
     def _held(self):
@@ -561,6 +583,7 @@ class Overlay(QWidget):
         else:
             # A warning or an error: the app's own glyph in a tinted circle,
             # the badge the same notice wears inside the windows.
+            cy = self.height() / 2
             self._draw_badge(painter, cx, cy, "warning" if self.state == "warning" else "failed",
                              QColor(accent))
 
@@ -608,9 +631,10 @@ class Overlay(QWidget):
         mid = HEIGHT / 2
         painter.setPen(Qt.PenStyle.NoPen)
         for i, level in enumerate(self.levels):
-            shaped = min(1.0, level ** 0.55)
+            # Paused, a flat line in the paused colour: nothing is heard.
+            shaped = 0.0 if self.paused else min(1.0, level ** 0.55)
             h = 3.0 + shaped * 26.0
-            painter.setBrush(self._bar_colour(shaped, accent))
+            painter.setBrush(QColor(accent) if self.paused else self._bar_colour(shaped, accent))
             painter.drawRoundedRect(
                 QRectF(left + i * step, mid - h / 2, bar_w, h), 1.3, 1.3
             )
@@ -634,15 +658,13 @@ class Overlay(QWidget):
                 painter.drawRoundedRect(QRectF(x, y, bar_w, h), 1.3, 1.3)
 
     def _draw_time(self, painter):
-        font = QFont(self.font())
+        from . import widgets
+        font = widgets.tabular(QFont(self.font()))
         font.setPointSizeF(10.0)
-        font.setFamilies(["monospace"])
         painter.setFont(font)
         painter.setPen(self.colors["muted"])
-        mins, secs = divmod(int(self.seconds), 60)
-        hours, mins = divmod(mins, 60)
-        text = f"{hours}:{mins:02d}:{secs:02d}" if hours else f"{mins}:{secs:02d}"
-        width = 62 if hours else 44
+        text = widgets.clock(self.seconds)
+        width = 62 if self.seconds >= 3600 else 44
         painter.drawText(
             QRectF(self.width() - width - 12, 0, width, HEIGHT),
             int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight),
@@ -654,15 +676,16 @@ class Overlay(QWidget):
         return self.dismissable and self.state == "busy"
 
     def _draw_dismiss(self, painter):
-        """A faint cross on the right: without it there is nothing to say the
-        box can be clicked away, and a feature nobody can see is not one."""
+        """A faint bar on the right, the sign for putting a window away: without
+        it there is nothing to say the box can be clicked away, and a feature
+        nobody can see is not one. Not a cross, which would promise to stop
+        the work."""
         cx, cy = self.width() - 18.0, HEIGHT / 2
         pen = QPen(QColor(self.colors["muted"]), 1.6)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawLine(QPointF(cx - 4, cy - 4), QPointF(cx + 4, cy + 4))
-        painter.drawLine(QPointF(cx + 4, cy - 4), QPointF(cx - 4, cy + 4))
+        painter.drawLine(QPointF(cx - 5, cy + 4), QPointF(cx + 5, cy + 4))
 
     def _draw_message(self, painter, message=None):
         message = self.message if message is None else message
@@ -670,7 +693,7 @@ class Overlay(QWidget):
         # The words in the text colour, readable on any backdrop; the icon on
         # the left carries the red or the amber.
         painter.setPen(self.colors["text"])
-        # Leave the cross its corner rather than running the text under it.
+        # Leave the bar its corner rather than running the text under it.
         box = QRectF(46, 0, self.width() - 60 - (18 if self._can_dismiss else 0),
                      HEIGHT)
         metrics = QFontMetrics(self._label_font())
@@ -678,6 +701,24 @@ class Overlay(QWidget):
         painter.drawText(
             box, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), text
         )
+
+    def _draw_failure(self, painter):
+        """What failed, and under it why and what to do about it."""
+        left, room = 46, self.width() - 60
+        flags = int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        title, note = QFontMetrics(self._label_font()), QFontMetrics(self._note_font())
+        top = (self.height() - title.height() - note.height() - 2) / 2
+        painter.setFont(self._label_font())
+        painter.setPen(self.colors["text"])
+        painter.drawText(QRectF(left, top, room, title.height()), flags,
+                         title.elidedText(self.message, Qt.TextElideMode.ElideRight, room))
+        remedy = f" {self.remedy}" if self.remedy else ""
+        # A long reason gives way; the way out of it stays whole.
+        text = note.elidedText(self.reason, Qt.TextElideMode.ElideRight,
+                               max(0, room - note.horizontalAdvance(remedy))) + remedy
+        painter.setFont(self._note_font())
+        painter.setPen(self.colors["muted"])
+        painter.drawText(QRectF(left, top + title.height() + 2, room, note.height()), flags, text)
 
     def _note_lines(self):
         """The note broken at words to fit the widest indicator, NOTE_LINES at

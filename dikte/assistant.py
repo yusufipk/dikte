@@ -64,7 +64,7 @@ MAX_HISTORY = 24
 CLAUDE_TOOLS = {
     "Bash": "Running a command…",
     "BashOutput": "Running a command…",
-    "Read": "Reading…",
+    "Read": "Reading files…",
     "Glob": "Looking through files…",
     "Grep": "Searching the files…",
     "Edit": "Editing a file…",
@@ -90,7 +90,7 @@ AGY_TOOLS = {
     "run_command": "Running a command…",
     "command_status": "Running a command…",
     "send_command_input": "Running a command…",
-    "view_file": "Reading…",
+    "view_file": "Reading files…",
     "read_url_content": "Reading a web page…",
     "list_dir": "Looking through files…",
     "find_by_name": "Looking through files…",
@@ -106,6 +106,9 @@ AGY_TOOLS = {
     "invoke_subagent": "Handing it to a subagent…",
     "browser_subagent": "Handing it to a subagent…",
 }
+BROWSING, THINKING = "Working in the browser…", "Thinking…"
+# Every stage that is something the assistant itself is doing.
+STAGES = {*CLAUDE_TOOLS.values(), *CODEX_ITEMS.values(), *AGY_TOOLS.values(), BROWSING, THINKING}
 
 
 # How hard to think, in each provider's own vocabulary. The setting is one
@@ -551,7 +554,7 @@ def _agy_label(step):
     if name in AGY_TOOLS:
         return t(AGY_TOOLS[name])
     if name.startswith("browser_") or name.startswith("capture_browser"):
-        return t("Working in the browser…")
+        return t(BROWSING)
     if name == "call_mcp_tool":
         server = (step.get("tool_info") or {}).get("parameters") or {}
         return t("Using {name}…", name=server.get("server") or "a tool")
@@ -603,7 +606,7 @@ def _ask_chat(name, service, prompt, conf, on_stage, keep=True, system=None):
     end to resume.
     """
     if on_stage:
-        on_stage(t("Thinking…"))
+        on_stage(t(THINKING))
     target = (conf.custom_target("assistant") if name == "custom" else
               api.Target(name, service, conf.openrouter_key(),
                          conf["openrouter_base_url"], conf["assistant_openrouter_model"]))

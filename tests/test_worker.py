@@ -14,6 +14,8 @@ import threading
 import unittest
 from unittest import mock
 
+from PyQt6.QtCore import Qt
+
 from dikte import api
 from dikte import assistant
 from dikte import config as cfg
@@ -1164,6 +1166,246 @@ class Interrupted(ChainBase):
         (cfg.RECORDINGS_DIR / "pending" / "broken.wav").write_bytes(b"no")
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(len(worker.Pipeline(self.conf).recover()), 1)
+
+
+class Abandoned(ChainBase):
+    """A dictation stopped while it is being worked on, on the pipeline's own
+    thread and with every outside call faked."""
+
+    WAIT = 5
+
+    def setUp(self):
+        super().setUp()
+        self.conf["language"] = "en"
+        self.conf["cleanup_enabled"] = False
+        self.pipeline = worker.Pipeline(self.conf)
+        self.done, self.failed, self.cancels = [], [], []
+        direct = Qt.ConnectionType.DirectConnection
+        self.pipeline.finished.connect(lambda *args: self.done.append(args), direct)
+        self.pipeline.failed.connect(self.failed.append, direct)
+        self.pipeline.cancelled.connect(lambda: self.cancels.append(True), direct)
+        self.entered, self.go = threading.Event(), threading.Event()
+        self.addCleanup(self.go.set)
+        for name in ("copy", "copy_bytes", "press"):
+            setattr(self, name, self.patch_attr(paste, name, mock.Mock()))
+        self.patch_attr(paste, "read_clipboard", mock.Mock(return_value=b""))
+        quiet = contextlib.redirect_stderr(io.StringIO())
+        quiet.__enter__()
+        self.addCleanup(quiet.__exit__, None, None, None)
+
+    def late(self, answer):
+        """A call that cannot be cut: it answers only once told to."""
+        def call(*_args, **_kwargs):
+            self.entered.set()
+            self.go.wait(self.WAIT)
+            return answer
+        return call
+
+    def run_one(self, name="clip.wav", **kwargs):
+        self.pipeline.run(make_wav(self.path(name), speech(2.0)), 2.0, self.rms, **kwargs)
+
+    def finish(self):
+        self.go.set()
+        self.pipeline._thread.join(self.WAIT)
+        self.assertFalse(self.pipeline.busy)
+
+    def assert_kept(self):
+        """Nothing went out, and the history has the recording to try again."""
+        for call in (self.copy, self.copy_bytes, self.press):
+            call.assert_not_called()
+        self.assertEqual((self.done, self.failed, self.cancels), ([], [], [True]))
+        row, = cfg.read_history()
+        self.assertTrue(row["failed"] and row["stopped"])
+        self.assertTrue(worker.is_kept_recording(row["audio"]))
+        self.assertEqual(self.pipeline.stopped_row, row)
+        return row
+
+    def test_a_transcript_that_comes_late_goes_nowhere(self):
+        with mock.patch.object(api, "transcribe", side_effect=self.late("hello")):
+            self.run_one()
+            self.assertTrue(self.entered.wait(self.WAIT))
+            self.assertTrue(self.pipeline.abandon())
+            self.finish()
+        self.assert_kept()
+
+    def test_a_silent_one_is_not_transcribed_after_the_stop(self):
+        def level(_rms):
+            if self.pipeline._active is not None:   # asked once before it runs, too
+                self.assertTrue(self.pipeline.abandon())
+                self.assertFalse(self.pipeline.abandon())   # once is enough
+            return -70.0
+        with mock.patch.object(self.pipeline, "_silence", side_effect=level), \
+                mock.patch.object(api, "transcribe") as asked:
+            self.run_one()
+            self.finish()
+        asked.assert_not_called()
+        self.assert_kept()
+
+    def test_no_cleanup_is_started_after_the_stop(self):
+        self.conf["cleanup_enabled"] = True
+
+        def heard(*_args, **_kwargs):
+            self.pipeline.abandon()
+            return "hello"
+        with mock.patch.object(api, "transcribe", side_effect=heard), \
+                mock.patch.object(worker.cleanup, "run") as cleaned:
+            self.run_one()
+            self.finish()
+        cleaned.assert_not_called()
+        self.assert_kept()
+
+    def test_a_cleanup_that_comes_late_goes_nowhere(self):
+        self.conf["cleanup_enabled"] = True
+        with mock.patch.object(api, "transcribe", return_value="hello"), \
+                mock.patch.object(worker.cleanup, "run", side_effect=self.late("Hello.")):
+            self.run_one()
+            self.assertTrue(self.entered.wait(self.WAIT))
+            self.assertTrue(self.pipeline.abandon())
+            self.finish()
+        self.assert_kept()
+
+    def test_an_error_after_the_stop_is_not_reported(self):
+        def fails(*_args, **_kwargs):
+            self.late(None)()
+            raise api.ApiError("bad key", 401)
+        with mock.patch.object(api, "transcribe", side_effect=fails):
+            self.run_one()
+            self.assertTrue(self.entered.wait(self.WAIT))
+            self.pipeline.abandon()
+            self.finish()
+        self.assertEqual(self.assert_kept()["error"], "Stopped.")
+
+    def test_a_request_on_its_way_is_cut(self):
+        def hang(*_args, aborter, **_kwargs):
+            cut = threading.Event()
+            with aborter.holding(cut.set):
+                self.entered.set()
+                self.assertTrue(cut.wait(self.WAIT))
+            raise api.Aborted
+        for provider in ("openai", "local"):
+            with self.subTest(provider=provider):
+                self.conf["transcribe_provider"] = provider
+                cfg.delete_history(cfg.read_history())
+                self.cancels.clear()
+                self.entered.clear()
+                with mock.patch.object(api, "transcribe", side_effect=hang):
+                    self.run_one()
+                    self.assertTrue(self.entered.wait(self.WAIT))
+                    self.pipeline.abandon()
+                    # Without `go`: the cut alone ends it.
+                    self.pipeline._thread.join(self.WAIT)
+                    self.assertFalse(self.pipeline.busy)
+                self.assert_kept()
+
+    def test_a_wait_before_another_try_is_cut(self):
+        asked = mock.Mock(side_effect=api.ApiError("rate limited", 429))
+        self.pipeline.stage.connect(
+            lambda words: "Retrying" in words and self.entered.set(),
+            Qt.ConnectionType.DirectConnection)
+        with mock.patch.object(api, "transcribe", asked):
+            self.run_one()
+            self.assertTrue(self.entered.wait(self.WAIT))
+            self.pipeline.abandon()
+            self.finish()
+        self.assertEqual(asked.call_count, 1)
+        self.assert_kept()
+
+    def test_the_kept_recording_can_be_tried_again(self):
+        with mock.patch.object(api, "transcribe", side_effect=self.late("hello")):
+            self.run_one()
+            self.assertTrue(self.entered.wait(self.WAIT))
+            self.pipeline.abandon()
+            self.finish()
+            row = self.assert_kept()
+            self.pipeline.run(row["audio"], 2.0, paste=False, retry=row)
+            self.pipeline._thread.join(self.WAIT)
+        self.copy.assert_called_once_with("hello")
+        after, = cfg.read_history()
+        self.assertEqual((after["text"], after["ts"]), ("hello", row["ts"]))
+        self.assertNotIn("failed", after)
+
+    def test_a_stopped_retry_keeps_its_row(self):
+        kept = make_wav(cfg.RECORDINGS_DIR / "kept.wav", speech(2.0))
+        row = {"ts": "2026-11-08 10:00:00", "failed": True, "error": "Timed out",
+               "audio": kept, "duration": 2.0, "text": "", "raw": ""}
+        cfg.append_history(row)
+        cfg.append_history({"ts": "2026-11-08 11:00:00", "text": "A later one"})
+        with mock.patch.object(api, "transcribe", side_effect=self.late("hello")):
+            self.pipeline.run(kept, 2.0, paste=False, retry=row)
+            self.assertTrue(self.entered.wait(self.WAIT))
+            self.pipeline.abandon()
+            self.finish()
+        self.copy.assert_not_called()
+        first, second = cfg.read_history()
+        self.assertEqual(first["ts"], row["ts"])
+        self.assertTrue(first["failed"] and worker.is_kept_recording(first["audio"]))
+        self.assertEqual(second["text"], "A later one")
+        self.assertEqual(self.pipeline.stopped_row, first)
+
+    def test_a_text_already_on_its_way_out_arrives(self):
+        """From the history write on there is nothing left to stop."""
+        answers = []
+
+        def copying(_text):
+            answers.append(self.pipeline.abandon())
+        self.copy.side_effect = copying
+        with mock.patch.object(api, "transcribe", return_value="hello"):
+            self.run_one()
+            self.pipeline._thread.join(self.WAIT)
+        self.assertEqual(answers, [False])
+        self.assertEqual(self.done[0][1], "hello")
+        self.assertEqual(self.cancels, [])
+        self.assertFalse(self.pipeline.abandon())   # and nothing is on now
+        self.assertNotIn("failed", cfg.read_history()[-1])
+
+    def test_the_run_queued_behind_it_goes_on(self):
+        """Its text arrives, and the wait before its second try is a full
+        one: stopping the first run left nothing behind."""
+        waits, asked = [], []
+        real = worker._Run
+
+        class Counted(real):
+            def __init__(self, *args):
+                super().__init__(*args)
+                wait = self.waits.wait
+
+                def recorded(_seconds):
+                    waits.append(wait(0))
+                    return waits[-1]
+                self.waits.wait = recorded
+
+        def answer(_target, path, **_kwargs):
+            asked.append(path)
+            if len(asked) == 1:
+                return self.late("first")()
+            if len(asked) == 2:
+                raise api.ApiError("rate limited", 429)
+            return "second"
+        with mock.patch.object(worker, "_Run", Counted), \
+                mock.patch.object(api, "transcribe", side_effect=answer):
+            self.run_one("first.wav")
+            self.assertTrue(self.entered.wait(self.WAIT))
+            self.run_one("second.wav")
+            self.pipeline.abandon()
+            self.finish()
+        self.assertEqual(waits, [False])
+        self.assertEqual([args[1] for args in self.done], ["second"])
+        self.copy.assert_called_once_with("second")
+        self.assertEqual(self.cancels, [True])
+        self.assertEqual([bool(row.get("stopped")) for row in cfg.read_history()], [True, False])
+
+    def test_quitting_before_it_ran_out_does_not_send_it_at_the_next_start(self):
+        with mock.patch.object(api, "transcribe", side_effect=self.late("hello")):
+            self.run_one()
+            self.assertTrue(self.entered.wait(self.WAIT))
+            self.pipeline.abandon()
+            self.pipeline.close()
+            self.assertEqual(worker.Pipeline(self.conf).recover(), [])
+            row, = cfg.read_history()
+            self.assertTrue(worker.is_kept_recording(row["audio"]))
+            self.finish()
+        self.copy.assert_not_called()
+        self.assertEqual(cfg.read_history(), [row])
 
 
 if __name__ == "__main__":

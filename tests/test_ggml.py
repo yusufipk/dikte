@@ -2448,6 +2448,16 @@ class Machine(Local):
 class Grouping(Local):
     """One group per model, rather than one long list sorted by size."""
 
+    def test_a_model_file_is_called_what_people_call_the_model(self):
+        for name, title in (("ggml-large-v3-turbo-q5_0.bin", "Whisper Large v3 Turbo"),
+                            ("ggml-medium.bin", "Whisper Medium"),
+                            ("ggml-small.en-q8_0.bin", "Whisper Small (English)"),
+                            ("gemma-4-E2B-it-Q4_K_M.gguf", "Gemma 4 E2B"),
+                            ("SmolLM3-Q4_K_M.gguf", "SmolLM3"),
+                            ("", "")):
+            with self.subTest(name=name):
+                self.assertEqual(ggml.model_title(name), title)
+
     def test_every_spelling_of_a_quantisation_reads_as_its_number(self):
         # One list holds q5_1, Q4_K_M, MXFP4 and BF16, and the number is the
         # whole of what any of them says to somebody choosing a row.

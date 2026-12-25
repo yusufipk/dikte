@@ -6,8 +6,10 @@ save, so a setting added to one half and not the other is silently reset the
 next time anybody presses Save. That is the failure this catches.
 """
 
+import datetime
 import json
 import os
+import re
 import sys
 import time
 import unittest
@@ -15,11 +17,13 @@ from typing import ClassVar
 from unittest import mock
 
 from PyQt6.QtCore import QPoint, QPointF, QRect, Qt
-from PyQt6.QtGui import QHideEvent, QShowEvent, QWheelEvent
+from PyQt6.QtGui import QHideEvent, QShowEvent, QValidator, QWheelEvent
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QLabel,
                              QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
                              QSpinBox, QVBoxLayout, QWidget)
 
+from dikte import api
 from dikte import audio
 from dikte import cleanup
 from dikte import config as cfg
@@ -27,6 +31,7 @@ from dikte import ggml
 from dikte import hardware
 from dikte import hotkey
 from dikte import hub
+from dikte import i18n
 from dikte import ipc
 from dikte import overlay as overlay_module
 from dikte import paste
@@ -45,6 +50,7 @@ REAL_LOAD_HOSTED_MODELS = settings_ui.SettingsWindow._load_hosted_models
 REAL_REFRESH_PROCESSING_DEVICES = (
     settings_ui.SettingsWindow._refresh_processing_devices
 )
+REAL_LOAD_MODELS = settings_ui.SettingsWindow._load_models
 REAL_LOAD_TRANSCRIBE_MODELS = settings_ui.SettingsWindow._load_transcribe_models
 
 # One application for the whole run; Qt allows no second one.
@@ -263,7 +269,10 @@ class Settings(DikteTest):
     def test_settings_keeps_configuration_and_exposes_separate_task_pages(self):
         window = self.window(cfg.Config())
         tabs = window.findChildren(settings_ui.QTabWidget)[0]
-        self.assertEqual(tabs.count(), 7)
+        self.assertEqual([page for page, *_ in settings_ui.PAGES],
+                         ["general", "recording", "shortcuts", "api", "editing", "profiles",
+                          "assistant", "meeting"])
+        self.assertEqual(tabs.count(), 8)
         self.assertEqual(set(window.task_pages), {"file", "minutes", "history"})
         self.assertEqual(window.windowTitle(), "Dikte Settings")
 
@@ -562,6 +571,68 @@ class Settings(DikteTest):
         self.assertEqual(window.cleanup_codex_model.currentText(),
                          "my-own-model")
 
+    def test_model_lists_arriving_are_not_an_edit(self):
+        window = self.window(self.config(cleanup_agy_model="my-own-model"))
+        window._on_codex_models_loaded(["gpt-6", "gpt-6-mini"])
+        window._on_agy_models_loaded(["gemini-4-neon"])
+        self.assertEqual(window._form_values(), window._saved_form)
+        self.assertFalse(window.apply_button.isEnabled())
+        window.assistant_codex_model.setCurrentText("gpt-6-mini")
+        self.assertTrue(window.apply_button.isEnabled())
+
+    def test_a_source_list_read_again_keeps_its_words(self):
+        window = self.window(self.config(ui_language="tr"))
+        first = window.meeting_system.itemText(0)
+        with mock.patch.object(settings_ui.audio, "list_sources", return_value=[]), \
+                mock.patch.object(settings_ui.audio, "list_monitors", return_value=[]):
+            window.refresh_sources()
+        self.assertEqual(window.meeting_system.itemText(0), first)
+
+    def test_a_choice_kept_on_its_own_can_be_changed_back(self):
+        """Saved outside Apply, a setting is still the form's to change."""
+        conf = self.config(profiles=[{"name": "Work"}], file_speakers=False)
+        window = self.window(conf)
+        window.work_now()
+        self.assertTrue(conf["evdev_hotkey"])
+        window.evdev_enabled.setChecked(False)
+        window.use_profile_now("Work")
+        self.assertEqual(conf["profile_override"], "Work")
+        window.profiles_editor.use_profile("")
+        window.file_speakers.setChecked(True)
+        window._remember_file_choices()
+        window.file_speakers.setChecked(False)
+        window._save(quiet=True)
+        self.assertEqual((conf["evdev_hotkey"], conf["profile_override"], conf["file_speakers"]),
+                         (False, "", False))
+
+    def test_a_site_being_typed_can_be_applied(self):
+        conf = self.config(profiles=[{"name": "Work"}])
+        window = self.window(conf)
+        window.profiles_editor.select(1)
+        self.assertFalse(window.apply_button.isEnabled())
+        window.profiles_editor.site_edit.setText("Gmail")
+        self.assertTrue(window.apply_button.isEnabled())
+        window._save(quiet=True)
+        self.assertEqual(conf["profiles"][0]["sites"], ["Gmail"])
+        self.assertFalse(window.apply_button.isEnabled())
+
+    def test_apply_takes_in_what_is_still_being_typed(self):
+        """On a Mac a click on Apply does not leave the field."""
+        conf = self.config(cleanup_provider="custom", assistant_provider="custom",
+                           transcribe_provider="custom")
+        for role in ("transcribe", "cleanup", "assistant"):
+            with self.subTest(role=role):
+                window = self.window(conf)
+                rows = window._preset_widgets[role]
+                rows["url"].setText(f"https://{role}.invalid/v1")
+                rows["key"].setText(f"{role}-key")
+                window.max_seconds.setValue(300)
+                QTest.keyClicks(window.max_seconds, "90")
+                window._save(quiet=True)
+                self.assertEqual(conf["custom_base_url"], f"https://{role}.invalid/v1")
+                self.assertEqual(conf["custom_api_key"], f"{role}-key")
+                self.assertEqual(conf["max_seconds"], window.max_seconds.maximum())
+
     def test_minutes_provider_switches_model_fields_and_preserves_their_values(self):
         conf = self.config(cleanup_provider="agy", ui_language="tr")
         window = self.window(conf)
@@ -703,6 +774,46 @@ class Settings(DikteTest):
         combo = window.assistant_openrouter_model
         self.assertEqual([combo.itemText(i) for i in range(combo.count())],
                          settings_ui.ASSISTANT_OR_MODELS)
+
+    def test_a_missing_key_is_said_where_it_is_needed(self):
+        window = self.window(self.config(
+            openrouter_api_key="", transcribe_provider="openrouter", cleanup_enabled=True,
+            cleanup_provider="openrouter", meeting_provider="openrouter",
+            assistant_provider="claude"))
+        need, notes = window._key_needs["openrouter"], window._key_notes
+        # Under its field in the words of the job there, and elsewhere as a
+        # line with the way to that field.
+        self.assertEqual((need.isHidden(), need.text()),
+                         (False, "Dictation does not work without a key."))
+        self.assertFalse(notes["cleanup"].isHidden())
+        self.assertFalse(notes["minutes"].isHidden())
+        self.assertTrue(notes["assistant"].isHidden())
+        row = [name for name, *_ in settings_ui.PAGES].index("api")
+        self.assertIn("a key is missing", window.nav.item(row).toolTip())
+        window.show_page("meeting")
+        notes["minutes"].link.click()
+        self.assertEqual(window.current_page(), "api")
+        window.openrouter_key.setText("sk-or-new")
+        self.assertTrue(need.isHidden())
+        self.assertTrue(all(note.isHidden() for note in notes.values()))
+        self.assertNotIn("a key is missing", window.nav.item(row).toolTip())
+
+    def test_a_key_dictation_does_not_need_is_asked_for_by_the_job_that_does(self):
+        window = self.window(self.config(
+            openrouter_api_key="", transcribe_provider="local", cleanup_enabled=True,
+            cleanup_provider="openrouter", meeting_provider="openrouter"))
+        need, notes = window._key_needs["openrouter"], window._key_notes
+        self.assertEqual(need.text(), "Texts are not cleaned up without a key.")
+        self.assertTrue(notes["cleanup"].isHidden())
+        self.assertFalse(notes["minutes"].isHidden())
+        row = [name for name, *_ in settings_ui.PAGES].index("api")
+        self.assertNotIn("a key is missing", window.nav.item(row).toolTip())
+        # Off, cleanup asks for nothing; the environment's key is one as well.
+        window.cleanup_enabled.setChecked(False)
+        self.assertTrue(need.isHidden())
+        with mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "sk-or-env"}):
+            window._show_missing_keys()
+            self.assertTrue(notes["minutes"].isHidden())
 
     def test_no_key_no_call_home_at_open(self):
         """Opening Settings is not consent to be talked about to two vendors."""
@@ -921,11 +1032,125 @@ class Settings(DikteTest):
     def test_the_answer_to_a_test_lands_under_the_key_it_was_asked_about(self):
         """One signal serves all three buttons, so it carries which one asked."""
         window = self.window(cfg.Config())
+        window._key_fields["openrouter"].setText("typed")
         window._on_test_done("openrouter", True, "it works")
         button, answer = window._testers["openrouter"]
-        self.assertEqual(answer.text(), "✓ it works")
+        self.assertEqual(answer.text(), "it works")
+        self.assertFalse(answer.sign.isHidden())
+        self.assertTrue(answer.notice.isHidden())
         self.assertTrue(button.isEnabled())
         self.assertEqual(window._testers["openai"][1].text(), "")
+
+    def test_a_refused_key_offers_another_until_it_changes(self):
+        window = self.window(self.config(openrouter_api_key="old"))
+        answer, another = window._testers["openrouter"][1], window._key_ways["openrouter"]
+        for status, refused in ((401, True), (403, True), (500, False)):
+            with self.subTest(status=status), \
+                    mock.patch.object(api, "openrouter_key_status",
+                                      side_effect=api.ApiError("no", status)), \
+                    mock.patch.object(settings_ui.threading, "Thread") as thread:
+                window._key_fields["openrouter"].setText(f"typed {status}")
+                window._test_openrouter()
+                thread.call_args.kwargs["target"]()
+                self.assertEqual(answer.notice.objectName(), "noticeDanger")
+                self.assertFalse(answer.notice.isHidden())
+                self.assertTrue(answer.line.isHidden())
+                self.assertEqual(another.isHidden(), not refused)
+                window._key_fields["openrouter"].setText("another")
+                self.assertEqual(answer.text(), "")
+                self.assertTrue(another.isHidden())
+
+    def test_asking_about_a_selection_says_that_it_needs_a_key(self):
+        window = self.window(self.config(selection_assist=False))
+        summary = window._shortcut_summaries["assist"]
+        self.assertEqual((summary.text(), summary.objectName()), ("Not assigned", "muted"))
+        window.selection_assist.setChecked(True)
+        self.assertEqual((summary.text(), summary.objectName()),
+                         ("Does not work without a shortcut.", "warning"))
+        self.assertEqual(summary.link.text(), "Assign shortcut")
+        window._shortcut_rows["assist"][0].setCurrentText("Ctrl+Alt+S")
+        self.assertEqual((summary.text(), summary.objectName()), ("Ctrl+Alt+S", ""))
+        # The other two can be started with a button, so there it is no fault.
+        self.assertEqual(window._shortcut_summaries["meeting"].text(), "Not assigned")
+
+    def test_an_answer_about_a_key_that_was_replaced_is_dropped(self):
+        window = self.window(self.config(openrouter_api_key="old"))
+        with mock.patch.object(api, "openrouter_key_status", return_value="works"), \
+                mock.patch.object(settings_ui.threading, "Thread") as thread:
+            window._test_openrouter()
+            window._key_fields["openrouter"].setText("new")
+            thread.call_args.kwargs["target"]()
+        self.assertEqual(window._testers["openrouter"][1].text(), "")
+        self.assertTrue(window._testers["openrouter"][0].isEnabled())
+
+    def test_a_stored_key_is_not_sent_to_an_address_typed_later(self):
+        window = self.window(self.config(cleanup_provider="custom", custom_api_key="for-the-old-one",
+                                         custom_base_url="https://old.invalid/v1"))
+        rows = window._preset_widgets["cleanup"]
+        rows["key"].setText("")
+        rows["url"].setText("https://new.invalid/v1")
+        for environment, sent in (({}, ""), ({"CUSTOM_API_KEY": "from-outside"}, "from-outside")):
+            with mock.patch.dict(os.environ, environment), \
+                    mock.patch.object(window, "_test_key") as test, \
+                    mock.patch.object(settings_ui, "key_check") as check:
+                window._test_preset("cleanup")
+                test.call_args.args[1]()
+            check.assert_called_once_with("other", sent, "https://new.invalid/v1")
+            with mock.patch.dict(os.environ, environment), \
+                    mock.patch.object(settings_ui.threading, "Thread") as thread, \
+                    mock.patch.object(settings_ui.api, "preset_models", return_value=[]) as models:
+                window._load_preset_models("cleanup")
+                thread.call_args.kwargs["target"]()
+            self.assertEqual(models.call_args.args, ("other", sent, "https://new.invalid/v1"))
+
+    def test_what_a_server_or_a_model_wrote_is_never_drawn_as_markup(self):
+        picture = '<img src="//host.invalid/share/x.png">'
+        window = self.window(self.config())
+        window._on_minutes_finished("20260731-090000", picture)
+        self.assertEqual(window.minutes_status.textFormat(), Qt.TextFormat.PlainText)
+        name = window._preset_widgets["cleanup"]["preset"].currentData()
+        with mock.patch.object(QMessageBox, "warning") as warning:
+            window._on_preset_models_loaded("cleanup", name, [], picture)
+        self.assertNotIn("<img", warning.call_args.args[2])
+        self.assertIn("&lt;img", warning.call_args.args[2])
+        notice = widgets.Notice("Saved.", picture)
+        file = widgets.FileName(picture)
+        for part in (notice, notice.label, file):
+            self.addCleanup(part.deleteLater)
+            self.assertNotIn("<img", part.toolTip())
+        self.assertEqual(widgets.plain_tip("a & b\nc"), "a & b\nc")
+        self.assertIn("&amp;lt;", widgets.plain_tip("a &lt; b"))
+        # Every line that can carry an answer, an error or a name.
+        lines = [window.update_status, window.file_status, window.local_whisper.program_label]
+        lines += [answer for _button, answer, *_rest in window._testers.values()]
+        for line in lines:
+            line = getattr(line, "line", line)
+            if isinstance(line, QLabel):
+                self.assertEqual(line.textFormat(), Qt.TextFormat.PlainText, line.objectName())
+
+    def test_minutes_show_the_words_of_a_picture_and_open_nothing(self):
+        window = self.window(self.config())
+        window._set_minutes_text(
+            "# Plan\n\nBefore ![a chart](file://host.invalid/share/x.png) after, "
+            "![][far] and [a page](https://example.com).\n\n* ![second](//host.invalid/y.png)\n\n"
+            "[far]: file://host.invalid/share/z.png\n", markdown=True)
+        shown = window.minutes_view.toHtml()
+        self.assertNotIn("<img", shown)
+        self.assertNotIn("host.invalid", shown)
+        self.assertIn("https://example.com", shown)
+        text = window.minutes_view.toPlainText()
+        self.assertIn("Before a chart after,", text)
+        window._set_minutes_text("A ![one](h/1.png)![one](h/1.png) b", markdown=True)
+        self.assertIn("A oneone b", window.minutes_view.toPlainText())
+        # The title of a link is a tooltip, and a tooltip is drawn as markup.
+        window._set_minutes_text(
+            "[Plan](https://example.com '<img src=\"//host.invalid/x.png\">')", markdown=True)
+        shown = window.minutes_view.toHtml()
+        self.assertIn("https://example.com", shown)
+        self.assertNotIn("title=", shown)
+        self.assertNotIn("host.invalid", shown)
+        self.assertIn("second", text)
+        self.assertNotIn("\ufffc", text)
 
     def test_the_preset_test_button_asks_the_preset_shown(self):
         window = self.window(self.config(cleanup_provider="custom",
@@ -938,7 +1163,7 @@ class Settings(DikteTest):
             thread.call_args.kwargs["target"]()
         self.assertEqual(check.call_args.args[:2], ("deepseek", "ds-typed"))
         window._on_test_done("preset:cleanup", True, "fine")
-        self.assertEqual(window._testers["preset:cleanup"][1].text(), "✓ fine")
+        self.assertEqual(window._testers["preset:cleanup"][1].text(), "fine")
         # Another preset clears an answer that was about the previous one.
         window._select_data(rows["preset"], "opencode")
         self.assertEqual(window._testers["preset:cleanup"][1].text(), "")
@@ -1096,9 +1321,28 @@ class Settings(DikteTest):
             with self.subTest(language=language):
                 self.write_config({"ui_language": language})
                 window = self.window(cfg.Config())
+                window._use_file("/recordings/talk.wav")
                 window.file_run.setEnabled(False)
                 window._on_file_progress(settings_ui.t("Stopped."))
                 self.assertTrue(window.file_run.isEnabled())
+
+    def test_file_buttons_wait_for_something_to_act_on(self):
+        window = self.window(cfg.Config())
+        for button in (window.file_run, window.file_copy, window.file_save):
+            self.assertFalse(button.isEnabled())
+        window._use_file("/recordings/talk.wav")
+        self.assertTrue(window.file_run.isEnabled())
+        with mock.patch.object(window.transcriber, "start"):
+            window._run_file()
+        self.assertFalse(window.file_pick.isEnabled())
+        self.assertFalse(window.file_options.isEnabled())
+        self.assertFalse(window.file_progress.isHidden())
+        window._on_file_step(1, 4)
+        self.assertEqual((window.file_progress.value(), window.file_progress.maximum()), (1, 4))
+        window._on_file_finished("Hello.", None)
+        self.assertTrue(window.file_progress.isHidden())
+        for button in (window.file_run, window.file_pick, window.file_copy, window.file_save):
+            self.assertTrue(button.isEnabled())
 
     def test_stop_leaves_nothing_to_press_twice(self):
         window = self.window(cfg.Config())
@@ -1158,6 +1402,163 @@ class KdeSettings(Settings):
 
     desktop = "KDE"
     tools: ClassVar[tuple] = ("kwriteconfig6",)
+
+    def setUp(self):
+        super().setUp()
+        # Apply hands the keys to the desktop as well; nothing is written to one.
+        self.install = self.enterContext(mock.patch.object(
+            settings_ui.hotkey, "install_shortcut", return_value=(True, "")))
+        self.remove = self.enterContext(mock.patch.object(settings_ui.hotkey, "remove_shortcut"))
+        self.enterContext(mock.patch.object(settings_ui, "_JUST_INSTALLED", set()))
+
+    def shown(self, window, which):
+        """Which of a row's state, Install and clearing cross are there."""
+        state, install, clear, _now, _tick = window._shortcut_buttons[which]
+        return [not state.isHidden(), not install.isHidden(), clear.isVisible()]
+
+    def test_a_shortcut_row_offers_the_one_thing_left_to_do(self):
+        window = self.window(cfg.Config())
+        box, status, _missing = window._shortcut_rows["pause"]
+        with mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value=""):
+            box.setCurrentText("")
+            window._refresh_shortcut_status("pause")
+            self.assertEqual(self.shown(window, "pause"), [False, False, False])
+            # Typed: installing it is Apply's work.
+            box.setCurrentText("Ctrl+Alt+P")
+            window._refresh_shortcut_status("pause")
+            self.assertEqual(self.shown(window, "pause"), [False, False, True])
+            # Saved, and the desktop does not know it.
+            window.conf["pause_shortcut"] = "Ctrl+Alt+P"
+            window._refresh_shortcut_status("pause")
+            self.assertEqual(self.shown(window, "pause"), [False, True, True])
+        # Written the other way round, it is the same key.
+        with mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value="Alt+Ctrl+P"):
+            window._refresh_shortcut_status("pause")
+            self.assertEqual(self.shown(window, "pause"), [True, False, True])
+            self.assertEqual(status.text(), "")
+            state, *_others, tick = window._shortcut_buttons["pause"]
+            self.assertEqual(state.text(), "Installed")
+            self.assertFalse(tick.isHidden())
+        with mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value="Ctrl+Alt+O"):
+            window._refresh_shortcut_status("pause")
+            self.assertEqual(self.shown(window, "pause"), [False, True, True])
+            self.assertIn("Ctrl+Alt+O", status.text())
+
+    def test_a_cleared_key_does_not_read_as_installed(self):
+        window = self.window(cfg.Config())
+        box = window._shortcut_rows["toggle"][0]
+        with mock.patch.object(settings_ui.hotkey, "shortcut_status",
+                               return_value=box.currentText()):
+            window._refresh_shortcut_status("toggle")
+            self.assertEqual(self.shown(window, "toggle"), [True, False, True])
+            box.setCurrentText("")
+            window._refresh_shortcut_status("toggle")
+            self.assertEqual(self.shown(window, "toggle"), [False, False, False])
+            self.assertTrue(window._shortcut_buttons["toggle"][4].isHidden())
+
+    def test_a_selection_key_set_earlier_can_be_cleared_with_the_feature_off(self):
+        window = self.window(self.config(selection_assist_shortcut="Ctrl+Alt+S"))
+        box = window._shortcut_rows["assist"][0]
+        self.assertFalse(window.selection_assist.isChecked())
+        self.assertTrue(box.isEnabled())
+        self.assertFalse(window._shortcut_buttons["assist"][1].isEnabled())
+        window._shortcut_buttons["assist"][2].trigger()
+        self.assertEqual(box.currentText(), "")
+
+    def test_apply_installs_what_was_typed_and_takes_back_what_was_cleared(self):
+        window = self.window(self.config(pause_shortcut="Ctrl+Alt+P"))
+        told = []
+        window.shortcuts_changed.connect(lambda: told.append(True))
+        ids = settings_ui.hotkey.SHORTCUTS
+        with mock.patch.object(settings_ui.hotkey, "conflicting_shortcuts", return_value=[]), \
+                mock.patch.object(settings_ui.hotkey, "shortcut_status", side_effect=lambda which: (
+                    "Ctrl+Alt+P" if which == ids["pause"].desktop_id else "")):
+            window._shortcut_rows["cancel"][0].setCurrentText("Ctrl+Alt+X")
+            window._shortcut_buttons["pause"][2].trigger()
+            self.install.assert_not_called()
+            self.remove.assert_not_called()
+            window.apply_button.click()
+        self.assertEqual(self.install.call_args.args[0], "Ctrl+Alt+X")
+        self.assertEqual(self.install.call_args.kwargs["desktop_id"], ids["cancel"].desktop_id)
+        self.remove.assert_called_once_with(ids["pause"].desktop_id)
+        self.assertEqual((window.conf["cancel_shortcut"], window.conf["pause_shortcut"]),
+                         ("Ctrl+Alt+X", ""))
+        self.assertTrue(told)
+
+    def test_an_edit_elsewhere_leaves_the_desktops_shortcuts_alone(self):
+        window = self.window(self.config(pause_shortcut="Ctrl+Alt+P"))
+        window.audio_cues.toggle()
+        window.apply_button.click()
+        self.install.assert_not_called()
+        self.remove.assert_not_called()
+
+    def test_a_key_another_program_has_is_asked_about_and_can_be_kept_back(self):
+        window = self.window(self.config(pause_shortcut="Ctrl+Alt+P"))
+        box = window._shortcut_rows["pause"][0]
+        with mock.patch.object(settings_ui.hotkey, "conflicting_shortcuts",
+                               return_value=["Spectacle"]), \
+                mock.patch.object(QMessageBox, "question",
+                                  return_value=QMessageBox.StandardButton.No) as asked:
+            box.setCurrentText("Ctrl+Alt+S")
+            window.apply_button.click()
+        asked.assert_called_once()
+        self.install.assert_not_called()
+        self.assertEqual(window.conf["pause_shortcut"], "Ctrl+Alt+P")
+        self.assertEqual(box.currentText(), "Ctrl+Alt+P")
+
+    def test_keys_pressed_in_the_box_are_written_down(self):
+        window = self.window(cfg.Config())
+        window.show_page("shortcuts")
+        window.show()
+        box = window._shortcut_rows["pause"][0]
+        QTest.keyClick(box.lineEdit(), Qt.Key.Key_P, Qt.KeyboardModifier.ControlModifier
+                       | Qt.KeyboardModifier.AltModifier)
+        self.assertEqual(box.currentText(), "Ctrl+Alt+P")
+        # Typing works as ever.
+        box.setCurrentText("")
+        QTest.keyClicks(box.lineEdit(), "f9")
+        self.assertEqual(box.currentText(), "f9")
+
+    def test_an_installed_shortcut_says_it_waits_for_the_next_login(self):
+        window = self.window(cfg.Config())
+        box, status, _missing = window._shortcut_rows["pause"]
+        told = []
+        window.shortcuts_changed.connect(lambda: told.append(True))
+        with mock.patch.object(settings_ui, "_JUST_INSTALLED", set()), \
+                mock.patch.object(settings_ui.hotkey, "conflicting_shortcuts", return_value=[]), \
+                mock.patch.object(settings_ui.hotkey, "install_shortcut",
+                                  return_value=(True, "")), \
+                mock.patch.object(settings_ui.hotkey, "shortcut_needs_restart",
+                                  return_value=True), \
+                mock.patch.object(settings_ui.hotkey, "shortcut_status",
+                                  return_value="Ctrl+Alt+P"), \
+                mock.patch.object(QMessageBox, "information") as modal:
+            box.setCurrentText("Ctrl+Alt+P")
+            window._install_shortcut("pause")
+            self.assertEqual(window.shortcut_state("pause"), "login")
+            # What it waits for in a line, and the way round the wait where
+            # Install was; no tick yet.
+            state, install, _clear, now, tick = window._shortcut_buttons["pause"]
+            self.assertEqual((status.text(), status.objectName()),
+                             ("Works after you log in again.", "warning"))
+            self.assertEqual([part.isHidden() for part in (now, state, tick, install)],
+                             [False, True, True, True])
+            # Saved by the install itself: nothing is left for Apply.
+            self.assertFalse(window.apply_button.isEnabled())
+            self.assertEqual(told, [True])
+            applied = []
+            window.applied.connect(lambda: applied.append(True))
+            window.audio_cues.toggle()  # an edit of another page, not applied yet
+            now.click()
+            self.assertTrue(cfg.Config()["evdev_hotkey"])
+            self.assertTrue(window.evdev_enabled.isChecked())
+            self.assertEqual(applied, [True])
+            self.assertEqual((state.text(), status.text()), ("Installed", ""))
+            self.assertEqual([part.isHidden() for part in (now, state, tick)],
+                             [True, False, False])
+            self.assertEqual(window._dirty_pages, {"recording"})
+            self.assertNotEqual(cfg.Config()["audio_cues"], window.audio_cues.isChecked())
+        modal.assert_not_called()
 
     def test_the_shortcut_tab_talks_about_this_session_and_no_other(self):
         window = self.window(cfg.Config())
@@ -1690,6 +2091,16 @@ class Overlay(DikteTest):
         flags = self.overlay().windowFlags()
         self.assertTrue(flags & Qt.WindowType.WindowTransparentForInput)
 
+    def test_the_sign_that_hides_it_says_the_work_goes_on(self):
+        widget = self.overlay(dismissable=True)
+        self.addCleanup(widget.dismiss)
+        widget.show_recording(asking=True)
+        self.assertEqual(widget.toolTip(), "")
+        widget.show_busy("Asking Claude…")
+        self.assertEqual(widget.toolTip(), "Hide; the work goes on")
+        widget.show_done("Done")
+        self.assertEqual(widget.toolTip(), "")
+
     def test_the_one_that_takes_clicks_unmaps_when_dismissed(self):
         widget = self.overlay(dismissable=True)
         widget.show_busy("Asking Claude…")
@@ -1801,6 +2212,13 @@ class Overlay(DikteTest):
         levels = list(widget.levels)
         widget._tick()
         self.assertEqual(widget.levels, levels)
+        # Flat, whatever came in before the pause.
+        shots = []
+        for level in (0.0, 0.8):
+            widget.levels = [level] * len(levels)
+            shots.append(widget.grab().toImage())
+        self.assertEqual(*shots)
+        widget.levels = list(levels)
         widget.set_paused(False)
         widget._tick()
         self.assertNotEqual(widget.levels, levels)
@@ -1955,6 +2373,20 @@ class Overlay(DikteTest):
         widget = self.overlay()
         widget.show_warning("cleanup failed")
         widget.show_error("no microphone")
+
+    def test_a_failure_with_a_reason_has_a_line_for_each(self):
+        widget = self.overlay()
+        widget.show_error("no microphone")
+        plain = widget.height()
+        widget.show_error("No answer for 60 s. " * 20, title="Dictation failed",
+                          remedy="Try again from the history.")
+        self.assertEqual(widget.message, "Dictation failed")
+        self.assertGreater(widget.height(), plain)
+        self.assertLessEqual(widget.width(), overlay_module.MAX_WIDTH)
+        widget.grab()
+        # The next outcome starts over.
+        widget.show_done("Pasted")
+        self.assertEqual((widget.height(), widget.reason, widget.remedy), (plain, "", ""))
 
     def test_one_indicator_can_stack_above_another(self):
         first = self.overlay()
@@ -2274,11 +2706,13 @@ class LocalModels(DikteTest):
         mine.write_text("#!/bin/sh\n")
         mine.chmod(0o755)
         self.patch_attr(ggml.shutil, "which", lambda name: None)
-        box = self.window(self.config(local_binary=str(mine))).local_whisper
+        window = self.window(self.config(local_binary=str(mine)))
+        box = window.local_whisper
         self.assertIn("Using custom build:", box.program_label.text())
         self.assertIn(str(mine.resolve()), box.program_label.text())
         # A managed build may still be downloaded without changing this draft.
-        self.assertTrue(box.install_button.isVisibleTo(box))
+        window.local_advanced.set_expanded(True)
+        self.assertTrue(box.install_button.isVisibleTo(window.local_advanced))
 
     def test_a_model_over_a_program_set_by_hand_is_ready(self):
         # The program is there, it is just named by the settings rather than
@@ -2292,7 +2726,10 @@ class LocalModels(DikteTest):
         path.write_bytes(b"not really a model")
         box = self.window(self.config(local_binary=str(mine))).local_whisper
         box.load("ggml-small.bin")
-        self.assertIn("Ready", box.status.text())
+        # Nothing to say and nothing left to download.
+        self.assertEqual(box.status.text(), "")
+        self.assertTrue(box.download_button.isHidden())
+        self.assertFalse(box.delete_button.isHidden())
 
     def test_changing_the_publisher_changes_the_model(self):
         # The model chosen under the old publisher is not published by the new
@@ -2371,12 +2808,16 @@ class LocalModels(DikteTest):
         # theirs, and the model rather than the file deciding the order.
         self.assertEqual(rows[rows.index("medium"):],
                          ["medium",
-                          "ggml-medium-q5_0.bin  (539.0 MB, 5-bit)",
-                          "ggml-medium-q8_0.bin  (823.0 MB, 8-bit)",
+                          widgets.meta_line("Whisper Medium", "540 MB"),
+                          widgets.meta_line("Whisper Medium", "820 MB"),
                           "large-v3-turbo",
-                          "ggml-large-v3-turbo-q5_0.bin  "
-                          "(574.0 MB, 5-bit, recommended)",
-                          "ggml-large-v3-turbo.bin  (1.6 GB, 16-bit)"])
+                          widgets.meta_line("Whisper Large v3 Turbo", "570 MB",
+                                            "recommended"),
+                          widgets.meta_line("Whisper Large v3 Turbo", "1.6 GB")])
+        # The file and its bits are details, in the row's tooltip.
+        self.assertEqual(box.model.itemData(rows.index("medium") + 1,
+                                            Qt.ItemDataRole.ToolTipRole),
+                         widgets.meta_line("ggml-medium-q5_0.bin", "5-bit"))
         # A heading is not a model, and nothing can be saved from one.
         self.assertIsNone(box.model.itemData(rows.index("medium")))
 
@@ -2541,19 +2982,20 @@ class LocalModels(DikteTest):
         self.assertEqual(conf["local_llm_binary"], str(custom))
 
     def test_automatic_program_selection_is_a_draft_until_save(self):
-        conf = self.config(local_binary="/custom/a", local_llm_binary="/custom/llm")
+        # Each program's row is there while its provider is this machine.
+        conf = self.config(local_binary="/custom/a", local_llm_binary="/custom/llm",
+                           transcribe_provider="local", cleanup_provider="local")
         with mock.patch.object(ggml.shutil, "which", return_value="/system/server"), \
                 mock.patch.object(ggml, "installed_program", return_value="/managed/b"):
             window = self.window(conf)
             for box in (window.local_whisper, window.local_llm):
-                buttons = [b for b in box.findChildren(settings_ui.QPushButton)
-                           if b.text() == "Use automatic selection"]
-                self.assertEqual(len(buttons), 1)
-                self.assertFalse(buttons[0].isHidden())
-                buttons[0].click()
+                button = box.automatic_button
+                self.assertEqual(button.text(), "Use automatic selection")
+                self.assertFalse(button.isHidden())
+                button.click()
                 self.assertIn("/system/server", box.program_label.text())
                 self.assertNotIn("Downloaded:", box.program_label.text())
-                self.assertTrue(buttons[0].isHidden())
+                self.assertTrue(button.isHidden())
             self.assertEqual(conf["local_binary"], "/custom/a")
             self.assertEqual(conf["local_llm_binary"], "/custom/llm")
             with mock.patch.object(QMessageBox, "information"):
@@ -2908,8 +3350,11 @@ class LocalModels(DikteTest):
         with mock.patch.object(ggml, "accelerator", return_value="Vulkan"), \
                 mock.patch.object(ggml, "total_memory", return_value=32 << 30):
             box._show_machine()
-        self.assertIn("Vulkan", box.machine_label.text())
-        self.assertIn("32.0 GB", box.machine_label.text())
+        self.assertIn("graphics card", box.machine_label.text())
+        # What it is reached through is a detail.
+        self.assertNotIn("Vulkan", box.machine_label.text())
+        self.assertIn("Vulkan", box.machine_label.toolTip())
+        self.assertIn("32 GB", box.machine_label.text())
 
     def test_the_machine_summary_separates_selection_from_availability(self):
         identifier = "vulkan:00112233445566778899aabbccddeeff"
@@ -2918,13 +3363,13 @@ class LocalModels(DikteTest):
         )
         expected = {
             "cpu": ("Selected: Processor (CPU)",
-                    "Graphics: AMD Radeon RX 6750 XT (12.0 GB dedicated)",
-                    "Memory: 32.0 GB system"),
+                    "Graphics: AMD Radeon RX 6750 XT (12 GB dedicated)",
+                    "Memory: 32 GB system"),
             "auto": ("Selected: Automatic",
-                     "Graphics: AMD Radeon RX 6750 XT (12.0 GB dedicated)",
-                     "Memory: 32.0 GB system"),
+                     "Graphics: AMD Radeon RX 6750 XT (12 GB dedicated)",
+                     "Memory: 32 GB system"),
             identifier: ("Selected: AMD Radeon RX 6750 XT",
-                         "Memory: 12.0 GB dedicated graphics; 32.0 GB system"),
+                         "Memory: 12 GB dedicated graphics; 32 GB system"),
         }
         box = self.window(cfg.Config()).local_whisper
         with mock.patch.object(ggml, "total_memory", return_value=32 << 30):
@@ -2944,17 +3389,18 @@ class LocalModels(DikteTest):
         self.assertEqual(len(lines), 3)
         self.assertTrue(lines[0].startswith("Selected: Automatic"))
         self.assertTrue(lines[1].startswith("Graphics: AMD Radeon RX 6750 XT"))
-        self.assertTrue(lines[2].startswith("Memory: 32.0 GB system"))
+        self.assertTrue(lines[2].startswith("Memory: 32 GB system"))
 
     def test_automatic_cpu_threads_are_in_collapsed_advanced_options(self):
         conf = self.config()
         window = self.window(conf)
         self.assertEqual(window.local_threads.value(), 0)
         self.assertFalse(window.local_threads.isVisibleTo(window.local_options))
-        self.assertTrue(window.local_device.isVisibleTo(window.local_options))
+        self.assertFalse(window.local_device.isVisibleTo(window.local_options))
         self.assertTrue(window.local_preload.isVisibleTo(window.local_options))
         window.local_advanced_toggle.click()
         self.assertTrue(window.local_threads.isVisibleTo(window.local_options))
+        self.assertTrue(window.local_device.isVisibleTo(window.local_options))
         self.assertEqual(conf["local_threads"], 0)
         window.local_advanced_toggle.click()
         self.assertFalse(window.local_threads.isVisibleTo(window.local_options))
@@ -3166,7 +3612,7 @@ class LocalModels(DikteTest):
         self.assertEqual(window.local_device.currentData(), identifier)
         self.assertNotIn("unavailable", window.local_device.currentText())
         self.assertEqual(window.local_device.currentText(), "AMD Radeon RX 6750 XT")
-        self.assertIn("12.0 GB dedicated graphics",
+        self.assertIn("12 GB dedicated graphics",
                       window.local_whisper.machine_label.text())
 
     def test_an_unmapped_raw_card_is_not_reported_as_selected(self):
@@ -3225,15 +3671,15 @@ class LocalModels(DikteTest):
         backend_probe.assert_called_once_with(str(binary), (device,))
         self.assertEqual(window.local_device.currentData(), identifier)
         self.assertEqual(window.local_device.currentText(), "AMD Radeon RX 6750 XT")
-        self.assertNotIn("12.0 GB", window.local_device.currentText())
-        self.assertIn("12.0 GB dedicated graphics",
+        self.assertNotIn("12 GB", window.local_device.currentText())
+        self.assertIn("12 GB dedicated graphics",
                       window.local_whisper.machine_label.text())
 
     def test_an_integrated_gpu_is_labelled_as_shared_memory(self):
         device = hardware.GraphicsDevice(
             "Intel UHD Graphics", 8 << 30, True, "vulkan:intel", 0,
         )
-        self.assertIn("Intel UHD Graphics (8.0 GB shared)",
+        self.assertIn("Intel UHD Graphics (8 GB shared)",
                       settings_ui._graphics_device_label(device))
 
     def test_a_machine_with_no_card_is_told_it_is_on_the_processor(self):
@@ -3283,8 +3729,12 @@ class LocalModels(DikteTest):
         self.path("bin/whisper/installed.json").write_text(json.dumps(
             {"tag": "v1.9.3", "binary": str(binary)}))
         self.patch_attr(ggml.shutil, "which", lambda name: None)
-        box = self.window(cfg.Config()).local_whisper
-        self.assertTrue(box.install_button.isVisibleTo(box))
+        window = self.window(cfg.Config())
+        box = window.local_whisper
+        # A thing that works is under Advanced, not among the choices.
+        self.assertFalse(box.install_button.isVisibleTo(window))
+        window.local_advanced.set_expanded(True)
+        self.assertTrue(box.install_button.isVisibleTo(window.local_advanced))
         self.assertEqual(box.install_button.text(), t("Download again"))
 
     def test_a_system_copy_is_not_offered_for_download(self):
@@ -3363,42 +3813,260 @@ class Round6(Settings):
     """Layout that holds when a part of a page changes, and controls a
     keyboard can reach."""
 
+    def test_the_other_models_follow_the_form(self):
+        window = self.window(self.config(cleanup_enabled=True, cleanup_provider="openrouter",
+                                         cleanup_model="google/gemini-3.5-flash-lite"))
+        self.assertEqual(window._models_used["cleanup"].full,
+                         "Gemini 3.5 Flash Lite  \u00b7  OpenRouter")
+        window.cleanup_model.setCurrentText("openai/gpt-6-mini")
+        self.assertEqual(window._models_used["cleanup"].full, "GPT-6 Mini  \u00b7  OpenRouter")
+        window.cleanup_enabled.setChecked(False)
+        self.assertEqual(window._models_used["cleanup"].full, "Off")
+
+    def test_change_opens_the_page_the_model_is_chosen_on(self):
+        window = self.window(self.config())
+        links = {link.accessibleName(): link for link in
+                 window.models_used.findChildren(settings_ui.QPushButton)}
+        for name, page in (("Cleanup", "editing"), ("Minutes", "meeting"),
+                           ("Assistant", "assistant")):
+            window.show_page("api")
+            links[f"Change: {name}"].click()
+            self.assertEqual(window.current_page(), page)
+
+    def test_a_transcript_saved_elsewhere_names_that_folder(self):
+        window = self.window(self.config())
+        window.file_result_source = str(self.path("Podcast") / "episode.m4a")
+        window.file_output.setPlainText("Hello")
+        other = self.path("Notes")
+        other.mkdir()
+        with mock.patch.object(settings_ui.QFileDialog, "getSaveFileName",
+                               return_value=(str(other / "episode.txt"), "")):
+            window._save_transcript()
+        self.assertEqual(window.file_saved.text(), "Saved in Notes.")
+
+    def test_written_files_are_said_with_their_folder(self):
+        window = self.window(self.config())
+        folder = self.path("Podcast")
+        folder.mkdir()
+        window._use_file(str(folder / "episode.m4a"))
+        with mock.patch.object(window.transcriber, "start"):
+            window._run_file()
+        self.assertEqual(window.file_run.objectName(), "primary")
+        window._on_file_progress("Saved: episode.txt, episode.srt")
+        window._on_file_finished("Hello", [(0.0, 1.0, "Hello")])
+        self.assertEqual(window.file_saved.text(), "The text was saved next to the file.")
+        self.assertIn("Podcast", window.file_saved.toolTip())
+        self.assertIn("episode.srt", window.file_saved.toolTip())
+        self.assertFalse(window.file_saved.isHidden())
+        # Transcribing it once more is no longer what the page is about.
+        self.assertNotEqual(window.file_run.objectName(), "primary")
+        self.assertTrue(window.file_save_txt.isEnabled())
+        self.assertTrue(window.file_save_srt.isEnabled())
+        with mock.patch.object(settings_ui.QDesktopServices, "openUrl") as opened:
+            window.file_saved.findChild(settings_ui.QPushButton).click()
+        # Qt writes a path with "/" on Windows too.
+        self.assertEqual(os.path.normpath(opened.call_args.args[0].toLocalFile()), str(folder))
+
+    def test_a_new_run_starts_without_the_last_ones_notice(self):
+        window = self.window(self.config())
+        window._use_file("/nowhere/episode.m4a")
+        window.file_failed("The server is busy")
+        self.assertFalse(window.file_error.isHidden())
+        with mock.patch.object(window.transcriber, "start"):
+            window._run_file()
+        self.assertTrue(window.file_error.isHidden())
+        # Text without subtitles is saved, and says that they are missing.
+        window._on_file_progress(
+            "Saved: episode.txt No timestamped lines to turn into subtitles.")
+        self.assertIn("next to the file", window.file_saved.text())
+        self.assertIn("No timestamped lines", window.file_saved.text())
+
+    def test_a_part_that_was_not_written_is_not_called_saved(self):
+        window = self.window(self.config())
+        window._file_source = "/nowhere/episode.m4a"
+        window._on_file_progress("Saved: episode.txt. Could not autosave .srt: disk full")
+        self.assertTrue(window.file_saved.isHidden())
+        self.assertIn("disk full", window.file_status.text())
+
     def test_a_status_line_that_shows_itself_stays_in_its_form(self):
         """A spanning row that started out empty is not pinned hidden: once
         it has something to say it is laid out in its row, not drawn loose
         over the card's border."""
         window = self.window(self.config(assistant_provider="claude"))
-        form = window.assistant_how_form
-        row, _role = form.getWidgetPosition(window.assistant_found)
-        self.assertTrue(window.assistant_found.text())
-        self.assertTrue(form.isRowVisible(row))
+        found = window.assistant_found
+        self.assertTrue(found.text())
+        self.assertFalse(found.isHidden())
+        with mock.patch.object(settings_ui.shutil, "which", return_value="/usr/bin/claude"):
+            window._refresh_assistant_status()
+        self.assertEqual(found.text(), "Claude Code is installed.")
+        self.assertFalse(found.sign.isHidden())
+        self.assertEqual(found.line.toolTip(), "/usr/bin/claude")
+        # Right under the box it is about, in the same column.
+        self.assertIs(found.parentWidget(), window.assistant_provider.parentWidget())
         window._select_data(window.assistant_provider, "openrouter")
-        self.assertFalse(form.isRowVisible(row))
+        self.assertTrue(found.isHidden())
         # A chat provider's "runs no commands here" is its tooltip, not a line.
         self.assertIn("no local command execution", window.assistant_provider.toolTip())
 
-    def test_one_label_column_per_page(self):
+    def test_a_key_waiting_for_install_is_not_an_edit(self):
+        """A combination that is saved and only missing from the desktop is
+        Install's to finish: Apply has nothing to say about it."""
+        window = self.window(self.config(pause_shortcut="Ctrl+Alt+P"))
+        box = window._shortcut_rows["pause"][0]
+        with mock.patch.object(settings_ui.hotkey, "installs_shortcuts", return_value=True), \
+                mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value=""):
+            window._refresh_shortcut_status("pause")
+            self.assertEqual(window._shortcut_rows["pause"][1].objectName(), "warning")
+            self.assertFalse(window.apply_button.isEnabled())
+            window.audio_cues.toggle()
+            self.assertTrue(window.apply_button.isEnabled())
+            window.audio_cues.toggle()
+            self.assertFalse(window.apply_button.isEnabled())
+            # A new one is an edit like any other.
+            box.setCurrentText("Ctrl+Alt+O")
+            self.assertTrue(window.apply_button.isEnabled())
+
+    def test_a_key_taken_away_is_an_edit(self):
+        window = self.window(self.config(shortcut="Ctrl+Space"))
+        with mock.patch.object(settings_ui.hotkey, "installs_shortcuts", return_value=True), \
+                mock.patch.object(settings_ui.hotkey, "shortcut_status", return_value=""):
+            window._shortcut_rows["toggle"][0].setCurrentText("")
+            self.assertTrue(window.apply_button.isEnabled())
+
+    def test_every_page_name_fits_the_sidebar(self):
+        for language in ("en", "tr"):
+            with self.subTest(language=language):
+                window = self.window(self.config(language=language))
+                window.resize(940, 700)
+                window.show()
+                for _ in range(3):
+                    _app.processEvents()
+                self.assertLessEqual(window.nav.sizeHintForColumn(0),
+                                     window.nav.viewport().width())
+                window.close()
+
+    def test_one_label_column_for_every_page(self):
         window = self.window(self.config())
-        page = window.tabs.widget(window.page_index["general"]).widget()
-        widths = {label.width() if label.isVisible() else label.minimumWidth()
-                  for form in page.findChildren(settings_ui.QFormLayout)
+        widths = {label.minimumWidth()
+                  for name in window.page_index
+                  for form in window.tabs.widget(window.page_index[name]).widget().findChildren(
+                      settings_ui.QFormLayout)
                   for row in range(form.rowCount())
                   for item in [form.itemAt(row, settings_ui.QFormLayout.ItemRole.LabelRole)]
                   if item is not None and isinstance(item.widget(), settings_ui.QLabel)
                   for label in [item.widget()]}
         self.assertEqual(len(widths), 1)
 
-    def test_numbers_and_short_choices_share_one_width(self):
+    def test_every_field_ends_at_one_edge_but_the_numbers(self):
         window = self.window(self.config())
-        self.assertEqual(window.max_seconds.width(), widgets.SELECT_WIDTH)
-        self.assertEqual(window.max_seconds.width(), window.theme_choice.width())
+        window.resize(820, 800)
+        window.show()
 
-    def test_the_assistant_page_links_to_shortcuts_once(self):
+        def right(box):
+            return box.mapTo(window, box.rect().topRight()).x()
+        for page, boxes in (("general", (window.ui_language, window.theme_choice)),
+                            ("recording", (window.mic, window.language, window.corner))):
+            window.show_page(page)
+            for _ in range(5):
+                _app.processEvents()
+            self.assertEqual(len({right(box) for box in boxes}), 1)
+        numbers = {box.width() for box in window.tabs.findChildren(QSpinBox)}
+        self.assertEqual(len(numbers), 1)
+        self.assertLess(numbers.pop(), window.mic.width())
+
+    def test_the_shortcut_boxes_end_at_one_edge(self):
+        window = self.window(self.config(pause_shortcut="Ctrl+Alt+P"))
+        window.resize(720, 640)
+        window.show_page("shortcuts")
+        window.show()
+        for _ in range(5):
+            _app.processEvents()
+        self.assertEqual(len({box.mapTo(window, box.rect().topRight()).x()
+                              for box, _status, _missing in window._shortcut_rows.values()}), 1)
+
+    def test_opening_the_window_wide_leaves_the_instructions_folded(self):
         window = self.window(self.config())
+        window.resize(1440, 900)
+        window.show_page("editing")
+        window.show()
+        for _ in range(5):
+            _app.processEvents()
+        disclosure = window.prompt_stack.currentWidget().disclosure
+        self.assertFalse(disclosure.expanded())
+        disclosure.set_expanded(True)
+        for width in (820, 1440):
+            window.resize(width, 900)
+            for _ in range(5):
+                _app.processEvents()
+            self.assertTrue(disclosure.expanded())
+
+    def test_the_models_on_this_computer_stand_beside_speech_to_text(self):
+        window = self.window(self.config(transcribe_provider="openrouter",
+                                         cleanup_provider="openrouter"))
+        self.assertEqual(len(window._model_columns.rows), 1)
+        window._select_data(window.transcribe_provider, "local")
+        self.assertEqual(window._model_columns.rows[0], (window._stt_box, window.local_box))
+        self.assertFalse(window.local_box.isHidden())
+        window._select_data(window.transcribe_provider, "openrouter")
+        self.assertEqual(len(window._model_columns.rows), 1)
+        self.assertTrue(window.local_box.isHidden())
+
+    def test_the_model_list_is_fetched_from_either_page_that_uses_it(self):
+        window = self.window(self.config(openrouter_api_key="sk-or-test"))
+        for button, line, other in (
+                (window.meeting_refresh, window.meeting_models_label, window.models_label),
+                (window.refresh_models, window.models_label, window.meeting_models_label)):
+            line.set()
+            other.set()
+            with mock.patch.object(settings_ui.SettingsWindow, "_load_models",
+                                   REAL_LOAD_MODELS), \
+                    mock.patch.object(settings_ui.threading, "Thread"):
+                button.click()
+            self.assertFalse(window.refresh_models.isEnabled())
+            self.assertFalse(window.meeting_refresh.isEnabled())
+            window._on_models_loaded(["a/one", "b/two"], "")
+            self.assertTrue(button.isEnabled())
+            # What came of it is said beside the button that asked.
+            self.assertIn("2", line.text())
+            self.assertEqual(other.text(), "")
+        self.assertGreaterEqual(window.meeting_model.findText("b/two"), 0)
+        window._select_data(window.meeting_provider, "claude")
+        self.assertTrue(window.meeting_refresh.isHidden()
+                        or window.meeting_model_row.isHidden())
+
+    def test_the_graphics_card_is_under_advanced_for_both_local_models(self):
+        window = self.window(self.config(transcribe_provider="local", cleanup_provider="local"))
+        for disclosure, option in ((window.local_advanced, window.local_device),
+                                   (window.cleanup_advanced, window.local_llm_gpu)):
+            self.assertTrue(disclosure.content.isAncestorOf(option))
+            self.assertTrue(option.isVisibleTo(disclosure.content))
+        window._select_data(window.cleanup_provider, "openrouter")
+        self.assertFalse(window.local_llm_gpu.isVisibleTo(window.cleanup_advanced.content))
+
+    def test_the_unsaved_line_is_whole_beside_the_buttons_of_a_small_window(self):
+        window = self.window(self.config())
+        window.resize(720, 640)
+        window.show()
+        i18n.set_language("tr")
+        self.addCleanup(i18n.set_language, "en")
+        window.audio_cues.toggle()
+        for _ in range(5):
+            _app.processEvents()
+        label = window.dirty_label
+        self.assertEqual(label.text(), "Kaydedilmemiş değişiklik var")
+        self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+        longest = max(label.text().split(), key=len)
+        self.assertGreaterEqual(label.width(), label.fontMetrics().horizontalAdvance(longest))
+
+    def test_a_link_to_shortcuts_says_whether_a_key_is_set(self):
+        """One link for each of its two keys, in the same words everywhere."""
+        window = self.window(self.config(assistant_shortcut="Ctrl+Alt+A"))
         page = window.tabs.widget(window.page_index["assistant"])
-        links = [button for button in page.findChildren(settings_ui.QPushButton)
-                 if button.text() == "Change in Shortcuts"]
-        self.assertEqual(len(links), 1)
+        links = {button.text() for button in page.findChildren(settings_ui.QPushButton)
+                 if button.toolTip() == "Opens the Shortcuts page."}
+        self.assertEqual(links, {"Change", "Assign shortcut"})
+        window._shortcut_rows["ask"][0].setCurrentText("")
+        self.assertEqual(window._shortcut_summaries["ask"].link.text(), "Assign shortcut")
 
     def test_the_info_button_is_reachable_and_opens_on_enter(self):
         window = self.window(self.config())
@@ -3450,18 +4118,53 @@ class Round6(Settings):
         editor._entries.append(dictionary.entry("teo", "Teo", dictionary.MANUAL))
         editor._show()
         item = editor.list.item(0)
-        self.assertEqual(item.data(widgets.META_ROLE), "teo → Teo")
+        self.assertEqual((item.data(widgets.BODY_ROLE), item.data(widgets.META_ROLE)),
+                         ("Teo", "teo"))
+        self.assertEqual(item.toolTip(), "teo → Teo")
+        self.assertFalse(editor.heads.isHidden())
         self.assertIsNone(item.data(widgets.LETTER_ROLE))
         delegate = editor.list.itemDelegate()
         self.assertFalse(delegate.badges)
         self.assertLessEqual(editor.list.sizeHintForRow(0), 44)
-        for index in range(12):
+        edge, row = 2 * editor.list.frameWidth(), editor.list.sizeHintForRow(0)
+        for index in range(9):
             editor._entries.append(dictionary.entry(f"w{index}", "", dictionary.MANUAL))
         editor._show()
         editor._fit()
-        five = editor.list.height()
-        editor.set_max_rows(12)
-        self.assertGreater(editor.list.height(), five)
+        # As tall as its rows, and past ten of them half a row more.
+        self.assertEqual(editor.list.count(), editor.MAX_ROWS)
+        self.assertEqual(editor.list.height(), edge + 10 * row)
+        for index in range(9, 15):
+            editor._entries.append(dictionary.entry(f"w{index}", "", dictionary.MANUAL))
+        editor._show()
+        editor._fit()
+        self.assertEqual(editor.list.height(), edge + 10 * row + row // 2)
+
+    def test_the_dictionary_grows_with_the_window(self):
+        from dikte import dictionary
+        editor = profiles_ui.DictionaryEditor()
+        editor.load(self.config())
+        editor._entries = [dictionary.entry(f"w{index}", "", dictionary.MANUAL)
+                           for index in range(30)]
+        editor._show()
+        area = QScrollArea()
+        self.addCleanup(area.deleteLater)
+        area.setWidgetResizable(True)
+        area.setWidget(editor)
+        area.resize(700, 300)
+        area.show()
+        heights = []
+        for height in (300, 600, 1400):
+            area.resize(700, height)
+            for _ in range(5):
+                QApplication.processEvents()
+            heights.append(editor.list.height())
+        row, edge = editor.list.sizeHintForRow(0), 2 * editor.list.frameWidth()
+        self.assertEqual(heights[0], edge + 5 * row + row // 2)
+        self.assertEqual(heights[2], edge + 10 * row + row // 2)
+        self.assertTrue(heights[0] < heights[1] <= heights[2])
+        # The last row half in sight lies under the fade.
+        self.assertTrue(editor.fades.edges[1].isVisible())
 
     def test_the_entry_dialog_puts_cancel_before_save(self):
         dialog = profiles_ui.EntryDialog(None, "teo", "Teo")
@@ -3471,6 +4174,122 @@ class Round6(Settings):
                    if row.itemAt(i).widget() is not None]
         self.assertEqual(buttons[-2:], [dialog.cancel_button, dialog.save_button])
         self.assertEqual(dialog.save_button.objectName(), "primary")
+
+    def test_the_entry_dialog_uses_the_words_of_the_list(self):
+        def dialog(*record):
+            made = profiles_ui.EntryDialog(None, *record)
+            self.addCleanup(made.deleteLater)
+            return made
+        # The word as it should be written first, then what is heard for it.
+        edited = dialog("klod kod", "Claude Code")
+        self.assertEqual((edited.word.text(), edited.heard.text()), ("Claude Code", "klod kod"))
+        self.assertEqual(edited.record(), ("klod kod", "Claude Code"))
+        edited.heard.setText("klot kod")
+        self.assertEqual(edited.record(), ("klot kod", "Claude Code"))
+        edited.heard.clear()
+        self.assertEqual(edited.record(), ("Claude Code", ""))
+        plain = dialog("Kubernetes", "")
+        self.assertEqual((plain.word.text(), plain.heard.text()), ("Kubernetes", ""))
+        # Opened and saved, a record stays exactly as it was stored.
+        self.assertEqual(dialog("PR", "PR").record(), ("PR", "PR"))
+        blank = dialog()
+        blank.word.setText("  ")
+        blank.heard.setText("klod")
+        self.assertEqual(blank.record(), ("klod", ""))
+
+    def test_a_length_of_time_is_said_in_minutes(self):
+        box = widgets.DurationBox()
+        self.addCleanup(box.deleteLater)
+        box.setRange(10, 3600)
+        for seconds, words in ((300, "5 min"), (90, "1 min 30 s"), (45, "45 s")):
+            box.setValue(seconds)
+            self.assertEqual(box.text(), words)
+            self.assertEqual(box.valueFromText(words), seconds)
+        for start, steps, end in ((300, 1, 360), (300, -1, 240), (90, 1, 120), (90, -1, 60),
+                                  (60, -1, 45), (45, 1, 60), (15, -1, 10), (3600, 1, 3600)):
+            box.setValue(start)
+            box.stepBy(steps)
+            self.assertEqual(box.value(), end, (start, steps))
+        # A bare number is minutes, as the box shows it; more than fits waits.
+        self.assertEqual(box.valueFromText("7"), 420)
+        acceptable = QValidator.State.Acceptable
+        self.assertEqual(box.validate("7", 1)[0], acceptable)
+        for unfinished in ("", "400", "5 x"):
+            self.assertNotEqual(box.validate(unfinished, 0)[0], acceptable)
+        i18n.set_language("tr")
+        self.addCleanup(i18n.set_language, "en")
+        box.setValue(90)
+        self.assertEqual(box.text(), "1 dk 30 sn")
+        self.assertEqual(box.valueFromText("2 dk 5 sn"), 125)
+        self.assertEqual(box.valueFromText("1 dk 30"), 90)
+        self.assertEqual(box.valueFromText("1,5 dakika"), 90)
+
+    def test_a_length_of_time_typed_another_way_is_read_as_meant(self):
+        box = widgets.DurationBox()
+        self.addCleanup(box.deleteLater)
+        box.setRange(10, 3600)
+        box.setValue(300)
+        for typed, seconds in (("1 min 30", 90), ("1.5", 90), ("1.5 min", 90), ("0.5", 30),
+                               ("2 minutes", 120), ("30 sec", 30), ("5 30", 330)):
+            self.assertEqual(box.validate(typed, 0)[0], QValidator.State.Acceptable, typed)
+            self.assertEqual(box.valueFromText(typed), seconds, typed)
+        for typed in ("1 min 2 min", "30 s 1 min", "1 min 30 s 5", "9" * 5000):
+            self.assertEqual(box.validate(typed, 0)[0], QValidator.State.Intermediate, typed[:20])
+            self.assertEqual(box.valueFromText(typed), 300, typed[:20])
+
+    def test_a_length_that_cannot_be_read_leaves_the_one_before(self):
+        box = widgets.DurationBox()
+        self.addCleanup(box.deleteLater)
+        box.setRange(15, 3600)
+        def type_in(words):
+            """A key at a time; QTest has no key for a Turkish capital."""
+            box.lineEdit().selectAll()
+            for letter in words:
+                box.lineEdit().insert(letter)
+
+        for typed, seconds in (("30 SAN\u0130YE", 30), ("2 DAK\u0130KA", 120), ("45 sc", 300),
+                               ("1:30", 300), ("words", 300), ("90", 3600), ("5 s", 15),
+                               ("7", 420)):
+            with self.subTest(typed=typed):
+                box.setValue(300)
+                type_in(typed)
+                box.interpretText()
+                self.assertEqual(box.value(), seconds)
+                self.assertEqual(box.text(), box.textFromValue(seconds))
+        # An arrow goes on from what is typed, not from its first digits.
+        for typed, seconds in (("30 x", 360), ("90", 3600), ("7", 480)):
+            box.setValue(300)
+            type_in(typed)
+            box.stepBy(1)
+            self.assertEqual(box.value(), seconds, typed)
+        box.setValue(300)
+        # The same by leaving the field with Enter, twice in a row.
+        for typed, seconds in (("8", 480), ("8 x", 480)):
+            type_in(typed)
+            QTest.keyClick(box, Qt.Key.Key_Return)
+            self.assertEqual(box.value(), seconds, typed)
+
+    def test_text_from_elsewhere_is_never_markup_in_a_tooltip(self):
+        name = '<img src="//host/x.png">talk.m4a'
+        notice = widgets.Notice("Saved.", name)
+        chip = widgets.Chip("x", name)
+        file = widgets.FileName(name)
+        for part in (notice, notice.label, chip, file):
+            self.addCleanup(part.deleteLater)
+            self.assertNotIn("<img", part.toolTip())
+            self.assertIn("&lt;img", part.toolTip())
+        self.assertEqual(widgets.plain_tip("a & b\nc"), "a & b\nc")
+        self.assertEqual(widgets.plain_tip(None), "")
+
+    def test_a_stack_of_sections_is_never_a_window_of_its_own(self):
+        parts = [settings_ui.QLabel(word) for word in ("one", "two", "three")]
+        columns = widgets.Columns([(parts[0], parts[1:])])
+        self.addCleanup(columns.deleteLater)
+        for stack in columns._stacks:
+            self.assertIs(stack.parentWidget(), columns)
+        for wide in (True, False, True):
+            columns._arrange(wide)
+        self.assertEqual(columns._stacks[0].layout().count(), 2)
 
     def test_a_long_file_name_keeps_its_extension(self):
         name = widgets.FileName("a-very-long-interview-recording-name-03.m4a")
@@ -3489,6 +4308,248 @@ class Round6(Settings):
         self.assertIn("QLabel#section { font-weight: 600; font-size: 16pt; }", large)
         self.assertIn("QLabel#meta { color", large)
         self.assertNotIn("{+", small)
+
+    def test_a_page_is_one_column_and_the_footer_ends_where_it_does(self):
+        window = self.window(self.config())
+        window.show()
+        for width in (940, 1440):
+            window.resize(width, 740)
+            for page, *_ in settings_ui.PAGES:
+                window.show_page(page)
+                for _ in range(5):
+                    _app.processEvents()
+                body = window.tabs.currentWidget().widget()
+                margins = body.layout().contentsMargins()
+                inside = body.rect().marginsRemoved(margins)
+                with self.subTest(page=page, width=width):
+                    self.assertLessEqual(inside.width(), 760)
+                    left = body.mapTo(window, inside.topLeft()).x()
+                    right = body.mapTo(window, inside.topRight()).x()
+                    button = window.apply_button
+                    self.assertAlmostEqual(
+                        button.mapTo(window, button.rect().topRight()).x(), right, delta=1)
+                    bar = window.footer_bar.parentWidget()
+                    words = window.footer_bar.contentsRect().left() + bar.mapTo(
+                        window, bar.rect().topLeft()).x()
+                    self.assertAlmostEqual(words, left, delta=1)
+
+    def test_change_leads_to_the_model_box_of_that_job(self):
+        window = self.window(self.config(cleanup_enabled=True, cleanup_provider="openrouter",
+                                         assistant_provider="claude"))
+        window.show()
+        self.assertIs(window._model_boxes["cleanup"], window.cleanup_model)
+        models = window.tabs.widget(window.page_index["api"])
+        changes = [button for button in models.findChildren(settings_ui.QPushButton)
+                   if button.text() == "Change"]
+        jobs = ("cleanup", "minutes", "assistant")
+        self.assertEqual(len(changes), len(jobs))
+        for button, job, page in zip(changes, jobs, ("editing", "meeting", "assistant")):
+            with self.subTest(job=job):
+                button.click()
+                _app.processEvents()
+                self.assertEqual(window.current_page(), page)
+                self.assertTrue(window._model_boxes[job].isVisible())
+                self.assertIs(window.focusWidget(), window._model_boxes[job])
+        window.cleanup_enabled.setChecked(False)
+        self.assertIs(window._model_boxes["cleanup"], window.cleanup_enabled)
+
+    def test_a_key_is_tested_only_when_there_is_one(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("OPENAI_API_KEY", None)
+            window = self.window(self.config(openai_api_key=""))
+            button = window._testers["openai"][0]
+            self.assertFalse(button.isEnabled())
+            window._key_fields["openai"].setText("typed")
+            self.assertTrue(button.isEnabled())
+            window._testing.add("openai")
+            window._sync_test("openai")
+            self.assertFalse(button.isEnabled())
+            window._key_fields["openai"].clear()
+            window._on_test_done("openai", True, "fine")
+            self.assertFalse(button.isEnabled())
+            os.environ["OPENAI_API_KEY"] = "from the environment"
+            window._sync_test("openai")
+            self.assertTrue(button.isEnabled())
+
+    def test_the_place_of_the_test_leads_to_a_key_while_there_is_none(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("OPENAI_API_KEY", None)
+            window = self.window(self.config(openai_api_key=""))
+            test, get = window._testers["openai"][0], window._key_links["openai"]
+            self.assertEqual((test.isHidden(), get.isHidden()), (True, False))
+            with mock.patch.object(settings_ui.QDesktopServices, "openUrl") as opened:
+                get.click()
+            self.assertEqual(opened.call_args[0][0].toString(), settings_ui.KEY_PAGES["openai"])
+            window._key_fields["openai"].setText("typed")
+            self.assertEqual((test.isHidden(), get.isHidden()), (False, True))
+
+    def test_an_assistant_without_limits_says_so_only_while_chosen(self):
+        window = self.window(self.config())
+        for box in (window.assistant_permission, window.assistant_codex_sandbox):
+            line = box.parentWidget().findChild(widgets.StatusLine)
+            free = next(value for value in settings_ui.UNRESTRICTED if box.findData(value) >= 0)
+            box.setCurrentIndex(box.findData(free))
+            self.assertEqual(box.currentText(), "Unrestricted access")
+            self.assertIn("without asking", line.text())
+            box.setCurrentIndex(1 if box.currentIndex() != 1 else 0)
+            self.assertEqual(line.text(), "")
+
+
+class SearchMarks(DikteTest):
+    def test_a_search_finds_what_it_marks(self):
+        for needle, text, words in (
+                ("istanbul", "Yarın İSTANBUL'da", ["İSTANBUL"]),
+                ("ISPARTA", "ısparta gülü", ["ısparta"]),
+                ("an", "Ankara'dan", ["An", "an"]),
+                ("fatura", "Selam", []), ("", "Selam", [])):
+            with self.subTest(needle=needle):
+                self.assertEqual([text[a:b] for a, b in widgets.found(needle, text)], words)
+
+
+class Words(DikteTest):
+    """How a model, a length and a time are said."""
+
+    def test_a_hosted_model_is_called_by_its_name(self):
+        for model, name in (("google/gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite"),
+                            ("openai/whisper-1", "Whisper 1"), ("sonnet", "Claude Sonnet"),
+                            ("gpt-4o-transcribe", "GPT-4o Transcribe"),
+                            ("whisper-large-v3-turbo", "Whisper Large v3 Turbo"),
+                            ("Codex's own default", "Codex's own default"), ("", ""), (None, "")):
+            with self.subTest(model=model):
+                self.assertEqual(widgets.model_label(model), name)
+
+    def test_a_length_is_written_one_way_everywhere(self):
+        self.assertEqual([widgets.clock(seconds) for seconds in (0, 12, 65, 754, 3723)],
+                         ["0:00", "0:12", "1:05", "12:34", "1:02:03"])
+
+    def test_an_older_time_keeps_its_clock(self):
+        now = datetime.datetime(2026, 11, 12, 11, 0)
+        for stamp, words in (("2026-11-12 10:44:00", "10:44"),
+                             ("2026-11-11 14:32:00", "Yesterday 14:32"),
+                             ("2026-11-03 14:32:00", "3 Nov 14:32"),
+                             ("2025-11-03 14:32:00", "3 Nov 2025 14:32"), ("soon", "soon")):
+            with self.subTest(stamp=stamp):
+                self.assertEqual(widgets.short_time(stamp, now), words)
+        self.assertEqual(widgets.day_time("2026-11-12 10:44:00", now), "Today 10:44")
+
+
+class ThemeIcons(DikteTest):
+    def test_the_arrows_and_the_tick_are_drawn_in_each_themes_colours(self):
+        for name in theme.PALETTES:
+            colors, sheet = theme.palette(name), theme.stylesheet(name, 10)
+            for icon, role in (("chevron-down", "muted"), ("chevron-up", "muted"),
+                               ("check", "accent_text"), ("tick", "text"),
+                               ("chevron-down-off", "disabled_text")):
+                with self.subTest(theme=name, icon=icon):
+                    path = re.search(rf'url\("([^"]*/{icon}[^"/]*\.svg)"\)', sheet).group(1)
+                    with open(path, encoding="utf-8") as file:
+                        self.assertIn(colors[role].lower(), file.read().lower())
+
+
+class FieldParts(DikteTest):
+    def shown(self, widget, width, height=60):
+        self.addCleanup(widget.deleteLater)
+        widget.resize(width, height)
+        widget.show()
+        self.addCleanup(widget.hide)
+        for _ in range(5):
+            QApplication.processEvents()
+        return widget
+
+    def test_buttons_go_under_a_field_they_would_squeeze(self):
+        field, add, read = QLineEdit(), QPushButton("Add"), QPushButton("From tab")
+        row = self.shown(widgets.FieldRow(field, add, read), 600)
+        self.assertFalse(row.under())
+        self.assertEqual(add.geometry().center().y() // 4, field.geometry().center().y() // 4)
+        row.resize(260, 90)
+        for _ in range(5):
+            QApplication.processEvents()
+        self.assertTrue(row.under())
+        self.assertGreater(add.y(), field.geometry().bottom())
+        self.assertGreater(field.width(), 240)
+
+    def test_the_cross_in_a_search_box_is_there_while_it_can_clear_something(self):
+        field = QLineEdit()
+        self.addCleanup(field.deleteLater)
+        cross = widgets.clearable(field, "Clear search")
+        self.assertFalse(cross.isVisible())
+        field.setText("words")
+        self.assertTrue(cross.isVisible())
+        cross.trigger()
+        self.assertEqual(field.text(), "")
+        self.assertFalse(cross.isVisible())
+
+    def test_a_tall_drop_zone_centres_what_it_holds(self):
+        button = QPushButton("Choose file")
+        zone = self.shown(widgets.DropZone("Drop a file here", button), 300, 500)
+        zone.set_tall(True)
+        for _ in range(5):
+            QApplication.processEvents()
+        self.assertGreater(button.y(), zone.title.geometry().bottom())
+        for part in (zone.badge, button):
+            self.assertAlmostEqual(part.geometry().center().x(), zone.rect().center().x(), delta=1)
+        # A target of one size, not one that swallows the column.
+        self.assertEqual(zone.height(), zone.TALL)
+        # With a file in it, one row: the badge, the name and the button.
+        zone.set_loaded(True)
+        for _ in range(5):
+            QApplication.processEvents()
+        self.assertLess(zone.sizeHint().height(), 80)
+        self.assertAlmostEqual(button.geometry().center().y(),
+                               zone.badge.geometry().center().y(), delta=2)
+        self.assertGreater(button.x(), zone.title.geometry().right())
+        zone.set_loaded(False)
+        self.assertEqual(zone.minimumHeight(), zone.TALL)
+        zone.set_tall(False)
+        self.assertEqual(zone.minimumHeight(), 0)
+        self.assertLessEqual(zone.maximumHeight(), 180)
+
+
+    def test_a_page_keeps_its_width_when_the_scroll_bar_comes(self):
+        inside = QWidget()
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setWidget(inside)
+        theme.apply(area)
+        widgets.SteadyBar(area)
+        self.shown(area, 400, 300)
+        widths = []
+        for height in (100, 900, 100):
+            inside.setMinimumHeight(height)
+            for _ in range(5):
+                QApplication.processEvents()
+            self.assertEqual(area.verticalScrollBar().isVisible(), height > 300)
+            widths.append(inside.width())
+        self.assertEqual(widths, widths[:1] * 3)
+
+    def test_a_paused_meter_is_flat_whatever_came_before(self):
+        meter = self.shown(widgets.LevelMeter(), 300, 26)
+        shots = {}
+        for role in ("rec", "warn"):
+            meter.set_role(role)
+            shots[role] = []
+            for level in (0.0, 0.8):
+                meter.set_levels([level] * 22)
+                shots[role].append(meter.grab().toImage())
+        self.assertNotEqual(*shots["rec"])
+        self.assertEqual(*shots["warn"])
+
+    def test_a_model_box_shows_the_name_and_keeps_the_id(self):
+        box = QComboBox()
+        box.setEditable(True)
+        box.addItems(["google/gemini-3.5-flash-lite", "my-own"])
+        names = widgets.ModelNames(box)
+        self.shown(box, 300)
+        self.assertEqual(names.name(), "Gemini 3.5 Flash Lite")
+        self.assertEqual(box.currentText(), "google/gemini-3.5-flash-lite")
+        # Typing works on what is sent.
+        QTest.keyClick(box.lineEdit(), Qt.Key.Key_End)
+        self.assertEqual(names.name(), "")
+        QTest.keyClicks(box.lineEdit(), "-2")
+        self.assertEqual(box.currentText(), "google/gemini-3.5-flash-lite-2")
+        box.setCurrentIndex(0)
+        box.activated.emit(0)
+        self.assertEqual(names.name(), "Gemini 3.5 Flash Lite")
 
 
 class ColumnsGrid(DikteTest):
@@ -3528,6 +4589,66 @@ class ColumnsGrid(DikteTest):
         tops = [box.y() for box in (a, c, b, d)]
         self.assertEqual(tops, sorted(tops))
         self.assertEqual(len({box.x() for box in (a, b, c, d)}), 1)
+
+    def test_the_sections_can_be_paired_another_way(self):
+        a, b, c = self.sections(4, 1, 1)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        self.addCleanup(area.deleteLater)
+        columns = widgets.Columns([(a, [b, c])])
+        area.setWidget(columns)
+        area.resize(1200, 900)
+        area.show()
+        self.addCleanup(area.hide)
+
+        def left_top(box):
+            for _ in range(5):
+                QApplication.processEvents()
+            spot = box.mapTo(columns, QPoint(0, 0))
+            return spot.x(), spot.y()
+        self.assertEqual(left_top(b)[0], left_top(c)[0])
+        columns.set_rows([(a, b), (c,)])
+        self.assertTrue(columns.wide)
+        self.assertEqual(left_top(a)[1], left_top(b)[1])
+        self.assertEqual(left_top(c)[0], left_top(a)[0])
+        self.assertTrue(all(box.isVisible() for box in (a, b, c)))
+
+    def test_one_column_may_part_what_two_columns_stack(self):
+        a, b, c, d = self.sections(4, 1, 1, 2)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        self.addCleanup(area.deleteLater)
+        columns = widgets.Columns([(a, [b, c]), (d,)], order=[a, b, d, c])
+        area.setWidget(columns)
+        area.show()
+        self.addCleanup(area.hide)
+
+        def top(box):
+            return box.mapTo(columns, QPoint(0, 0)).y()
+        for width in (500, 1200, 500, 1200):
+            with self.subTest(width=width):
+                area.resize(width, 900)
+                for _ in range(8):
+                    QApplication.processEvents()
+                self.assertEqual(columns.wide, width == 1200)
+                order = (b, c, d) if columns.wide else (a, b, d, c)
+                self.assertEqual([top(box) for box in order], sorted(top(box) for box in order))
+                self.assertTrue(all(box.isVisible() for box in (a, b, c, d)))
+                self.assertEqual(top(a) == top(b), columns.wide)
+
+
+class ClosedCombo(DikteTest):
+    def test_a_text_in_parts_loses_whole_parts(self):
+        metrics = QLabel().fontMetrics()
+        text = widgets.meta_line("Whisper Large v3 Turbo", "downloaded", "recommended")
+        whole = metrics.horizontalAdvance(text)
+        fitted = widgets.ElidedCombo.fitted
+        self.assertEqual(fitted(text, metrics, whole + 2), text)
+        self.assertEqual(fitted(text, metrics, whole - 4),
+                         widgets.meta_line("Whisper Large v3 Turbo", "downloaded"))
+        name = metrics.horizontalAdvance("Whisper Large v3 Turbo")
+        self.assertEqual(fitted(text, metrics, name + 2), "Whisper Large v3 Turbo")
+        self.assertTrue(fitted(text, metrics, name - 10).endswith("\u2026"))
 
 
 class SpanUnlabelled(DikteTest):
@@ -3594,3 +4715,22 @@ class SplitFitFirst(DikteTest):
             QApplication.processEvents()
         self.assertEqual(zone.height(), wanted)
         self.assertGreaterEqual(first.height(), first.sizeHint().height())
+
+
+class PressedKeys(unittest.TestCase):
+    """What a combination pressed in a shortcut box is written down as."""
+
+    def test_the_words_dikte_stores(self):
+        held, key = Qt.KeyboardModifier, Qt.Key
+        control, alt = held.ControlModifier, held.AltModifier
+        for pressed, modifiers, mac, words in (
+                (key.Key_Space, control | alt, False, "Ctrl+Alt+Space"),
+                (key.Key_P, held.MetaModifier | held.ShiftModifier, False, "Meta+Shift+P"),
+                (key.Key_F9, held.NoModifier, False, "F9"),
+                (key.Key_P, control | alt, True, "Cmd+Option+P"),
+                # Typing, or a combination that is not finished.
+                (key.Key_P, held.NoModifier, False, ""),
+                (key.Key_P, held.ShiftModifier, False, ""),
+                (key.Key_Control, control, False, "")):
+            with self.subTest(words=words, mac=mac):
+                self.assertEqual(widgets.KeyRecorder.words(pressed, modifiers, mac), words)

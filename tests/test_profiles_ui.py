@@ -3,7 +3,7 @@ history shows about a row made under a profile."""
 
 from unittest import mock
 
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QScrollArea
 
 from dikte import config as cfg
 from dikte import dictionary
@@ -30,6 +30,12 @@ class Dictionary(DikteTest):
         editor = self.editor(self.config(transcribe_prompt="Paraşüt, OpenFrame"))
         self.assertEqual(self.terms(editor), ["Paraşüt", "OpenFrame"])
         self.assertEqual(editor.list.count(), 2)
+
+    def test_the_ways_in_are_on_show(self):
+        editor = self.editor(self.config(transcribe_prompt="Paraşüt, OpenFrame"))
+        self.assertEqual(editor.add_button.text(), "Add a word")
+        # Each row shows that it can be edited, before the pointer finds it.
+        self.assertTrue(editor.list.itemDelegate().resting)
 
     def test_add_edit_delete(self):
         editor = self.editor(self.config())
@@ -107,6 +113,29 @@ class Dictionary(DikteTest):
         self.assertEqual(dictionary._read_file()["pending"], {})
 
 
+    def test_a_dictionary_with_no_words_is_one_way_in(self):
+        editor = self.editor(self.config())
+        self.assertTrue(editor.toolbar.isHidden())
+        self.assertTrue(editor.empty.isHidden())
+        self.assertFalse(editor.first_row.isHidden())
+        self.assertEqual(editor.first.text(), "Add a word")
+        editor.add_entry("Paraşüt")
+        self.assertFalse(editor.toolbar.isHidden())
+        self.assertTrue(editor.first_row.isHidden())
+        # A search that finds nothing is not an empty dictionary.
+        editor.search.setText("claude")
+        self.assertFalse(editor.toolbar.isHidden())
+        self.assertFalse(editor.empty.isHidden())
+        self.assertTrue(editor.first_row.isHidden())
+
+
+def use(editor, words):
+    """Pick an entry of the Profile in use box, as a click on it does."""
+    row = editor.use.findText(words)
+    editor.use.setCurrentIndex(row)
+    editor.use.activated.emit(row)
+
+
 class Profiles(DikteTest):
     def editor(self, conf):
         editor = profiles_ui.ProfilesEditor()
@@ -120,12 +149,13 @@ class Profiles(DikteTest):
         self.assertTrue(editor.add_profile("Email"))
         self.assertFalse(editor.add_profile("email"))
         self.assertFalse(editor.add_profile("Default"))
-        editor.apps.setText("Thunderbird, outlook.exe")
-        editor.apps.textEdited.emit(editor.apps.text())
+        editor.app_edit.setText("Thunderbird, outlook.exe")
+        editor._add_typed_app()
+        self.assertEqual(editor.app_edit.text(), "")
         box = editor.style_boxes["formality"]
         box.setCurrentIndex(box.findData("formal"))
         editor.target.setCurrentIndex(editor.target.findData("de"))
-        editor.use_current()
+        use(editor, "Email")
         editor.store(conf)
         stored = conf["profiles"][0]
         self.assertEqual(stored["name"], "Email")
@@ -138,8 +168,10 @@ class Profiles(DikteTest):
     def test_the_default_profile_lists_no_programs(self):
         editor = self.editor(self.config())
         editor.select(0)
-        self.assertFalse(editor.apps.isEnabled())
-        self.assertFalse(editor.remove_button.isEnabled())
+        self.assertFalse(editor.app_edit.isEnabled())
+        self.assertEqual(editor.add_apps("thunderbird"), [])
+        self.assertFalse(editor.remove_action.isEnabled())
+        self.assertFalse(editor.rename_action.isEnabled())
 
     def test_rename_keeps_the_override_pointing_at_it(self):
         conf = self.config(profiles=[{"name": "Mail"}], profile_override="Mail")
@@ -191,8 +223,8 @@ class Profiles(DikteTest):
         conf = self.config(profile_style=False, profile_by_app=False,
                            translation_enabled=False, style_learning=True)
         editor = self.editor(conf)
-        self.assertFalse(editor.style_boxes["formality"].isEnabled())
-        self.assertFalse(editor.target.isEnabled())
+        self.assertFalse(editor.writing_form.isRowVisible(editor.style_boxes["formality"]))
+        self.assertFalse(editor.writing_form.isRowVisible(editor.target))
         self.assertTrue(editor.teach.isEnabled())
         conf2 = self.config()
         editor.store(conf2)
@@ -236,18 +268,76 @@ class Profiles(DikteTest):
                           profiles_ui.ProfilesEditor.detection_text())
 
     def test_find_the_program_name(self):
-        editor = self.editor(self.config())
-        with mock.patch.object(profiles_ui.threading, "Thread") as thread, \
+        editor = self.editor(self.config(profiles=[{"name": "Work"}]))
+        with mock.patch.object(frontapp, "backend", return_value=frontapp._kde_wayland), \
+                mock.patch.object(profiles_ui.threading, "Thread") as thread, \
                 mock.patch.object(frontapp, "program_name", return_value="slack"):
-            editor._show_found()
+            editor.select(1)
+            editor.find_button.click()
+            self.assertFalse(editor.find_button.isEnabled())
+            for left in ("3", "2", "1"):
+                self.assertIn(left, editor.found.text())
+                editor._find_tick()
+            self.assertTrue(editor.find_button.isEnabled())
             # Off the main thread: the asking is handed to a thread.
             thread.return_value.start.assert_called_once_with()
             thread.call_args.kwargs["target"]()
         QApplication.processEvents()
-        self.assertEqual(editor.found.text(), "In front: slack")
+        self.assertEqual(editor.found.text(), "Added “Slack”.")
+        self.assertEqual(editor.current()["apps"], ["slack"])
+
+    def test_a_program_found_goes_to_the_profile_that_asked(self):
+        editor = self.editor(self.config(profiles=[{"name": "Work"}, {"name": "Home"}]))
+        editor.select(1)
+        with mock.patch.object(profiles_ui.threading, "Thread"):
+            editor._find_target = editor.current()
+            editor._show_found()
+            editor.select(2)
+            editor._found(editor._asked, "slack")
+            self.assertEqual([p["apps"] for p in editor._named], [["slack"], []])
+            # Removed meanwhile: nobody to give it to.
+            editor._find_target = editor.current()
+            editor._show_found()
+            editor.remove_current()
+            editor._found(editor._asked, "kmail")
+        self.assertIn("nothing was added", editor.found.text())
+        self.assertEqual([p["apps"] for p in editor._named], [["slack"]])
+
+    def test_programs_are_listed_by_name_and_taken_off_one_by_one(self):
+        editor = self.editor(self.config(profiles=[
+            {"name": "Mail", "apps": ["thunderbird", "telegram-desktop"]}]))
+        changes = []
+        editor.changed.connect(lambda: changes.append(1))
+        editor.select(1)
+        self.assertEqual([editor.apps.item(row).text() for row in range(2)],
+                         ["Thunderbird", "Telegram"])
+        self.assertEqual(editor.apps.item(1).toolTip(), "telegram-desktop")
+        self.assertEqual(changes, [])
+        editor._remove_app_at(0)
+        self.assertEqual(editor.current()["apps"], ["telegram-desktop"])
+        editor.apps.item(0).setSelected(True)
+        editor.remove_selected_apps()
+        self.assertEqual(editor.current()["apps"], [])
+        self.assertTrue(editor.apps.isHidden())
+        self.assertEqual(len(changes), 2)
+
+    def test_a_program_typed_and_left_is_not_lost(self):
+        editor = self.editor(self.config(profiles=[{"name": "Mail"}]))
+        editor.select(1)
+        editor.app_edit.setText("kmail, kmail")
+        editor.app_edit.editingFinished.emit()
+        self.assertEqual(editor.current()["apps"], ["kmail"])
+        # On the way to the button that reads a name it waits.
+        editor.app_edit.setText("slack")
+        with mock.patch.object(profiles_ui.QApplication, "focusWidget",
+                               return_value=editor.find_button):
+            editor.app_edit.editingFinished.emit()
+        self.assertEqual(editor.current()["apps"], ["kmail"])
 
     def test_a_late_answer_to_an_older_question_is_dropped(self):
-        editor = self.editor(self.config())
+        editor = self.editor(self.config(profiles=[{"name": "Work"}]))
+        editor.select(1)
+        editor._find_target = editor.current()
         with mock.patch.object(profiles_ui.threading, "Thread"):
             editor._show_found()
             first = editor._asked
@@ -255,13 +345,14 @@ class Profiles(DikteTest):
         self.assertNotEqual(first, editor._asked)
         editor._found(first, "firefox")
         self.assertEqual(editor.found.text(), "")
+        self.assertEqual(editor.current()["apps"], [])
         other = self.editor(self.config())
         with mock.patch.object(profiles_ui.threading, "Thread"):
             other._show_found()
         # Numbers are never shared, whichever editor asked.
         self.assertNotEqual(other._asked, editor._asked)
         editor._found(editor._asked, "slack")
-        self.assertEqual(editor.found.text(), "In front: slack")
+        self.assertEqual(editor.current()["apps"], ["slack"])
 
     def test_the_answer_goes_through_a_relay_that_outlives_the_editor(self):
         editor = self.editor(self.config())
@@ -327,8 +418,10 @@ class CorrectionEntries(DikteTest):
         editor.load(self.config())
         editor._entries.append(dictionary.entry("klod kod", "Claude Code", dictionary.AUTO))
         editor._show()
-        self.assertEqual(editor.list.item(0).data(widgets.META_ROLE),
-                         widgets.meta_line("Auto", "klod kod \u2192 Claude Code"))
+        item = editor.list.item(0)
+        self.assertEqual([item.data(role) for role in (
+            widgets.BODY_ROLE, widgets.META_ROLE, widgets.TAG_ROLE)],
+            ["Claude Code", "klod kod", "Auto"])
         editor.edit_entry(0, "klod kod", "Claude-Code")
         self.assertEqual(editor.entries()[0]["spelling"], "Claude-Code")
         editor.delete_entries([0])
@@ -364,7 +457,7 @@ class NoWallsOfText(DikteTest):
         with mock.patch.object(frontapp, "backend", return_value=frontapp._unknown):
             profile_editor = profiles_ui.ProfilesEditor()
         self.addCleanup(profile_editor.deleteLater)
-        self.assertIn("looked up when a recording starts", profile_editor.by_app.toolTip())
+        self.assertIn("looked up when a recording starts", profile_editor.use.toolTip())
         self.assertIn("not kept", profile_editor.style_learning.toolTip())
         self.assertIn("Titles are never saved", profile_editor.sites.toolTip())
 
@@ -389,26 +482,24 @@ class ActiveProfile(DikteTest):
         checks = [bool(editor.list.item(row).data(widgets.CHECK_ROLE))
                   for row in range(editor.list.count())]
         self.assertEqual(checks, [False, False, True])
-        editor.select(2)
-        self.assertEqual(editor.use_button.text(), "In use")
-        self.assertFalse(editor.use_button.isEnabled())
+        # The box over the list says the same, whichever profile is open.
+        for row in (2, 1):
+            editor.select(row)
+            self.assertEqual(editor.use.currentText(), "Chat")
 
-    def test_use_this_profile_moves_the_check_and_is_stored(self):
+    def test_choosing_a_profile_moves_the_check_and_is_stored(self):
         conf = self.config(profiles=[{"name": "Mail"}])
         editor = self.editor(conf)
-        editor.select(1)
-        self.assertTrue(editor.use_button.isEnabled())
         changed = []
         editor.changed.connect(lambda: changed.append(True))
-        editor.use_button.click()
+        use(editor, "Mail")
         self.assertTrue(changed)
         self.assertTrue(editor.list.item(1).data(widgets.CHECK_ROLE))
         self.assertFalse(editor.list.item(0).data(widgets.CHECK_ROLE))
         editor.store(conf)
         self.assertEqual(conf["profile_override"], "Mail")
         # Back to Default: the override is cleared.
-        editor.select(0)
-        editor.use_current()
+        use(editor, "Default")
         editor.store(conf)
         self.assertEqual(conf["profile_override"], "")
 
@@ -418,15 +509,54 @@ class ActiveProfile(DikteTest):
                    for row in range(editor.list.count())]
         self.assertEqual(letters, ["Default", "Mail", "chat"])
 
-    def test_options_open_when_a_switch_greys_out_the_profile(self):
+    def test_a_switch_that_is_off_is_named_in_the_place_of_its_fields(self):
         editor = self.editor(self.config(
-            profiles=[{"name": "Mail", "translate_to": "de"}, {"name": "Chat"}],
+            profiles=[{"name": "Mail", "translate_to": "de"}], profile_style=False,
             translation_enabled=False))
-        self.assertEqual(editor.everyone.button.text(), "Profile options")
-        editor.select(2)
-        self.assertFalse(editor.everyone.expanded())
-        editor.select(1)
-        self.assertTrue(editor.everyone.expanded())
+        form = editor.writing_form
+        for note, fields, switch in (
+                (editor.style_off, (*editor.style_boxes.values(), editor.instruction),
+                 editor.use_style),
+                (editor.translation_off, (editor.target,), editor.translation)):
+            self.assertTrue(form.isRowVisible(note))
+            self.assertFalse(any(form.isRowVisible(field) for field in fields))
+            note.findChild(QPushButton).click()
+            self.assertTrue(switch.isChecked())
+            self.assertFalse(form.isRowVisible(note))
+            self.assertTrue(all(form.isRowVisible(field) for field in fields))
+        conf = self.config()
+        editor.store(conf)
+        self.assertTrue(conf["profile_style"] and conf["translation_enabled"])
+
+    def test_picking_by_program_leaves_no_single_profile_in_use(self):
+        with mock.patch.object(profiles_ui.ProfilesEditor, "matching_available",
+                               return_value=True):
+            editor = self.editor(self.config(profiles=[{"name": "Mail", "apps": ["thunderbird"]}],
+                                             profile_by_app=True))
+            self.assertEqual(editor.use.currentText(), "Automatic, by program")
+            self.assertFalse(editor.list.item(0).data(widgets.CHECK_ROLE))
+            use(editor, "Default")
+            self.assertTrue(editor.list.item(0).data(widgets.CHECK_ROLE))
+            conf = self.config()
+            editor.store(conf)
+            self.assertEqual((conf["profile_by_app"], conf["profile_override"]), (False, ""))
+            # A profile by its name leaves alone what Automatic was set to.
+            use(editor, "Automatic, by program")
+            use(editor, "Mail")
+            editor.store(conf)
+            self.assertEqual((conf["profile_by_app"], conf["profile_override"]), (True, "Mail"))
+
+    def test_example_fields_come_with_learned_styles(self):
+        editor = self.editor(self.config(style_learning=False))
+        editor.learning.set_expanded(True)
+        self.assertFalse(editor.teach.isEnabled())
+        editor.style_learning.click()
+        self.assertTrue(editor.teach.isEnabled())
+
+    def test_no_translation_is_called_off(self):
+        editor = self.editor(self.config())
+        self.assertEqual(editor.target.itemText(0), "Off")
+        self.assertEqual(editor.target.itemData(0), "")
 
 
 class ProfilesLayout(DikteTest):
@@ -443,9 +573,10 @@ class ProfilesLayout(DikteTest):
             editor.select(1)
             # Nothing can pick by program here, so Default is simply in use.
             self.assertFalse(editor._automatic())
-            self.assertTrue(editor.by_app.isHidden())
+            self.assertEqual(editor.use.findText("Automatic, by program"), -1)
+            self.assertEqual(editor.use.currentText(), "Default")
             self.assertFalse(editor.rules_disclosure.expanded())
-            self.assertEqual(editor.apps.text(), "thunderbird")
+            self.assertEqual(editor.apps.item(0).toolTip(), "thunderbird")
             notices = [n for n in editor.findChildren(widgets.Notice) if not n.isHidden()]
             self.assertEqual(len(notices), 1)
             conf = self.config()
@@ -461,10 +592,40 @@ class ProfilesLayout(DikteTest):
             editor.select(0)
             self.assertTrue(editor.matching.isHidden())
             editor.select(1)
-            self.assertEqual(editor.editor_title.text(), "Edit Mail")
-            column = editor.editor.layout()
-            self.assertLess(column.indexOf(editor.writing), column.indexOf(editor.matching))
+            self.assertEqual(editor.editor_title.text(), "Mail profile")
+            column = editor.matching.parentWidget().layout()
+            self.assertLess(column.indexOf(editor.split), column.indexOf(editor.matching))
+            self.assertTrue(editor.split.isAncestorOf(editor.writing))
             self.assertTrue(editor.rules_disclosure.button.isHidden())
+
+    def test_a_row_lists_as_much_picked_as_not(self):
+        editor = self.editor(self.config(profiles=[
+            {"name": "Mail", "apps": ["thunderbird", "kmail", "evolution", "geary"]}]))
+        editor.resize(500, 700)
+        editor.show()
+        self.addCleanup(editor.hide)
+        rooms = []
+        for row in (0, 1):
+            editor.list.setCurrentRow(row)
+            for _ in range(5):
+                _app.processEvents()
+            with mock.patch.object(widgets, "fitting", side_effect=widgets.fitting) as fitting:
+                editor.list.grab()
+            rooms.append({call.args[2] for call in fitting.call_args_list})
+        self.assertTrue(rooms[0])
+        self.assertEqual(rooms[0], rooms[1])
+
+    def test_the_fields_for_programs_and_sites_end_together(self):
+        editor = self.editor(self.config(profiles=[{"name": "Mail"}]))
+        editor.resize(700, 700)
+        editor.show()
+        self.addCleanup(editor.hide)
+        for _ in range(5):
+            _app.processEvents()
+        self.assertEqual(editor.find_button.minimumWidth(),
+                         editor.read_site_button.minimumWidth())
+        self.assertGreaterEqual(editor.find_button.minimumWidth(), max(
+            editor.find_button.sizeHint().width(), editor.read_site_button.sizeHint().width()))
 
     def test_side_by_side_the_list_lines_up_with_the_editor(self):
         editor = self.editor(self.config(profiles=[{"name": "Mail"}]))
@@ -474,22 +635,113 @@ class ProfilesLayout(DikteTest):
         for _ in range(5):
             _app.processEvents()
         self.assertTrue(editor.split.wide)
-        # The options sit under the list, not above the list and the editor.
-        self.assertEqual(editor.side_column.indexOf(editor.everyone),
-                         editor.side_column.indexOf(editor.list) + 1)
 
         def top(widget):
             return widget.mapTo(editor, widget.rect().topLeft()).y()
 
         def bottom(widget):
             return top(widget) + widget.height()
-        self.assertEqual(top(editor.list_header), top(editor.title_bar))
-        self.assertEqual(top(editor.list), top(editor.writing.frame))
-        self.assertEqual(bottom(editor.list), bottom(editor.writing.frame))
+        # What holds for every profile is over both, across the page.
+        self.assertLess(bottom(editor.in_use.frame), top(editor.side.heading))
+        self.assertEqual(editor.in_use.width(), editor.split.width())
+        for row in range(editor.list.count()):
+            with self.subTest(row=row):  # a named one has its programs below
+                editor.select(row)
+                for _ in range(8):
+                    _app.processEvents()
+                self.assertEqual(top(editor.side.heading), top(editor.editor_title))
+                self.assertEqual(top(editor.side.frame), top(editor.writing.frame))
+                self.assertEqual(bottom(editor.side.frame), bottom(editor.writing.frame))
+                if row:
+                    self.assertGreater(top(editor.matching.frame), bottom(editor.side.frame))
+                    self.assertEqual(editor.matching.frame.width(), editor.split.width())
 
         editor.resize(560, 700)
         for _ in range(5):
             _app.processEvents()
         self.assertFalse(editor.split.wide)
-        self.assertEqual(editor.layout().indexOf(editor.everyone),
-                         editor.layout().indexOf(editor.detection) + 1)
+        self.assertLess(bottom(editor.side.frame), top(editor.editor_title))
+
+    def test_an_instruction_is_stored_as_one_line(self):
+        editor = self.editor(self.config(profiles=[{"name": "Mail"}]))
+        editor.select(1)
+        editor.instruction.setPlainText("Keep it short.\nSign off\n")
+        self.assertEqual(editor.current()["instruction"], "Keep it short. Sign off")
+
+    def test_stacked_only_the_page_scrolls(self):
+        names = [{"name": f"Profile {index}"} for index in range(4)]
+        editor = self.editor(self.config(profiles=names))
+        editor.resize(560, 700)
+        editor.show()
+        self.addCleanup(editor.hide)
+        for _ in range(8):
+            _app.processEvents()
+        self.assertFalse(editor.split.wide)
+        self.assertEqual(editor.list.verticalScrollBar().maximum(), 0)
+        self.assertEqual(editor.findChildren(QScrollArea), [])
+
+    def test_a_profile_picked_in_a_narrow_window_brings_its_editor_into_view(self):
+        editor = self.editor(self.config(profiles=[{"name": f"Profile {index}"}
+                                                   for index in range(6)]))
+        area = QScrollArea()
+        self.addCleanup(area.deleteLater)
+        area.setWidgetResizable(True)
+        area.setWidget(editor)
+        area.resize(560, 420)
+        area.show()
+        for _ in range(8):
+            _app.processEvents()
+        self.assertFalse(editor.split.wide)
+        # The keyboard moves through the list without losing it.
+        editor.list.setCurrentRow(1)
+        self.assertEqual(area.verticalScrollBar().value(), 0)
+        editor.list.itemClicked.emit(editor.list.item(1))
+        top = editor.writing.mapTo(area.viewport(), editor.writing.rect().topLeft()).y()
+        self.assertGreaterEqual(top, 0)
+        self.assertLess(top, area.viewport().height() / 2)
+
+
+class ProgramNames(DikteTest):
+    def test_a_program_is_listed_by_the_name_people_read(self):
+        for name, title in (("telegram-desktop", "Telegram"), ("kmail", "KMail"),
+                            ("thunderbird", "Thunderbird"), ("OUTLOOK.EXE", "OUTLOOK"),
+                            ("org.kde.kate", "Kate"), ("Slack", "Slack")):
+            self.assertEqual(profiles_ui.program_title(name), title)
+
+    def test_a_row_shows_whole_names_and_how_many_more(self):
+        class Metrics:
+            @staticmethod
+            def horizontalAdvance(text):
+                return len(text)
+        parts = ["Thunderbird", "KMail", "Gmail", "Outlook"]
+        self.assertEqual(widgets.fitting(parts, Metrics, 100), ", ".join(parts))
+        self.assertEqual(widgets.fitting(parts, Metrics, 22), "Thunderbird, KMail +2")
+        self.assertEqual(widgets.fitting(parts, Metrics, 3), "Thunderbird")
+
+    def test_the_first_profile_is_invited_in_the_box_that_lists_them(self):
+        editor = profiles_ui.ProfilesEditor()
+        self.addCleanup(editor.deleteLater)
+        editor.load(self.config())
+        self.assertFalse(editor.invitation.isHidden())
+        editor.add_profile("Mail")
+        self.assertTrue(editor.invitation.isHidden())
+        editor.remove_current()
+        self.assertFalse(editor.invitation.isHidden())
+
+    def test_a_field_for_examples_keeps_its_name_once_it_is_filled(self):
+        editor = profiles_ui.ProfilesEditor()
+        self.addCleanup(editor.deleteLater)
+        names = {label.buddy(): label.text() for label in editor.teach.findChildren(QLabel)
+                 if label.buddy()}
+        for field in (editor.examples, editor.before, editor.after):
+            self.assertEqual(names[field], field.accessibleName())
+            self.assertTrue(names[field])
+
+    def test_a_switch_that_is_off_takes_the_labels_too(self):
+        editor = profiles_ui.ProfilesEditor()
+        self.addCleanup(editor.deleteLater)
+        editor.load(self.config())
+        for on in (False, True):
+            editor.use_style.setChecked(on)
+            label = editor.writing_form.labelForField(editor.instruction)
+            self.assertEqual(label.isHidden(), not on)

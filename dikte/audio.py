@@ -250,7 +250,9 @@ class Recorder(QObject):
                 except (subprocess.TimeoutExpired, OSError):
                     pass
 
-    def cancel(self):
+    def cancel(self, keep=False):
+        """Throw the recording away. With `keep` what was heard is handed back
+        as (pcm, seconds, rms) for a caller that may still want it."""
         self._cancelled = True
         self._terminate()
         if self._thread:
@@ -260,7 +262,9 @@ class Recorder(QObject):
         self._run = None
         self._drop_log()
         with self._lock:
+            pcm, rms = bytes(self._buffer) if keep else b"", list(self._rms)
             self._buffer = bytearray()
+        return (pcm, len(pcm) / (SAMPLE_WIDTH * CHANNELS * RATE), rms) if keep else None
 
     def stop(self):
         """End the recording and write the WAV file."""
@@ -554,14 +558,20 @@ class MeetingRecorder(QObject):
         self._close_file()
         return code
 
-    def cancel(self):
+    def cancel(self, keep=False):
+        """Throw the recording away. With `keep` its file stays where it is,
+        for a caller that may still want it, and its length in seconds is
+        returned; 0 when nothing worth keeping was captured."""
         self._cancelled = True
         self._finish_process()
         self._drop_log()
+        if keep and self._frames >= MIN_FRAMES:
+            return self._frames / RATE
         try:
             os.unlink(self._path)
         except OSError:
             pass
+        return 0
 
     def stop(self):
         if not self._procs:

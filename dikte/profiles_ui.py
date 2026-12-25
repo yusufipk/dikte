@@ -10,16 +10,15 @@ anything having been edited.
 """
 
 import copy
-import html
 import itertools
 import threading
 
 from PyQt6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog,
-    QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog,
-    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
+    QFormLayout, QHBoxLayout, QInputDialog,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
     QPushButton, QScrollArea, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -31,6 +30,18 @@ from .i18n import t
 
 _OWNED = "dikte_editor"
 
+# The rows the list of profiles shows before it scrolls: stacked, and the
+# least it asks for beside the editor, whose height it otherwise takes.
+LIST_ROWS = 6
+SIDE_ROWS = 4
+# How much of the editor comes into view when a profile is picked above it.
+OPENED = 230
+# Between two boxes side by side, as on the other pages (widgets.Columns).
+PAIR_GAP = 22
+# The stretch of a part that takes the room up to its own maximum, over the 1
+# of the empty space after it, which gets the rest.
+FILL = 1000
+
 # What each preference value is called on screen.
 STYLE_LABELS = {
     "formality": ("Formality", {"casual": "Casual", "neutral": "Neutral",
@@ -38,8 +49,7 @@ STYLE_LABELS = {
     "sentences": ("Sentence length", {"short": "Short", "long": "Longer"}),
     "punctuation": ("Punctuation", {"minimal": "Light",
                                     "expressive": "Expressive"}),
-    "brevity": ("Brevity", {"concise": "Concise",
-                            "complete": "Keep the full phrasing"}),
+    "brevity": ("Shorten the text", {"concise": "Yes", "complete": "No"}),
 }
 
 
@@ -100,6 +110,28 @@ def _row(*widgets):
     return row
 
 
+# Programs whose own spelling a capital letter does not give.
+_PROGRAMS = {"kmail": "KMail", "code": "VS Code", "vscode": "VS Code", "libreoffice": "LibreOffice",
+             "whatsapp": "WhatsApp", "gimp": "GIMP", "phpstorm": "PhpStorm", "pycharm": "PyCharm"}
+
+
+def program_title(name):
+    """What a program is called by its name in the process list
+    ("telegram-desktop" is Telegram), for a list to be read rather than
+    matched against."""
+    short = name.strip()
+    if short.lower().endswith(".exe"):
+        short = short[:-4]
+    if short.count(".") > 1:  # org.kde.kate
+        short = short.rsplit(".", 1)[1]
+    for tail in ("-desktop", "-bin", "-stable"):
+        short = short.removesuffix(tail)
+    if short.lower() in _PROGRAMS:
+        return _PROGRAMS[short.lower()]
+    # One with capitals of its own already says how it is written.
+    return short if short != short.lower() else short[:1].upper() + short[1:]
+
+
 def style_summary(style):
     """"Formality: Casual, Sentence length: Short", for a set of preferences."""
     parts = []
@@ -113,14 +145,17 @@ def style_summary(style):
 # --- the dictionary ---------------------------------------------------------
 
 class EntryDialog(QDialog):
-    """One dictionary record: the word, and how it should be written."""
+    """One dictionary record, in the words and the order of the list: the
+    word as it should be written, and what is heard for it. `record` gives it
+    back the way it is stored, where the heard form is the term and the word
+    its spelling."""
 
     def __init__(self, parent=None, term="", spelling=""):
         super().__init__(parent)
         title = t("Edit word") if term else t("Add a word")
         self.setWindowTitle(title)
         column = QVBoxLayout(self)
-        column.setContentsMargins(18, 16, 18, 14)
+        column.setContentsMargins(*[widgets.DIALOG_PAD] * 4)
         column.setSpacing(10)
         heading = QLabel(title)
         heading.setObjectName("editortitle")
@@ -130,21 +165,17 @@ class EntryDialog(QDialog):
         form.setVerticalSpacing(9)
         form.setHorizontalSpacing(14)
         column.addLayout(form)
-        self.term = QLineEdit(term)
-        self.term.setPlaceholderText(t("e.g. dikte"))
-        self.spelling = QLineEdit(spelling)
-        self.spelling.setPlaceholderText(t("Optional, e.g. Dikte"))
-        self.spelling.setToolTip(t(
-            "Leave the spelling empty when the word is already written the way "
-            "you want it. With one, the cleanup model is told to write the "
-            "word that way."))
-        form.addRow(t("Word or expression"), self.term)
-        form.addRow(t("Preferred spelling"), self.spelling)
-        # Built by hand rather than with a QDialogButtonBox, whose order
-        # follows the desktop: every dialog of the app reads Cancel, then the
-        # primary action at the right end.
-        buttons = self.button_row = QHBoxLayout()
-        buttons.addStretch(1)
+        self._given = (term, spelling)
+        self.word = QLineEdit(spelling or term)
+        self.word.setPlaceholderText(t("e.g. Dikte"))
+        self.heard = QLineEdit(term if spelling not in ("", term) else "")
+        self.heard.setPlaceholderText(t("Optional"))
+        self.heard.setToolTip(t(
+            "Only for a word that keeps coming out wrong: what is written now. "
+            "The cleanup model is told to write the word above instead."))
+        self._shown = (self.word.text(), self.heard.text())
+        form.addRow(t("Word"), self.word)
+        form.addRow(t("When heard as"), self.heard)
         self.cancel_button = QPushButton(t("Cancel"))
         self.cancel_button.setAutoDefault(False)
         self.cancel_button.clicked.connect(self.reject)
@@ -152,11 +183,40 @@ class EntryDialog(QDialog):
         self.save_button.setObjectName("primary")
         self.save_button.setDefault(True)
         self.save_button.clicked.connect(self.accept)
-        buttons.addWidget(self.cancel_button)
-        buttons.addWidget(self.save_button)
+        self.button_row = widgets.dialog_buttons(self.cancel_button, self.save_button)
         column.addSpacing(12)
-        column.addLayout(buttons)
+        column.addLayout(self.button_row)
         self.setMinimumWidth(420)
+
+    def record(self):
+        """(term, spelling) as the dictionary stores them."""
+        word, heard = self.word.text(), self.heard.text()
+        if (word, heard) == self._shown:
+            return self._given
+        if heard.strip() and word.strip():
+            return heard, word
+        return (word if word.strip() else heard), ""
+
+
+class _Heads(QWidget):
+    """What the two columns of an inline list hold, over them: the first is as
+    wide as the delegate makes it (RowDelegate.COLUMN)."""
+
+    def __init__(self, first, second, inset, parent=None):
+        super().__init__(parent)
+        self.inset = inset
+        row = QHBoxLayout(self)
+        row.setContentsMargins(inset, 4, inset, 0)
+        row.setSpacing(0)
+        self.first = QLabel(first)
+        for label in (self.first, QLabel(second)):
+            label.setObjectName("meta")
+            row.addWidget(label, 0 if label is self.first else 1)
+
+    def resizeEvent(self, event):
+        self.first.setFixedWidth(int((self.width() - 2 * self.inset)
+                                     * widgets.RowDelegate.COLUMN))
+        super().resizeEvent(event)
 
 
 class DictionaryEditor(QWidget):
@@ -166,10 +226,15 @@ class DictionaryEditor(QWidget):
 
     FILTERS = (("All", ""), ("Auto-added", dictionary.AUTO),
                ("Manually added", dictionary.MANUAL))
-    # The rows the list grows to before it scrolls: a few when it is stacked
-    # above the instructions, so they stay in view; more when it has a
-    # column of its own (set_max_rows).
-    MAX_ROWS = 5
+    # The rows the list grows to before it scrolls, in a window with room for
+    # them: its share of the height the page has, and never fewer than the
+    # least. Past that it ends half way down a row.
+    MIN_ROWS, MAX_ROWS = 5, 10
+    SHARE = 0.5
+    # How far the marked row reaches past the words on either side: the list's
+    # edge and the padding of its rows. Everything else is set in by as much,
+    # so all of it starts at one x.
+    INSET = widgets.RowDelegate.PAD_H + 2
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -179,6 +244,7 @@ class DictionaryEditor(QWidget):
         self._cleared = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        inset = (self.INSET, 0, self.INSET, 0)
         # One sentence on screen; how it is used is in the tooltip.
         intro = _label(t("Names and terms you use; they help transcription and cleanup."))
         intro.setToolTip(t(
@@ -186,44 +252,56 @@ class DictionaryEditor(QWidget):
             "as a hint, and to the cleanup model as a glossary, so it can "
             "repair the ones that still come out wrong. Every profile uses "
             "the same dictionary, and so do audio files and meetings."))
+        intro.setContentsMargins(*inset)
         layout.addWidget(intro)
 
         self.search = QLineEdit()
         self.search.setPlaceholderText(t("Search"))
-        self.search.setClearButtonEnabled(True)
+        widgets.clearable(self.search, t("Clear search"))
         self.search.textChanged.connect(self._show)
         self.filter = QComboBox()
         for label, value in self.FILTERS:
             self.filter.addItem(t(label), value)
         self.filter.currentIndexChanged.connect(self._show)
-        # One way in, as on the profile list: a plus beside the search. Each
-        # row edits and deletes itself; the one action over all of them waits
+        # In a small window the search keeps room for a word, and the filter
+        # shows its choice shortened.
+        self.search.setMinimumWidth(150)
+        self.filter.setMinimumWidth(100)
+        self.filter.view().setMinimumWidth(self.filter.sizeHint().width())
+        widgets.ElidedCombo(self.filter)
+        # One way in, in the words it has before the first one too. Each row
+        # edits and deletes itself; the one action over all of them waits
         # under More.
-        self.add_button = widgets.GlyphButton("plus", t("Add…"))
+        self.add_button = widgets.GlyphAction("plus", t("Add a word"))
         self.add_button.clicked.connect(self._add)
         more = self.more_button = widgets.GlyphButton("more", t("More"))
         more.setObjectName("more")
         more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        menu = QMenu(more)
+        menu = widgets.Menu(more, button=more)
         self.clear_auto_button = menu.addAction(t("Clear auto-learned"))
         self.clear_auto_button.triggered.connect(self.clear_auto)
         more.setMenu(menu)
-        top = QHBoxLayout()
+        self.toolbar = QWidget()
+        top = QHBoxLayout(self.toolbar)
+        top.setContentsMargins(self.INSET, 6, self.INSET, 0)
         top.setSpacing(6)
         top.addWidget(self.search, 1)
         top.addWidget(self.filter)
         top.addWidget(self.add_button)
         top.addWidget(more)
-        layout.addLayout(top)
+        layout.addWidget(self.toolbar)
 
-        # Rows like the history's: the word as it is written, and under it,
-        # muted, what it is heard as and whether it was learned.
-        # One line each and no avatar: a word list, not a list of people.
+        # One line each: the word as it is written, what it is heard as in a
+        # column of its own, named over the list, and at the end whether it
+        # was learned.
+        self.heads = _Heads(t("Word"), t("When heard as"), self.INSET)
+        layout.addWidget(self.heads)
         self.list = widgets.row_list(QListWidget(), lines=1, actions=(
             ("edit", t("Edit…"), self._edit_row),
             ("trash", t("Delete"), self._delete_row)), badges=False, inline=True)
+        self.list.itemDelegate().resting = True
         self.max_rows = self.MAX_ROWS
-        self.list.setProperty("card", True)
+        self.list.setProperty("card", False)  # the box around it is the one frame
         self.list.setAccessibleName(t("Dictionary"))
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -231,14 +309,31 @@ class DictionaryEditor(QWidget):
         delete_key = QShortcut(QKeySequence.StandardKey.Delete, self.list)
         delete_key.setContext(Qt.ShortcutContext.WidgetShortcut)
         delete_key.activated.connect(self.delete_selected)
+        self.fades = widgets.EdgeFades(self.list)
+        self.list.currentItemChanged.connect(self._reveal)
+        self._viewport = None
         layout.addWidget(self.list)
-        self.empty = _muted(t("No words yet."))
+        self.empty = _muted(t("No results."))
+        self.empty.setContentsMargins(*inset)
         layout.addWidget(self.empty)
+        # With no word at all there is nothing to search: one way in, said.
+        self.first_row = QWidget()
+        first = QHBoxLayout(self.first_row)
+        first.setContentsMargins(self.INSET, 6, self.INSET, 6)
+        self.first = widgets.GlyphAction("plus", t("Add a word"))
+        self.first.clicked.connect(self._add)
+        first.addWidget(self.first)
+        first.addStretch(1)
+        layout.addWidget(self.first_row)
 
         self.learning = QCheckBox(t("Learn names and terms from my dictations"))
         self.learning.toggled.connect(lambda *_: self.changed.emit())
-        layout.addWidget(self.learning)
+        learn = QHBoxLayout()
+        learn.setContentsMargins(self.INSET, 10, self.INSET, 0)
+        learn.addWidget(self.learning, 1)
+        layout.addLayout(learn)
         layout.addStretch(1)
+        self.column = layout
         self.learning.setToolTip(t("Learns after three dictations, on this computer.") + " " + t(
             "Only ordinary dictations are read, and only once they have been "
             "cleaned up and finished without a warning: never meetings, files, "
@@ -388,7 +483,7 @@ class DictionaryEditor(QWidget):
     def _add(self):
         dialog = EntryDialog(self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.add_entry(dialog.term.text(), dialog.spelling.text())
+            self.add_entry(*dialog.record())
 
     def _edit(self):
         chosen = self._selected()
@@ -397,8 +492,7 @@ class DictionaryEditor(QWidget):
         record = self._entries[chosen[0]]
         dialog = EntryDialog(self, record["term"], record["spelling"])
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            if not self.edit_entry(chosen[0], dialog.term.text(),
-                                   dialog.spelling.text()):
+            if not self.edit_entry(chosen[0], *dialog.record()):
                 QMessageBox.information(self, t("Dictionary"), t(
                     "That word is already in the dictionary."))
 
@@ -418,16 +512,9 @@ class DictionaryEditor(QWidget):
 
     @staticmethod
     def describe(record):
-        """What a row says after the word: what is heard and how it is
-        written ("klod kod → Claude Code"), and whether it was learned rather
-        than added by hand."""
-        heard = (f"{record['term']} \u2192 {record['spelling']}"
-                 if record["spelling"] and record["spelling"] != record["term"] else "")
-        if record["source"] == dictionary.AUTO:
-            # Manual is what an entry is unless it says otherwise; only the
-            # learned ones carry a mark.
-            return widgets.meta_line(t("Auto"), heard) if heard else t("Auto")
-        return heard
+        """What a row says after the word it writes: what is heard for it,
+        when that is something else."""
+        return record["term"] if record["spelling"] not in ("", record["term"]) else ""
 
     def _show(self, *_):
         shown = self.visible()
@@ -436,30 +523,85 @@ class DictionaryEditor(QWidget):
             record = self._entries[index]
             written = record["spelling"] or record["term"]
             meta = self.describe(record)
-            item = QListWidgetItem(widgets.meta_line(written, meta))
+            # By hand is what an entry is unless it says otherwise; only the
+            # learned ones carry a mark.
+            tag = t("Auto") if record["source"] == dictionary.AUTO else ""
+            item = QListWidgetItem(widgets.meta_line(written, meta, tag))
             item.setData(Qt.ItemDataRole.UserRole, index)
             item.setData(widgets.BODY_ROLE, written)
             item.setData(widgets.META_ROLE, meta)
-            item.setToolTip(meta or written)
+            item.setData(widgets.TAG_ROLE, tag)
+            item.setToolTip(widgets.plain_tip(f"{meta} \u2192 {written}" if meta else written))
             self.list.addItem(item)
+        self.heads.setVisible(any(self.describe(self._entries[index]) for index in shown))
         self.clear_auto_button.setEnabled(
             any(r["source"] == dictionary.AUTO for r in self._entries))
-        self.empty.setVisible(not shown)
+        self.toolbar.setVisible(bool(self._entries))
+        self.first_row.setVisible(not self._entries)
+        self.empty.setVisible(bool(self._entries) and not shown)
         self.list.setVisible(bool(shown))
         QTimer.singleShot(0, self._fit)
 
     def set_max_rows(self, rows):
-        """How many rows the list shows before it scrolls."""
+        """How many rows the list shows before it scrolls, or 0 for as many
+        as the height it is given has room for."""
         if rows != self.max_rows:
             self.max_rows = rows
             self._fit()
 
     def _fit(self):
-        """As tall as its rows, up to max_rows of them; past that it scrolls."""
+        """As tall as its rows, up to max_rows of them or what the window has
+        room for; past that it scrolls."""
         try:
+            fills = not self.max_rows and self.list.count() > 0
+            self.column.setStretchFactor(self.list, 1 if fills else 0)
+            self.column.setStretch(self.column.count() - 1, 0 if fills else 1)
+            if fills:
+                self.list.setMinimumHeight(180)
+                self.list.setMaximumHeight(16777215)
+                return
             rows = [self.list.sizeHintForRow(i) for i in range(self.list.count())]
-            chrome = self.list.frameWidth() * 2 + 10
-            self.list.setFixedHeight(chrome + sum(rows[:self.max_rows]) if rows else chrome)
+            most = self.max_rows
+            if self._viewport is not None and rows:
+                fitting = int(self._viewport.height() * self.SHARE / max(1, rows[0]))
+                most = min(most, max(self.MIN_ROWS, fitting))
+            # Half of the next row, under the fade, says that it scrolls.
+            more = rows[most] // 2 if len(rows) > most else 0
+            height = self.list.frameWidth() * 2 + sum(rows[:most]) + more
+            if self.list.height() != height or self.list.minimumHeight() != height:
+                self.list.setFixedHeight(height)
+                # The boxes around it keep the height it had otherwise, and
+                # what stands under it would lie over its last row.
+                widgets.relayout(self)
+        except RuntimeError:
+            pass  # the editor went while the timer ran
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        area = self.parentWidget()
+        while area is not None and not isinstance(area, QScrollArea):
+            area = area.parentWidget()
+        if area is not None and self._viewport is None:
+            self._viewport = area.viewport()
+            self._viewport.installEventFilter(self)
+            self._fit()
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize and event.size().height() != event.oldSize().height():
+            QTimer.singleShot(0, self._fit)
+        return super().eventFilter(watched, event)
+
+    def _reveal(self, item, _old=None):
+        """The row picked with the keyboard clear of the faded edges. Under
+        the mouse the rows stay put, for the second half of a double click."""
+        if item is not None and not QApplication.mouseButtons():
+            QTimer.singleShot(0, self._reveal_current)
+
+    def _reveal_current(self):
+        try:
+            item = self.list.currentItem()
+            if item is not None:
+                self.fades.reveal(self.list.visualItemRect(item))
         except RuntimeError:
             pass  # the editor went while the timer ran
 
@@ -521,35 +663,34 @@ class ProfilesEditor(QWidget):
         self._countdown_timer = QTimer(self)
         self._countdown_timer.setInterval(1000)
         self._countdown_timer.timeout.connect(self._tick)
-        # Fills the pane rather than growing with the editor: the editor
-        # scrolls on its own, so the list beside it stays in view.
-        layout = widgets.FitColumn(self)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(4)
 
-        # The profile dictation uses is marked in the list and chosen beside
-        # the editor's title, so editing a profile and using it are two
-        # separate things in one place. "" is the Default profile, or picking
-        # by the program in front when that is on.
+        # The profile dictation uses is one choice, over the list, and marked
+        # in it; picking a row only opens it for editing. "" is the Default
+        # profile, or picking by the program in front when _by_app is on.
         self._override = ""
+        self._by_app = True
         # What this desktop cannot tell about the program in front: one notice
         # for the whole page. Hidden while there is nothing to say.
         self.detection = widgets.Notice()
         self.detection.set(self.detection_text())
         layout.addWidget(self.detection)
 
-        self.use_style = QCheckBox(t("Use profile styles"))
+        self.use_style = QCheckBox(t("Write in the style of the profile"))
         self.use_style.setToolTip(t(
             "Adds the profile's preferences to the dictation cleanup "
             "instruction. A cleanup instruction of your own replaces the "
             "built-in one, and the style is still added after it; switch this "
             "off to use your own instruction alone. Applies to every profile."))
-        self.by_app = QCheckBox(t("Pick by program in front"))
-        self.by_app.setToolTip(t(
+        self.use = QComboBox()
+        self.use.setAccessibleName(t("Profile in use"))
+        self.use.setToolTip(t(
             "The program in front is looked up when a recording starts. "
             "When it cannot be found out or no profile lists it, the Default "
             "profile is used, and the history names the profile and the program."))
-        self.translation = QCheckBox(t("Enable translation"))
+        self.translation = QCheckBox(t("Translate where the profile says so"))
         self.translation.setToolTip(t(
             "The translation is made after the recording, by the cleanup "
             "model, before the text is pasted. It is not live. If it fails, "
@@ -560,26 +701,21 @@ class ProfilesEditor(QWidget):
             "corrected it. It is read on this computer and not kept: only the "
             "preferences found in it are, shown above, and a choice you made "
             "yourself always wins over a learned one."))
-        holder = QWidget()
-        switches = self.switches = QGridLayout(holder)
-        switches.setContentsMargins(18, 2, 0, 4)
-        switches.setHorizontalSpacing(18)
-        switches.setVerticalSpacing(8)
-        self.switch_boxes = (self.use_style, self.translation,
-                             self.style_learning, self.by_app)
-        for box in self.switch_boxes:
+        for box in (self.use_style, self.translation, self.style_learning):
             box.toggled.connect(self._switched)
-        self._place_switches(2)
-        switches.setColumnStretch(2, 1)
-        # The switches over every profile, set once and rarely touched again,
-        # folded away: above the list and editor when they are stacked, under
-        # the list when they sit side by side (_arranged), so the list and
-        # the editor start at one top. Opened by itself when one of them
-        # being off is what greys out a part of the profile being edited.
-        self.everyone = widgets.Disclosure(t("Profile options"), holder)
-        layout.addWidget(self.everyone)
+        self.use.activated.connect(self._use_chosen)
+        # First on the page, over the list and the editor: what holds for
+        # dictation as a whole, whichever profile is open for editing. Where
+        # one of the switches being off leaves a part of that profile unused,
+        # a line in its place says so (_off_note).
+        self.in_use, self.use_form = widgets.section(t("Profile in use"))
+        self.use_form.addRow(t("Profile"), self.use)
+        self.use_form.addRow(self.use_style)
+        self.use_form.addRow(self.translation)
+        layout.addWidget(self.in_use)
 
-        # The list of profiles, with its three actions in one row under it.
+        # The list of profiles and under it the way to add one. What can be
+        # done to a profile is on its row.
         self.list = QListWidget()
         self.list.setAccessibleName(t("Profiles"))
         self.list.setToolTip(t(
@@ -588,51 +724,48 @@ class ProfilesEditor(QWidget):
             "program in front when the recording starts. Files, meetings and "
             "the assistant are never changed by a profile."))
         self.list.currentRowChanged.connect(self._selected)
+        for opened in (self.list.itemClicked, self.list.itemActivated):
+            opened.connect(self._show_editor)
         # A name with its programs under it, muted, as the history lists them,
         # its initial in the badge and a check on the one in use.
-        widgets.row_list(self.list, lines=1, marks=True)
-        self.list.setProperty("card", True)
-        self.list.setMinimumHeight(110)
-        self.list.setMaximumHeight(320)
-        self.add_button = widgets.GlyphButton("plus", t("Add profile…"))
+        widgets.row_list(self.list, lines=1, marks=True, slots=1, actions=self._row_actions)
+        self.list.setProperty("card", False)  # the box around it is the one frame
+        self.add_button = widgets.GlyphAction("plus", t("New profile"))
         self.add_button.clicked.connect(self._add)
-        self.rename_button = widgets.GlyphButton("edit", t("Rename…"))
-        self.rename_button.clicked.connect(self._rename)
-        self.remove_button = widgets.GlyphButton("trash", t("Remove"), "danger")
-        self.remove_button.clicked.connect(self.remove_current)
-        side = self.side = QWidget()
-        side_column = self.side_column = QVBoxLayout(side)
-        side_column.setContentsMargins(0, 0, 0, 0)
-        side_column.setSpacing(6)
-        # The list's actions head it, on the line of the editor's title.
-        self.list_header = QWidget()
-        toolbar = QHBoxLayout(self.list_header)
-        toolbar.setContentsMargins(0, 0, 0, 0)
-        toolbar.setSpacing(6)
-        for button in (self.add_button, self.rename_button, self.remove_button):
-            toolbar.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
-        toolbar.addStretch(1)
-        side_column.addWidget(self.list_header)
-        # Side by side, as tall as the editor's section heading, so the list
-        # and the first card start at one top (_align_side).
-        self.list_gap = QWidget()
-        self.list_gap.setFixedHeight(0)
-        side_column.addWidget(self.list_gap)
-        side_column.addWidget(self.list)
-        side_column.addStretch(1)
-
-        self.editor_title = QLabel()
-        self.editor_title.setObjectName("editortitle")
-        self.editor_title.setTextFormat(Qt.TextFormat.PlainText)
-        self.use_button = QPushButton(t("Use this profile"))
-        self.use_button.setAutoDefault(False)
-        self.use_button.clicked.connect(self.use_current)
-        self.title_bar = QWidget()
-        title_row = QHBoxLayout(self.title_bar)
-        title_row.setContentsMargins(0, 0, 0, 0)
-        title_row.setSpacing(12)
-        title_row.addWidget(self.editor_title, 1)
-        title_row.addWidget(self.use_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        widgets.roomy(self.add_button)
+        self.row_menu = widgets.Menu(self.list)
+        self.rename_action = self.row_menu.addAction(t("Rename…"), self._rename)
+        self.remove_action = self.row_menu.addAction(t("Delete"), self.remove_current)
+        # The same from the keyboard and with the right button.
+        for keys, callback in ((Qt.Key.Key_F2, self._rename),
+                               (QKeySequence.StandardKey.Delete, self.remove_current)):
+            pressed = QShortcut(QKeySequence(keys), self.list)
+            pressed.setContext(Qt.ShortcutContext.WidgetShortcut)
+            pressed.activated.connect(callback)
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._list_menu)
+        side, _form = widgets.section(t("All profiles"))
+        self.side = side
+        # The list takes the height there is, up to its last row; what the
+        # box has left over it goes under the button.
+        side.inside.insertWidget(0, self.list, FILL)
+        side.inside.insertSpacing(1, 8)
+        # With Default alone the box says what a profile is for, in the middle
+        # of the room left, over the same button (_show_invitation).
+        self.invitation = _label(t("Choose a writing style for each program."))
+        self.invitation.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.invitation.setContentsMargins(14, 0, 14, 8)
+        side.inside.insertStretch(2, 0)
+        side.inside.insertWidget(3, self.invitation)
+        under = self._add_row = QHBoxLayout()
+        under.setContentsMargins(14, 0, 14, 0)
+        under.addStretch(0)
+        under.addWidget(self.add_button)
+        under.addStretch(1)
+        side.inside.insertLayout(4, under)
+        # The rows bring a margin of their own, so the marked one can be wider
+        # than its words; the button lines up with their badges.
+        side.inside.setContentsMargins(6, 6, 6, 12)
 
         # Matching: when this profile is the one used. Its rules live in a form
         # of their own, so that where nothing can say which program is in
@@ -647,53 +780,59 @@ class ProfilesEditor(QWidget):
         self.rules_disclosure = widgets.Disclosure(
             t("Saved rules (not used on this desktop)"), self.rules)
         matching_form.addRow(self.rules_disclosure)
-        self.apps = QLineEdit()
-        self.apps.setPlaceholderText(t("e.g. thunderbird, outlook"))
-        self.apps.setToolTip(t(
-            "Program names, separated by commas, the way Find the program name "
-            "shows them. A browser counts as one program whatever site is open "
-            "in it."))
-        self.apps.textEdited.connect(self._edited)
+        # Programs and sites work the same way: a field and Add, or a button
+        # that reads the name from the window in front, and under them what is
+        # listed, each with a cross to take it off again.
+        self.apps = self._names(self._remove_app_at, self.remove_selected_apps)
+        self.apps.setAccessibleName(t("Programs"))
+        self.app_edit = QLineEdit()
+        self.app_edit.setPlaceholderText(t("e.g. thunderbird, outlook"))
+        self.app_edit.setToolTip(t(
+            "The program's name as the system knows it; “From an open "
+            "program…” finds it. A browser counts as one program whatever "
+            "site is open in it."))
+        # A name typed is not lost when the field is left without Add.
+        self.app_edit.editingFinished.connect(self._leave_app_edit)
         self.apps_label = QLabel(t("Programs"))
+        self.add_app_button = QPushButton(t("Add"))
+        self.add_app_button.setAccessibleName(t("Add the program"))
+        self.add_app_button.clicked.connect(self._add_typed_app)
         self.find_button = QToolButton()
         self.find_button.setObjectName("tool")
-        self.find_button.setText(t("Find…"))
+        self.find_button.setText(t("From an open program…"))
         self.find_button.setToolTip(t(
-            "Switch to the program within three seconds; its name is shown "
-            "here, ready to be listed in a profile."))
-        self.find_button.setAccessibleName(t("Find the program name"))
+            "Counts down three seconds: switch to the program in the "
+            "meantime, and it is added here."))
         self.find_button.clicked.connect(self._find_program)
-        programs = QHBoxLayout()
-        programs.setContentsMargins(0, 0, 0, 0)
-        programs.addWidget(self.apps, 1)
-        programs.addWidget(self.find_button)
-        programs_box = self.programs_box = QWidget()
-        programs_box.setLayout(programs)
-        form.addRow(self.apps_label, programs_box)
         self.found = _muted()
-        form.addRow(QLabel(), self.found)
+        self.found.hide()
+        programs = QVBoxLayout()
+        programs.setContentsMargins(0, 0, 0, 0)
+        programs.setSpacing(6)
+        programs.addWidget(widgets.FieldRow(self.app_edit, self.add_app_button,
+                                            self.find_button))
+        programs.addWidget(self.apps)
+        programs.addWidget(self.found)
+        self.programs_box = QWidget()
+        self.programs_box.setLayout(programs)
+        form.addRow(self.apps_label, self.programs_box)
 
-        # Sites: keywords looked for in a browser's window title. A list of
-        # their own rather than a line like the programs, because one is
-        # usually picked up from the tab rather than typed. One way in: the
-        # field, which the pick button can also fill from the tab in front.
-        self.sites = QListWidget()
-        self.sites.setItemDelegate(_RemovableDelegate(self.sites, self._remove_site_at))
-        self.sites.viewport().installEventFilter(self.sites.itemDelegate())
-        self.sites.setMouseTracking(True)
-        self.sites.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        # Sites: keywords looked for in a browser's window title.
+        self.sites = self._names(self._remove_site_at, self.remove_selected_sites)
+        self.sites.setAccessibleName(t("Sites"))
         self.sites.itemChanged.connect(self._site_renamed)
-        remove_key = QShortcut(QKeySequence.StandardKey.Delete, self.sites)
-        remove_key.setContext(Qt.ShortcutContext.WidgetShortcut)
-        remove_key.activated.connect(self.remove_selected_sites)
         self.site_edit = QLineEdit()
         self.site_edit.setPlaceholderText(t("e.g. WhatsApp, Gmail, YouTube"))
-        self.site_edit.returnPressed.connect(self._add_typed_site)
+        # As with a program's name; Enter ends the typing too.
+        self.site_edit.editingFinished.connect(self._leave_site_edit)
+        for field in (self.app_edit, self.site_edit):
+            field.textChanged.connect(lambda *_: self.changed.emit())
         self.add_site_button = QPushButton(t("Add"))
+        self.add_site_button.setAccessibleName(t("Add the site"))
         self.add_site_button.clicked.connect(self._add_typed_site)
         self.read_site_button = QToolButton()
         self.read_site_button.setObjectName("tool")
-        self.read_site_button.setText(t("From tab…"))
+        self.read_site_button.setText(t("From an open tab…"))
         self.read_site_button.setToolTip(t(
             "Counts down three seconds: switch to the browser tab in the "
             "meantime, and the site is read from its title."))
@@ -705,11 +844,8 @@ class ProfilesEditor(QWidget):
         self.sites_note.setToolTip(self.sites_tooltip())
         sites = QVBoxLayout()
         sites.setSpacing(6)
-        typed = QHBoxLayout()
-        typed.addWidget(self.site_edit, 1)
-        typed.addWidget(self.add_site_button)
-        typed.addWidget(self.read_site_button)
-        sites.addLayout(typed)
+        sites.addWidget(widgets.FieldRow(self.site_edit, self.add_site_button,
+                                         self.read_site_button))
         sites.addWidget(self.sites)
         sites.addWidget(self.site_status)
         sites.addWidget(self.sites_note)
@@ -720,8 +856,16 @@ class ProfilesEditor(QWidget):
         form.addRow(self.sites_label, self.sites_box)
         self.editor_form = form
 
-        # Writing: how the text of this profile reads.
-        self.writing, form = widgets.section(t("Writing"))
+        # How the text of this profile reads, under the profile's name. While
+        # a switch over every profile is off its fields do nothing: a line
+        # says so in their place and turns it back on.
+        self.writing, form = widgets.section("")
+        self.editor_title = self.writing.heading
+        self.editor_title.setTextFormat(Qt.TextFormat.PlainText)
+        self.editor_title.setWordWrap(True)
+        self.style_off = self._off_note(t("Profile styles are off."), self.use_style)
+        self.translation_off = self._off_note(t("Translation is off."), self.translation)
+        form.addRow(self.style_off)
         self.style_boxes = {}
         for key, (title, values) in STYLE_LABELS.items():
             box = QComboBox()
@@ -731,16 +875,20 @@ class ProfilesEditor(QWidget):
             box.currentIndexChanged.connect(self._edited)
             self.style_boxes[key] = box
             form.addRow(t(title), box)
-        self.instruction = QLineEdit()
+        # Two lines of it in view: an instruction is a sentence, not a name.
+        self.instruction = widgets.body_sized(QPlainTextEdit())
         self.instruction.setPlaceholderText(t("e.g. Write numbers as digits"))
-        self.instruction.textEdited.connect(self._edited)
+        self.instruction.setTabChangesFocus(True)
+        self.instruction.setFixedHeight(2 * self.instruction.fontMetrics().lineSpacing() + 24)
+        self.instruction.textChanged.connect(self._edited)
         form.addRow(t("Extra instructions"), self.instruction)
         self.target = QComboBox()
-        self.target.addItem(t("Do not translate"), "")
+        self.target.addItem(t("Off"), "")
         for code, english, _turkish in profiles.LANGUAGES:
             self.target.addItem(t(english), code)
         self.target.currentIndexChanged.connect(self._edited)
         form.addRow(t("Translate into"), self.target)
+        form.addRow(self.translation_off)
         self.learned = _muted()
         self.reset_learned = QPushButton(t("Reset learned style"))
         self.reset_learned.clicked.connect(self.reset_learned_style)
@@ -748,27 +896,37 @@ class ProfilesEditor(QWidget):
         form.addRow(QLabel(), self.reset_learned)
         self.writing_form = form
 
-        # Learning from examples: optional, so collapsed until wanted. Its
-        # switch stays outside the part it greys out.
+        # Learning from examples: optional, so collapsed until wanted. The
+        # fields are greyed out until its switch is on.
         self.teach = QWidget()
         teach = QVBoxLayout(self.teach)
         teach.setContentsMargins(0, 0, 0, 0)
-        self.teach.setToolTip(self.style_learning.toolTip())
+
+        def titled(words, field):
+            """`field` under its name, which stays when something is typed."""
+            name = QLabel(words)
+            name.setBuddy(field)
+            field.setAccessibleName(words)
+            column = QVBoxLayout()
+            column.setSpacing(4)
+            column.addWidget(name)
+            column.addWidget(field)
+            return column
         self.examples = QPlainTextEdit()
-        self.examples.setPlaceholderText(t("Examples of your own writing"))
+        self.examples.setPlaceholderText(t("e.g. an email you wrote"))
         self.examples.setToolTip(t("Paste your own writing; only the preferences "
                                    "found in it are kept."))
         self.examples.setMaximumHeight(90)
-        teach.addWidget(self.examples)
+        teach.addLayout(titled(t("Examples of your own writing"), self.examples))
         self.before = QPlainTextEdit()
-        self.before.setPlaceholderText(t("What Dikte wrote (optional)"))
+        self.before.setPlaceholderText(t("Optional"))
         self.before.setMaximumHeight(60)
         self.after = QPlainTextEdit()
-        self.after.setPlaceholderText(t("What you corrected it to (optional)"))
+        self.after.setPlaceholderText(t("Optional"))
         self.after.setMaximumHeight(60)
         pair = QHBoxLayout()
-        pair.addWidget(self.before)
-        pair.addWidget(self.after)
+        pair.addLayout(titled(t("What Dikte wrote"), self.before))
+        pair.addLayout(titled(t("What you corrected it to"), self.after))
         teach.addLayout(pair)
         self.learn_button = QPushButton(t("Learn from these"))
         self.learn_button.clicked.connect(self.learn_from_examples)
@@ -776,53 +934,33 @@ class ProfilesEditor(QWidget):
         teach.addLayout(_row(self.learn_button, self.learn_result))
         learning = QWidget()
         learning_column = QVBoxLayout(learning)
-        learning_column.setContentsMargins(14, 2, 0, 0)
+        learning_column.setContentsMargins(0, 2, 0, 4)
+        learning_column.setSpacing(8)
+        learning_column.addWidget(self.style_learning)
         learning_column.addWidget(self.teach)
         self.learning = widgets.Disclosure(t("Learn the style from examples"), learning)
+        self.writing.inside.insertSpacing(1, 8)
+        self.writing.inside.insertWidget(2, self.learning)
 
-        detail = self.editor = QWidget()
-        detail_column = QVBoxLayout(detail)
-        detail_column.setContentsMargins(0, 0, 0, 0)
-        detail_column.setSpacing(4)
-        detail_column.addWidget(self.title_bar)
-        detail_column.addWidget(self.writing)
-        detail_column.addSpacing(10)
-        detail_column.addWidget(self.learning)
-        detail_column.addWidget(self.matching)
-        detail_column.addStretch(1)
-        # One label column for both sections, the unlabelled rows included,
-        # so a section whose labelled rows are hidden keeps its field column.
-        labels = [form.itemAt(row, QFormLayout.ItemRole.LabelRole)
-                  for form in (self.editor_form, self.writing_form)
-                  for row in range(form.rowCount())]
-        labels = [item.widget() for item in labels if item is not None and item.widget()]
-        width = max((label.sizeHint().width() for label in labels), default=0)
-        for label in labels:
-            label.setMinimumWidth(width)
-        # The editor scrolls by itself, so the list beside it stays put.
-        scroller = self.editor_scroll = QScrollArea()
-        scroller.setWidgetResizable(True)
-        scroller.setFrameShape(QFrame.Shape.NoFrame)
-        scroller.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroller.setWidget(detail)
-        scroller.setMinimumHeight(220)
-        self.split = widgets.Split(side, scroller, side=260, threshold=660,
-                                   first_stacked_max=200)
-        # Side by side or stacked changes the room the list has, and where
-        # the profile options go.
+        widgets.label_column(self.forms())
+        # The list beside how a profile writes, both boxes of one height, and
+        # under the pair what the profile is matched by, over the whole width.
+        # Only the page scrolls, as every other page does.
+        self.split = widgets.Split(side, self.writing, side=290, threshold=660, fit_first=True)
         self.split.arranged = self._arranged
-        layout.addSpacing(4)
-        layout.addWidget(self.split, 1)
-        # Side by side, the list follows the editor's cards: its top and
-        # bottom are measured from them whenever they move.
+        layout.addWidget(self.split)
+        layout.addWidget(self.matching)
+        layout.addStretch(1)
         self._aligning = False
-        for watched in (detail, scroller.viewport(), side, self.title_bar,
-                        self.writing.frame, self.matching.frame):
-            watched.installEventFilter(self)
+        self.list.installEventFilter(self)
 
         self._find_timer = QTimer(self)
-        self._find_timer.setSingleShot(True)
-        self._find_timer.timeout.connect(self._show_found)
+        self._find_timer.setInterval(1000)
+        self._find_timer.timeout.connect(self._find_tick)
+        self._find_target, self._find_left = None, 0
+        # Any edit can change what is in use: a program listed for a profile
+        # is what turns picking by program into more than Default.
+        self.changed.connect(self._mark_active)
         _relay().found.connect(self._found)
         _relay().titled.connect(self._titled)
         _relay().probed.connect(self._probed)
@@ -841,12 +979,16 @@ class ProfilesEditor(QWidget):
 
     # ---- the form ---------------------------------------------------------
 
+    def forms(self):
+        """The forms whose labels share one column."""
+        return [self.use_form, self.writing_form, self.editor_form]
+
     def load(self, conf):
         self._filling = True
         self._default = profiles.default_profile(conf)
         self._named = profiles.named_profiles(conf)
         self.use_style.setChecked(bool(conf["profile_style"]))
-        self.by_app.setChecked(bool(conf["profile_by_app"]))
+        self._by_app = bool(conf["profile_by_app"])
         self.translation.setChecked(bool(conf["translation_enabled"]))
         self.style_learning.setChecked(bool(conf["style_learning"]))
         chosen = conf["profile_override"] if isinstance(conf["profile_override"], str) else ""
@@ -862,7 +1004,7 @@ class ProfilesEditor(QWidget):
         # Copies: the window keeps the last saved values to compare with, and
         # the profiles are edited in place.
         return copy.deepcopy([self._default, self._named, self.use_style.isChecked(),
-                self.by_app.isChecked(), self.translation.isChecked(),
+                self._by_app, self.translation.isChecked(),
                 self.style_learning.isChecked(), self._override])
 
     def store(self, conf):
@@ -873,7 +1015,7 @@ class ProfilesEditor(QWidget):
         if self._named != profiles.named_profiles(conf):
             conf["profiles"] = copy.deepcopy(self._named)
         conf["profile_style"] = self.use_style.isChecked()
-        conf["profile_by_app"] = self.by_app.isChecked()
+        conf["profile_by_app"] = self._by_app
         conf["translation_enabled"] = self.translation.isChecked()
         conf["style_learning"] = self.style_learning.isChecked()
         conf["profile_override"] = self._override
@@ -916,7 +1058,73 @@ class ProfilesEditor(QWidget):
                  "a program, so a browser listed above is used for every other "
                  "site.")
 
-    # ---- sites ------------------------------------------------------------
+    # ---- programs and sites -----------------------------------------------
+
+    @staticmethod
+    def _names(remove, remove_selected):
+        """A list of names, each with a cross that removes it; Delete removes
+        the selected ones."""
+        view = QListWidget()
+        view.setItemDelegate(_RemovableDelegate(view, remove))
+        view.viewport().installEventFilter(view.itemDelegate())
+        view.setMouseTracking(True)
+        view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        remove_key = QShortcut(QKeySequence.StandardKey.Delete, view)
+        remove_key.setContext(Qt.ShortcutContext.WidgetShortcut)
+        remove_key.activated.connect(remove_selected)
+        return view
+
+    def add_apps(self, text, profile=None):
+        """List the programs in `text`, separated by commas, for a named
+        profile (the selected one by default); returns the ones that were not
+        listed yet."""
+        profile = self.current() if profile is None else profile
+        if not any(profile is p for p in self._named):
+            return []
+        new = [name for name in profiles.clean({"apps": text})["apps"]
+               if name not in profile["apps"]]
+        if new:
+            self._set_apps(profile, profile["apps"] + new)
+        return new
+
+    def _set_apps(self, profile, names):
+        profile["apps"] = profiles.clean({"apps": names})["apps"]
+        if profile is self.current():
+            self._fill_apps(profile)
+        self.changed.emit()
+
+    def remove_selected_apps(self):
+        rows = {self.apps.row(item) for item in self.apps.selectedItems()}
+        profile = self.current()
+        if profile is not self._default and rows:
+            self._set_apps(profile, [name for i, name in enumerate(profile["apps"])
+                                     if i not in rows])
+
+    def _remove_app_at(self, row):
+        """The x on a program's row."""
+        profile = self.current()
+        if profile is not self._default and 0 <= row < len(profile["apps"]):
+            self._set_apps(profile, [name for i, name in enumerate(profile["apps"]) if i != row])
+
+    def _add_typed_app(self):
+        text = self.app_edit.text()
+        if text.strip():
+            self.add_apps(text)
+            self.app_edit.clear()
+
+    def _leave_app_edit(self):
+        # On the way to the button that reads a name, what was typed waits.
+        if QApplication.focusWidget() is not self.find_button:
+            self._add_typed_app()
+
+    def _fill_apps(self, profile):
+        self.apps.clear()
+        for name in profile.get("apps", []):
+            # As a name to read; what is matched is in its tooltip.
+            item = QListWidgetItem(program_title(name))
+            item.setToolTip(widgets.plain_tip(name))
+            self.apps.addItem(item)
+        self._fit_names(self.apps)
 
     def add_site(self, keyword, profile=None):
         """Add a keyword to a named profile (the selected one by default);
@@ -957,6 +1165,20 @@ class ProfilesEditor(QWidget):
             self.site_edit.clear()
             self._status("")
 
+    def _leave_site_edit(self):
+        if QApplication.focusWidget() is not self.read_site_button:
+            self._add_typed_site()
+
+    def typing(self):
+        """What is in the two fields and not added yet: an edit as well."""
+        return self.app_edit.text().strip(), self.site_edit.text().strip()
+
+    def take_typed(self):
+        """Add the program and the site still in their fields: saving counts
+        as leaving them, also where a click on a button does not."""
+        self._add_typed_app()
+        self._add_typed_site()
+
     def _site_renamed(self, item):
         """A keyword edited in place in the list."""
         if self._filling:
@@ -994,7 +1216,7 @@ class ProfilesEditor(QWidget):
         self._read_site()
 
     def _read_site(self):
-        """Off the main thread, like Find the program name, and answered
+        """Off the main thread, like the program in front, and answered
         through the same relay."""
         self._site_question = next(_QUESTIONS)
         asked, relay = self._site_question, _relay()
@@ -1039,14 +1261,11 @@ class ProfilesEditor(QWidget):
                      else t("“{site}” is already listed.", site=keyword), read)
 
     def _status(self, line, detail=""):
-        """The one line under the sites, with what lies behind it in its
-        tooltip. A tooltip has no plain-text mode and draws anything that
-        looks like markup as markup, and the detail carries a web page's own
-        title, so it is escaped and marked as rich text to show literally."""
+        """The one line under the sites, with what lies behind it, a web
+        page's own title in it, in its tooltip."""
         self.site_status.setText(line)
         self.site_status.setVisible(bool(line))
-        self.site_status.setToolTip(
-            "<qt>" + html.escape(detail) + "</qt>" if detail else "")
+        self.site_status.setToolTip(widgets.plain_tip(detail))
 
     def _fill_sites(self, profile):
         filling, self._filling = self._filling, True
@@ -1056,17 +1275,18 @@ class ProfilesEditor(QWidget):
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
             self.sites.addItem(item)
         self._filling = filling
-        self._fit_sites()
+        self._fit_names(self.sites)
 
-    def _fit_sites(self):
-        """The site list as tall as its rows, one row at least and four at
-        most, rather than a fixed box with one site floating at the top."""
-        row = self.sites.sizeHintForRow(0) if self.sites.count() else 0
+    @staticmethod
+    def _fit_names(view):
+        """A list of names as tall as its rows, up to four of them, and not
+        there at all while it is empty."""
+        view.setVisible(view.count() > 0)
+        row = view.sizeHintForRow(0) if view.count() else 0
         if row <= 0:
-            row = self.sites.fontMetrics().height() + 12
-        rows = min(4, max(1, self.sites.count()))
-        frame = self.sites.frameWidth() * 2 + 12
-        self.sites.setFixedHeight(row * rows + frame)
+            row = view.fontMetrics().height() + 12
+        view.setFixedHeight(row * min(4, max(1, view.count())) + view.frameWidth() * 2)
+        widgets.relayout(view.parentWidget())
 
     # ---- the profiles -----------------------------------------------------
 
@@ -1162,18 +1382,24 @@ class ProfilesEditor(QWidget):
     def _list_item(self, item, profile):
         """A profile's row: its name, and what it is matched by as muted meta."""
         if profile is self._default:
-            name, meta = t("Default"), t("When nothing else matches")
+            name, meta, shown = t("Default"), t("When nothing else matches"), []
         else:
             name = profile["name"]
-            meta = ", ".join(profile.get("apps", []) + profile.get("sites", []))
-            meta = meta or t("Chosen by hand")
-        active = self.active_profile() is profile
+            # As names to read, and in the tooltip as they are matched.
+            matched = profile.get("apps", []) + profile.get("sites", [])
+            shown = ([program_title(app) for app in profile.get("apps", [])]
+                     + profile.get("sites", []))
+            meta = ", ".join(matched) or t("Chosen by hand")
+        # Picked by program, no single one is in use.
+        active = self.active_profile() is profile and not (
+            profile is self._default and self.automatic())
         item.setText(name)
-        item.setToolTip(widgets.meta_line(meta, t("In use") if active else ""))
+        item.setToolTip(widgets.plain_tip(
+            widgets.meta_line(meta, t("In use") if active else "")))
         item.setData(Qt.ItemDataRole.AccessibleTextRole,
                      widgets.meta_line(name, meta, t("In use") if active else ""))
         item.setData(widgets.BODY_ROLE, name)
-        item.setData(widgets.META_ROLE, meta)
+        item.setData(widgets.META_ROLE, shown or meta)
         item.setData(widgets.KIND_ROLE, "profile")
         item.setData(widgets.LETTER_ROLE, name)
         item.setData(widgets.CHECK_ROLE, active)
@@ -1186,111 +1412,71 @@ class ProfilesEditor(QWidget):
             self._list_item(item, profile)
             self.list.addItem(item)
         self.list.blockSignals(with_signals)
-        QTimer.singleShot(0, self._fit_list)
+        self._show_invitation()
+        self._queue_align()
         self.list.setCurrentRow(max(0, min(row, len(self._named))))
         self._selected(self.list.currentRow())
 
-    def _place_switches(self, columns):
-        """The profile options in `columns` columns: two across the page,
-        one in the narrow column under the list."""
-        for box in self.switch_boxes:
-            self.switches.removeWidget(box)
-        for index, box in enumerate(self.switch_boxes):
-            self.switches.addWidget(box, index // columns, index % columns)
+    def _show_invitation(self):
+        """What a profile is for, while there is none besides Default."""
+        first = not self._named
+        self.invitation.setVisible(first)
+        self.side.inside.setStretch(2, int(first))
+        self._add_row.setStretch(0, int(first))
 
     def _arranged(self, wide):
-        """Profile options under the list beside the editor, and above both
-        when they are stacked; the list sized again for its new room."""
-        self.layout().removeWidget(self.everyone)
-        self.side_column.removeWidget(self.everyone)
-        if wide:
-            self.side_column.insertWidget(self.side_column.indexOf(self.list) + 1,
-                                          self.everyone)
-            self._place_switches(1)
-            # On the line of the editor's disclosure under its first card.
-            self.everyone.setContentsMargins(0, 12, 0, 0)
-            self.list.setMaximumHeight(16777215)
-        else:
-            self.layout().insertWidget(self.layout().indexOf(self.detection) + 1,
-                                       self.everyone)
-            self._place_switches(2)
-            self.everyone.setContentsMargins(0, 0, 0, 0)
-            self.list_gap.setFixedHeight(0)
-            self.list_header.setMinimumHeight(0)
-            self.list_header.setMaximumHeight(16777215)
-            # The wide height came from the editor; _fit_list sizes it again.
-            self.list.setMinimumHeight(110)
-            self.list.setMaximumHeight(320)
-        self.everyone.show()
-        QTimer.singleShot(0, self._fit_list)
+        """Side by side or stacked: the list sized again."""
+        self.split.box.setSpacing(PAIR_GAP if wide else 4)
+        # Over the editor a profile is one line, its programs in a column of
+        # their own, so that more of the editor is in view under the list.
+        self.list.itemDelegate().inline = not wide
+        self.list.scheduleDelayedItemsLayout()
+        self._queue_align()
+
+    def _show_editor(self, *_):
+        """Stacked, the editor is under the list and mostly below the fold: a
+        profile picked with the mouse or Enter brings its start into view."""
+        area = self.parentWidget()
+        while area is not None and not isinstance(area, QScrollArea):
+            area = area.parentWidget()
+        if area is None or self.split.wide:
+            return
+        top = self.writing.mapTo(area.widget(), QPoint(0, 0)).y()
+        area.ensureVisible(0, top + OPENED, 0, 0)
+        area.ensureVisible(0, top, 0, 0)
 
     def eventFilter(self, watched, event):
-        if event.type() in (QEvent.Type.Resize, QEvent.Type.Move, QEvent.Type.Show,
-                            QEvent.Type.Hide, QEvent.Type.LayoutRequest):
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
             self._queue_align()
         return super().eventFilter(watched, event)
 
     def _queue_align(self):
         if not self._aligning:
             self._aligning = True
-            QTimer.singleShot(0, self._align_side)
+            QTimer.singleShot(0, self._align)
 
-    def _align_side(self):
-        """Side by side, the list's actions on the line of the editor's
-        title, the list's top on the first card's top and its bottom on the
-        last card's bottom (as far as the pane has room for it)."""
+    def _align(self):
+        """The list as tall as its rows: stacked up to LIST_ROWS of them, and
+        beside the editor as many as its height has room for, which is never
+        fewer than SIDE_ROWS."""
         self._aligning = False
         try:
-            if not self.split.wide:
-                return
-            self.list_header.setFixedHeight(max(self.title_bar.height(),
-                                                self.list_header.sizeHint().height()))
-            viewport = self.editor_scroll.viewport()
-            # Measured in the editor's own coordinates, so a scrolled editor
-            # does not drag the list about.
-            origin = viewport.mapTo(self, QPoint(0, 0)).y()
-            cards = [box.frame for box in (self.writing, self.matching)
-                     if not box.isHidden()]
-            if not cards:
-                return
-            top = origin + cards[0].mapTo(self.editor, QPoint(0, 0)).y()
-            last = cards[-1]
-            bottom = origin + last.mapTo(self.editor, QPoint(0, last.height())).y()
-            bottom = min(bottom, origin + viewport.height())
-            # The header, the gap and the list follow one another down the
-            # side, a layout spacing apart.
-            above = (self.side.mapTo(self, QPoint(0, 0)).y() + self.list_header.height()
-                     + 2 * self.side_column.spacing())
-            self.list_gap.setFixedHeight(max(0, top - above))
-            list_top = above + self.list_gap.height()
-            # Room for the options under it, opened or not.
-            below = self.everyone.sizeHint().height() + self.side_column.spacing()
-            room = self.side.mapTo(self, QPoint(0, self.side.height())).y() - below - list_top
-            height = max(110, min(bottom - list_top, room))
-            self.list.setMinimumHeight(height)
-            self.list.setMaximumHeight(height)
+            wide = self.split.wide
+            rows = max(1, self.list.count())
+            whole = widgets.rows_height(self.list, rows if wide else min(LIST_ROWS, rows))
+            least = widgets.rows_height(self.list, min(SIDE_ROWS, rows)) if wide else whole
+            if (self.list.minimumHeight(), self.list.maximumHeight()) != (least, whole):
+                self.list.setMinimumHeight(least)
+                self.list.setMaximumHeight(whole)
+            # One width, so that the two fields end at one x as well.
+            reads = (self.find_button, self.read_site_button)
+            width = max(button.sizeHint().width() for button in reads)
+            for button in reads:
+                button.setMinimumWidth(width)
+            self._fit_names(self.apps)
+            self._fit_names(self.sites)
         except RuntimeError:
-            pass
-
-    def _fit_list(self):
-        """The list as tall as its profiles, up to its cap, so a handful of
-        them never hide behind a scroll bar. Stacked above the editor, the
-        pane holding it is capped too, and the list then leaves room in it
-        for its row of buttons rather than pushing them out of the pane.
-        Beside the editor it follows the editor's cards instead."""
-        if self.split.wide:
-            self._queue_align()
-            return
-        try:
-            rows = sum(self.list.sizeHintForRow(i) for i in range(self.list.count()))
-            room = self.list.maximumHeight()
-            side = self.list.parentWidget()
-            if side is not None and side.maximumHeight() < 16777215:
-                below = self.add_button.sizeHint().height() + side.layout().spacing()
-                room = min(room, side.maximumHeight() - below)
-            self.list.setMinimumHeight(max(60, min(room, max(110, rows + self.list.frameWidth() * 2 + 14))))
-        except RuntimeError:
-            pass
+            pass  # the editor went while the timer ran
 
     @staticmethod
     def matching_available():
@@ -1300,22 +1486,47 @@ class ProfilesEditor(QWidget):
     def _automatic(self):
         """Whether the empty choice picks a profile by the program in front,
         or only ever means the Default profile."""
-        return self.matching_available() and self.by_app.isChecked()
+        return self.matching_available() and self._by_app
 
     def active_profile(self):
         """The profile dictation uses unless the program in front picks one."""
         return next((profile for profile in self._named
                      if profile["name"] == self._override), self._default)
 
-    def use_current(self):
-        """Make the profile being edited the one dictation uses."""
-        profile = self.current()
-        self.use_profile("" if profile is self._default else profile["name"])
+    # What the choice of the profile in use holds besides the names.
+    AUTOMATIC, DEFAULT = object(), object()
+
+    def _fill_use(self):
+        """The choice again, from the profiles and what is in use: picking by
+        the program in front (where this desktop can tell), Default, and each
+        profile by its name."""
+        self.use.clear()
+        if self.matching_available():
+            self.use.addItem(t("Automatic, by program"), self.AUTOMATIC)
+        self.use.addItem(t("Default"), self.DEFAULT)
+        for name in self.profile_names():
+            self.use.addItem(name, name)
+        # By position: two of the entries are markers, not values Qt compares.
+        kinds = [self.use.itemData(row) for row in range(self.use.count())]
+        chosen = self._override or (self.AUTOMATIC if self._automatic() else self.DEFAULT)
+        self.use.setCurrentIndex(kinds.index(chosen) if chosen in kinds else 0)
+
+    def _use_chosen(self, row):
+        """The choice made in the box."""
+        chosen = self.use.itemData(row)
+        by_app = {self.AUTOMATIC: True, self.DEFAULT: False}.get(chosen, self._by_app)
+        if chosen is self.DEFAULT and not self.matching_available():
+            by_app = self._by_app  # kept for a desktop that can
+        name = chosen if isinstance(chosen, str) else ""
+        if (name, by_app) != (self._override, self._by_app):
+            self._override, self._by_app = name, by_app
+            self._mark_active()
+            self.changed.emit()
 
     def use_profile(self, name):
         """Make the named profile the one dictation uses, or with "" go back
         to Default (or to picking by the program in front, where that is on).
-        What Use this profile does, and the home window's profile chip."""
+        What the home window's profile chip does."""
         if name and name not in self.profile_names():
             name = ""
         if name == self._override:
@@ -1330,52 +1541,50 @@ class ProfilesEditor(QWidget):
             profile.get("apps") or profile.get("sites") for profile in self._named)
 
     def _mark_active(self):
-        """The check in the list and the button beside the title, again."""
+        """The check in the list and the choice over it, again."""
         for row, profile in enumerate([self._default] + self._named):
             item = self.list.item(row)
             if item is not None:
                 self._list_item(item, profile)
-        self._sync_use_button()
+        self._fill_use()
 
-    def _sync_use_button(self):
-        current = self.current()
-        active = current is self.active_profile()
-        self.use_button.setText(t("In use") if active else t("Use this profile"))
-        self.use_button.setEnabled(not active)
-        if current is self._default and self._automatic():
-            tip = t("Dictation picks a profile by the program in front, and "
-                    "this one when none of them lists it.")
-        elif active:
-            tip = t("Dictation uses this profile.")
-        else:
-            tip = t("Use this profile for every dictation.")
-        self.use_button.setToolTip(tip)
-
-    def _open_options_if_needed(self, profile):
-        """Open Profile options when a switch in it, being off, is what
-        greys out a part of `profile`: the reason is then in view."""
-        blocked = ((profile["style"] or profile["instruction"])
-                   and not self.use_style.isChecked())
-        blocked = blocked or (profile["translate_to"] and not self.translation.isChecked())
-        blocked = blocked or (profile["learned"] and not self.style_learning.isChecked())
-        blocked = blocked or (profile is not self._default and self.matching_available()
-                              and (profile.get("apps") or profile.get("sites"))
-                              and not self.by_app.isChecked())
-        if blocked:
-            self.everyone.set_expanded(True)
+    def _off_note(self, words, switch):
+        """`words` with a link that turns `switch` back on."""
+        holder = QWidget()
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        note = _muted(words)
+        note.setWordWrap(False)
+        row.addWidget(note)
+        turn_on = QPushButton(t("Turn on"))
+        turn_on.setObjectName("link")
+        turn_on.setAutoDefault(False)
+        turn_on.setCursor(Qt.CursorShape.PointingHandCursor)
+        turn_on.setAccessibleName(t("Turn on: {name}", name=switch.text()))
+        turn_on.clicked.connect(lambda: switch.setChecked(True))
+        row.addWidget(turn_on)
+        row.addStretch(1)
+        return holder
 
     def _selected(self, _row=None):
         profile = self.current()
         named = profile is not self._default
         self._filling = True
-        self.editor_title.setText(t("Edit {name}", name=profile["name"] if named
-                                    else t("Default")))
-        self.apps.setText(", ".join(profile.get("apps", [])))
-        self.apps.setCursorPosition(0)
+        self.editor_title.setText(t("{name} profile", name=profile["name"]) if named
+                                  else t("Default profile"))
+        if named:
+            self.matching.heading.setText(t("Where the {name} profile is used",
+                                            name=profile["name"]))
         matching = self.matching_available()
-        self.apps.setEnabled(named and matching)
-        self.apps_label.setEnabled(named and matching)
-        self.find_button.setEnabled(named and matching)
+        self.app_edit.clear()
+        self.site_edit.clear()
+        self._fill_apps(profile)
+        if self._find_target is None:
+            self.found.setText("")
+        for widget in (self.apps, self.app_edit, self.add_app_button, self.apps_label):
+            widget.setEnabled(named and matching)
+        self.find_button.setEnabled(named and matching and not self._finding())
         # Default is what is used when nothing matches: it has nothing to be
         # matched by, so no Matching box at all. Where matching cannot work,
         # the rules fold behind one row and stay there to be looked at.
@@ -1398,62 +1607,65 @@ class ProfilesEditor(QWidget):
         for key, box in self.style_boxes.items():
             index = box.findData(profile["style"].get(key, ""))
             box.setCurrentIndex(max(0, index))
-        self.instruction.setText(profile["instruction"])
-        # From the start: scrolled to its end, a long line hides its first
-        # letters behind the frame. Again once it has its width, which it
-        # may not have yet.
-        self.instruction.setCursorPosition(0)
-        # A bound method rather than a lambda: Qt drops the call if the editor
-        # is deleted first, and a lambda would reach into a deleted widget.
-        QTimer.singleShot(0, self._instruction_from_start)
+        self.instruction.setPlainText(profile["instruction"])
         self.target.setCurrentIndex(max(0, self.target.findData(profile["translate_to"])))
         learned = style_summary(profile["learned"])
         self.learned.setText(t("Learned from your examples: {preferences}",
                                preferences=learned) if learned else "")
         self.writing_form.setRowVisible(self.learned, bool(learned))
         self.writing_form.setRowVisible(self.reset_learned, bool(learned))
-        self.rename_button.setEnabled(named)
-        self.remove_button.setEnabled(named)
-        self._sync_use_button()
-        self._open_options_if_needed(profile)
+        self.rename_action.setEnabled(named)
+        self.remove_action.setEnabled(named)
+        self._fill_use()
+        if profile["learned"] and not self.style_learning.isChecked():
+            self.learning.set_expanded(True)
         self._filling = False
-
-    def _instruction_from_start(self):
-        if not self.instruction.hasFocus():
-            self.instruction.setCursorPosition(0)
 
     def _edited(self, *_):
         if self._filling:
             return
         profile = self.current()
         if profile is not self._default:
-            profile["apps"] = profiles.clean({"apps": self.apps.text()})["apps"]
             item = self.list.currentItem()
             if item is not None:
                 self._list_item(item, profile)
         profile["style"] = {key: box.currentData()
                             for key, box in self.style_boxes.items()
                             if box.currentData()}
-        profile["instruction"] = self.instruction.text().strip()[:2000]
+        # One line in the instructions sent, however it was typed.
+        profile["instruction"] = " ".join(self.instruction.toPlainText().split())[:2000]
         profile["translate_to"] = self.target.currentData() or ""
         self.changed.emit()
 
     def _switched(self, *_):
         self._sync_switches()
         if not self._filling:
-            self._sync_use_button()
             self.changed.emit()
 
     def _sync_switches(self):
-        # Never shown checked but greyed out: where the program in front
-        # cannot be told, the switch is left out and the notice says why. Its
-        # stored value is kept for a desktop that can.
-        self.by_app.setVisible(self.matching_available())
-        for box in self.style_boxes.values():
-            box.setEnabled(self.use_style.isChecked())
-        self.instruction.setEnabled(self.use_style.isChecked())
-        self.target.setEnabled(self.translation.isChecked())
+        self.writing_form.setRowVisible(self.style_off, not self.use_style.isChecked())
+        self.writing_form.setRowVisible(self.translation_off, not self.translation.isChecked())
+        for field, switch in [(field, self.use_style) for field in (
+                *self.style_boxes.values(), self.instruction)] + [(self.target, self.translation)]:
+            self.writing_form.setRowVisible(field, switch.isChecked())
         self.teach.setEnabled(self.style_learning.isChecked())
+
+    def _row_actions(self, index):
+        """What a row offers: Rename and Delete behind its dots. Default can
+        be neither."""
+        return [("more", t("More"), self._row_more)] if index.row() > 0 else []
+
+    def _row_more(self, number):
+        self.select(number)
+        rect = self.list.visualRect(self.list.model().index(number, 0))
+        spot = self.list.itemDelegate().action_rects(rect, [None])[-1]
+        self.row_menu.popup(self.list.viewport().mapToGlobal(spot.bottomLeft()))
+
+    def _list_menu(self, point):
+        row = self.list.indexAt(point).row()
+        if row > 0:
+            self.select(row)
+            self.row_menu.popup(self.list.viewport().mapToGlobal(point))
 
     def _add(self):
         name, ok = QInputDialog.getText(self, t("Add profile"), t("Name"))
@@ -1473,13 +1685,33 @@ class ProfilesEditor(QWidget):
 
     def _show_found_row(self):
         """The line under Programs only while it has something to say."""
-        named = self.current() is not self._default
-        self.editor_form.setRowVisible(self.found, named and bool(self.found.text()))
+        self.found.setVisible(bool(self.found.text()))
+
+    def _finding(self):
+        """Whether the program in front is about to be asked for."""
+        return self._find_timer.isActive()
 
     def _find_program(self):
-        self.found.setText(t("Switch to the program now…"))
+        if self.current() is self._default:
+            return
+        self._find_target, self._find_left = self.current(), 3
+        self.find_button.setEnabled(False)
+        self._say_find()
+        self._find_timer.start()
+
+    def _say_find(self):
+        self.found.setText(t("Switch to the program… {seconds}", seconds=self._find_left))
         self._show_found_row()
-        self._find_timer.start(3000)
+
+    def _find_tick(self):
+        self._find_left -= 1
+        if self._find_left > 0:
+            self._say_find()
+            return
+        self._find_timer.stop()
+        self.find_button.setEnabled(self.current() is not self._default
+                                    and self.matching_available())
+        self._show_found()
 
     def _show_found(self):
         """Ask on a thread of its own: the asking is up to three subprocesses,
@@ -1505,6 +1737,16 @@ class ProfilesEditor(QWidget):
         # on top of it, and another editor's is not this one's to show.
         if asked != self._asked:
             return
-        self.found.setText(t("In front: {name}", name=name) if name
-                           else t("The program in front could not be found out."))
+        target, self._find_target = self._find_target, None
+        if not name:
+            said = t("The program in front could not be found out.")
+        elif target is None or not any(target is p for p in self._named):
+            # Removed, or the settings reloaded, while the countdown ran.
+            said = t("The profile changed meanwhile; nothing was added.")
+        else:
+            added = self.add_apps(name, target)
+            shown = program_title(added[0] if added else name)
+            said = (t("Added “{site}”.", site=shown) if added
+                    else t("“{site}” is already listed.", site=shown))
+        self.found.setText(said)
         self._show_found_row()

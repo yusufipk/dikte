@@ -51,7 +51,7 @@ import zipfile
 from . import hardware
 from . import hub
 from . import paths
-from .i18n import t
+from .i18n import decimal, t
 
 HOST = "127.0.0.1"
 # The path api.py asks for, so its URL and the server's line up.
@@ -267,9 +267,21 @@ class LocalError(Exception):
 def human_size(count):
     for unit in ("B", "KB", "MB", "GB"):
         if count < 1024 or unit == "GB":
-            return f"{count:.0f} {unit}" if unit == "B" else f"{count:.1f} {unit}"
+            return f"{decimal(count, 0 if unit == 'B' else 1)} {unit}"
         count /= 1024.0
-    return f"{count:.1f} GB"
+    return f"{decimal(count)} GB"
+
+
+def rough_size(count):
+    """A size the way a person says it: "550 MB", "0.9 GB", "2.9 GB". What a
+    choice needs is the scale, not the fourth digit."""
+    megabytes = count / (1024 * 1024)
+    if megabytes < 1:
+        return "1 MB"
+    if megabytes < 900:
+        step = 10 if megabytes >= 100 else 1
+        return f"{round(megabytes / step) * step:.0f} MB"
+    return f"{decimal(megabytes / 1024)} GB"
 
 
 # --- fetching -------------------------------------------------------------
@@ -1046,6 +1058,27 @@ def _read_memory():
     except (AttributeError, OSError, ValueError):
         pass
     return 0
+
+
+def model_title(name):
+    """A model file as people call the model: "ggml-large-v3-turbo-q5_0.bin"
+    is "Whisper Large v3 Turbo", "gemma-4-E2B-it-Q4_K_M.gguf" is "Gemma 4
+    E2B". The quantisation and the file itself are left to whoever asks for
+    more than the name."""
+    stem = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    whisper = stem.startswith(WHISPER_PREFIX) and stem.endswith(WHISPER_SUFFIX)
+    stem = re.sub(r"\.(bin|gguf)$", "", stem.removeprefix(WHISPER_PREFIX if whisper else ""),
+                  flags=re.IGNORECASE)
+    stem = re.sub(r"[-.](i?q\d\w*|b?f16|f32|mxfp4)$", "", stem, flags=re.IGNORECASE)
+    english = stem.endswith(".en")
+    stem = stem.removesuffix(".en")
+    if not whisper:
+        # What every model offered here is: tuned to follow instructions.
+        stem = re.sub(r"-(it|instruct)$", "", stem, flags=re.IGNORECASE)
+    words = [word if re.fullmatch(r"v\d+", word) else word[:1].upper() + word[1:]
+             for word in stem.split("-") if word]
+    title = " ".join((["Whisper"] if whisper else []) + words) if words else name
+    return t("{model} (English)", model=title) if english else title
 
 
 def accelerator():
