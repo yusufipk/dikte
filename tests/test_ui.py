@@ -280,7 +280,6 @@ class Settings(DikteTest):
             self.assertFalse(window.lengths_row.isHidden())
             if not says:
                 self.assertIn("blocks clicks", window.lengths_note.text())
-            self.assertEqual(says, not window.lengths_warning.isHidden())
             return says
 
         self.assertFalse(window.overlay_lengths.isChecked())
@@ -433,7 +432,7 @@ class Settings(DikteTest):
                 window = self.window(self.config(ui_language=language))
                 window.resize(width, 700)
                 window.show()
-                window.overlay_lengths.setChecked(True)
+                window.overlay_lengths.setChecked(False)
                 if not fits:
                     # Too long with any font a machine may have.
                     window.dirty_label.setText(window.dirty_label.text() * 3)

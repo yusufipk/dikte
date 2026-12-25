@@ -2111,11 +2111,11 @@ class SettingsWindow(QDialog):
         self.overlay_lengths.setToolTip(t(
             "The choices are {short}, {normal} and {long}. The profile keeps its own setting.",
             **{key: t(name) for key, name in profiles.LENGTH_NAMES.items()}))
-        # Said only to whoever turned it on: how far a choice reaches and what
-        # it costs or, without a model rewriting the text, that there is
-        # nothing for it to change.
+        # Said while it is on: how far a choice reaches and what it costs or,
+        # without a model rewriting the text, that there is nothing for it to
+        # change.
         self.lengths_note = WrappedLabel()
-        self.lengths_warning = widgets.GlyphLabel("warning", "warn", 16)
+        self.lengths_note.setObjectName("muted")
         self.lengths_link = QPushButton(t("Go to Models"))
         self.lengths_link.setObjectName("link")
         # Right behind the sentence, where only an underline sets it apart in
@@ -2129,7 +2129,6 @@ class SettingsWindow(QDialog):
         # its border) and the spacing the theme gives a QCheckBox.
         self.lengths_row.layout().setContentsMargins(23, 0, 0, 0)
         self.lengths_row.layout().setSpacing(6)
-        self.lengths_row.layout().insertWidget(0, self.lengths_warning)
         self.lengths_row.layout().addStretch()
         # One row of the form, so that the note stands closer to its own box
         # than two settings stand to each other.
@@ -2148,13 +2147,6 @@ class SettingsWindow(QDialog):
         note = (t("A pick lasts for that dictation; the indicator blocks clicks while recording.")
                 if used else t("Cleanup is off, so the choices do not appear."))
         self.lengths_note.setText(note)
-        # A ticked box that does nothing must not look like one that works.
-        self.lengths_warning.setVisible(not used)
-        # The glyph has some air of its own on the left.
-        self.lengths_row.layout().setContentsMargins(23 if used else 20, 0, 0, 0)
-        self.lengths_note.setObjectName("muted" if used else "")
-        self.lengths_note.style().unpolish(self.lengths_note)
-        self.lengths_note.style().polish(self.lengths_note)
         # No wider than its words, so that the link follows them.
         self.lengths_note.setMaximumWidth(
             self.lengths_note.fontMetrics().horizontalAdvance(note) + 4)

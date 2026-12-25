@@ -207,7 +207,8 @@ def capture_theme(name, output):
                 settings.cleanup_enabled.setChecked(not "unused" in case)
                 widget = settings
             elif case.startswith("settings-"):
-                settings.overlay_lengths.setChecked(False)
+                # The link to the setting is only there while that is off.
+                settings.overlay_lengths.setChecked(not case.endswith(("-focus", "-arrived")))
                 settings.cleanup_enabled.setChecked(True)
                 settings.show_page(case.removeprefix("settings-").removesuffix("-narrow")
                                    .removesuffix("-focus").removesuffix("-arrived"))
