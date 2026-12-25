@@ -4,11 +4,14 @@ import math
 import os
 import sys
 
-from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF
-from PyQt6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath, QPen, QFontMetrics
-from PyQt6.QtWidgets import QWidget, QApplication
+from PyQt6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QPoint, QPointF, QRect,
+                          QRectF, Qt, QTimer, QVariantAnimation, pyqtSignal)
+from PyQt6.QtGui import (QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QPainter,
+                         QPainterPath, QPen)
+from PyQt6.QtWidgets import QApplication, QLabel, QToolTip, QWidget
 
 from . import mac_window
+from . import profiles
 from . import theme
 from .i18n import t
 
@@ -19,15 +22,54 @@ NOTE_LINES = 2     # how many of them a note may take before it is elided
 MIN_WIDTH = 210
 MAX_WIDTH = 460
 MARGIN = 28
+LEAST_MARGIN = 8   # on a screen too narrow for the lengths and the whole of it
 GAP = 10        # between two indicators sharing a corner
 FOLLOW_EVERY = 8   # ticks between two looks for the pointer: about four a second
 # How long a recording may go without its first block of sound before the
 # indicator says the microphone is still opening. See Overlay.opening.
 OPENING_AFTER_MS = 250
 
+# What picking a length does to the dictation being spoken, on its tooltip. See
+# Overlay.offer_lengths. Normal and Full say what goes, in the same words, so
+# that the difference can be read off the two. Nothing here promises that
+# repetition stays under Full: the cleanup instruction may still remove it.
+LENGTH_TIPS = {
+    "short": "Says the same in fewer words.",
+    "normal": "Drops filler and repetition.",
+    "long": "Drops filler only and does not shorten your phrasing.",
+}
+# Normal without the built-in cleanup instruction, which is what drops those.
+PLAIN_NORMAL_TIP = "Leaves the length as it comes out."
+TIP_GAP = 8          # from the bar, and from the edge of the screen, to a tooltip
+TIP_MS = 10000       # how long one stays under a pointer that does not move
+LENGTH_HEIGHT = 28   # the control in the bar; a click counts over the whole bar's height
+LENGTH_PAD = 8       # on either side of a word
+LENGTH_INSET = 2     # from the end of a length to its mark
+LENGTH_WIDTH = 36    # the least a length takes, however short its word
+LENGTH_GAP = 6       # from the recording's part of the bar to the control
+LENGTH_EDGE = 8      # from the control to the end of the bar
+RIBBON = 162         # what the recording takes beside them: 14 bars and the clock
+LEAST_RIBBON = 130   # and what it keeps of that on a narrow screen: seven bars
+BAR_STEP = 4.8       # the closest two of the ribbon's bars may stand beside them
+# How long a bar that was clickable keeps its shape and its clicks once the
+# recording is over. See Overlay._let_go.
+LET_GO_AFTER_MS = 300
+DRAW_IN_MS = 150     # and how long it then takes to draw in
+FADED = 0.45         # what is left of the lengths on it until then
+
 STATE_ROLES = {"recording": "rec", "asking": "ask", "meeting": "rec", "busy": "accent",
                "done": "ok", "warning": "warn", "error": "err"}
 LIVE = ("recording", "asking", "meeting")
+
+
+def can_offer_lengths():
+    """Whether a click on the indicator leaves the focus where it is.
+
+    A Wayland compositor gives it to the window that was clicked, whatever that
+    window asks for, and the text would no longer land where it was meant to.
+    Dikte runs under XWayland wherever there is one, so this is rarely so.
+    """
+    return not QGuiApplication.platformName().startswith("wayland")
 
 
 # KWin's interface, kept once one has been built. See _compositor_screen.
@@ -87,10 +129,53 @@ def active_screen():
             or QApplication.primaryScreen())
 
 
+class LengthTip(QLabel):
+    """What a length does, in the look of the bar it belongs to. QToolTip is a
+    square window placed by the pointer, and neither can be changed from here."""
+
+    def __init__(self, parent):
+        super().__init__(parent, Qt.WindowType.ToolTip
+                         | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint
+                         | Qt.WindowType.WindowTransparentForInput
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setFont(QToolTip.font())
+        self.setContentsMargins(10, 6, 10, 6)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(TIP_MS)
+        self._timer.timeout.connect(self.hide)
+
+    def say(self, text, colors):
+        self._fill, self._edge = colors["surface"], colors["border"]
+        palette = self.palette()
+        palette.setColor(self.foregroundRole(), colors["text"])
+        self.setPalette(palette)
+        self.setText(text)
+        self.resize(self.sizeHint())   # adjustSize() stops at a part of the screen
+        self._timer.start()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(self._edge, 1))
+        painter.setBrush(self._fill)
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+        painter.end()
+        super().paintEvent(event)
+
+
 class Overlay(QWidget):
     """One indicator. Give it `below` and it stacks on top of that one instead
     of covering it, which is what lets a dictation and a command to the agent be
     under way at the same time and still both be visible."""
+
+    # A length clicked while a dictation is recorded: a key of LENGTHS.
+    length_picked = pyqtSignal(str)
 
     def __init__(self, corner="bottom-left", below=None, dismissable=False,
                  screen_name="", follow_pointer=False, theme_name=theme.DEFAULT):
@@ -133,6 +218,17 @@ class Overlay(QWidget):
         self._concealed = True
         self._shown_on = ""   # the screen it was last put on, by name
         self._looks = 0       # ticks since the pointer was last looked for
+        # Which length is marked beside the ribbon, "" while that is not known
+        # yet, or None while none are offered. See offer_lengths.
+        self.length = None
+        self._tidied = True       # by the built-in instruction; see PLAIN_NORMAL_TIP
+        self._takes_clicks = dismissable   # the window on screen, as it is now
+        self._clicks_size = None   # and the area X11 was given then; see _take_clicks
+        self._margin = MARGIN     # to the edges of the screen; see _reposition
+        self._hovered = ""        # the length under the pointer
+        self._tip = None          # a LengthTip, once one was asked for
+        self._next_line = ""      # see expect()
+        self._length_words = []   # (key, word, its width, its box's), as last measured
 
         flags = (
             Qt.WindowType.FramelessWindowHint
@@ -152,9 +248,9 @@ class Overlay(QWidget):
         # attribute only makes Qt drop the event it already took, so the click
         # never reaches the window below. The flag is the one that tells the
         # display server the window has no input region at all. It is read when
-        # the window is created and cannot be turned off later without the
-        # window being torn down and built again. Concealed indicators are
-        # unmapped in _conceal so they cannot intercept clicks.
+        # the window is created; a change of it later goes through
+        # _set_clickable and _take_clicks. Concealed indicators are unmapped
+        # in _conceal so they cannot intercept clicks.
         if dismissable:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:
@@ -178,6 +274,17 @@ class Overlay(QWidget):
         self._opening_timer.setInterval(OPENING_AFTER_MS)
         self._opening_timer.timeout.connect(self._still_opening)
 
+        self._letting_go = QTimer(self)
+        self._letting_go.setSingleShot(True)
+        self._letting_go.setInterval(LET_GO_AFTER_MS)
+        self._letting_go.timeout.connect(self._let_go)
+
+        self._drawing_in = QVariantAnimation(self)
+        self._drawing_in.setDuration(DRAW_IN_MS)
+        self._drawing_in.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._drawing_in.valueChanged.connect(lambda _across: self.update())
+        self._drawing_in.finished.connect(self._drawn_in)
+
     # ---- public API --------------------------------------------------
 
     def show_recording(self, asking=False):
@@ -195,6 +302,39 @@ class Overlay(QWidget):
         self._hide_timer.stop()
         self._appear()
         self._opening_timer.start()
+
+    def offer_lengths(self, length, tidied=True):
+        """Show the lengths beside a dictation's ribbon, `length` marked, or
+        with None show nothing, which is how it starts.
+
+        Called before a recording for the bar it comes up as, and again when
+        the profile it starts from has been found out; until then it is "" and
+        none is marked. Only a dictation shows them: a command, a meeting and
+        an outcome have no length to choose. `tidied` is whether the built-in
+        cleanup instruction is what the text goes through, which decides what
+        Normal can say it does.
+        """
+        self._tidied = tidied
+        if length == self.length:
+            return
+        before, self.length = self.choosing, length
+        if self._concealed or self.state != "recording":
+            return
+        if before != self.choosing:
+            self._appear()
+        self._say_state()
+        self.update()
+
+    def expect(self, line):
+        """The progress line that will follow the first one after this
+        recording. The bar draws in to a width that holds both, so that it
+        changes once and not again when the second line comes."""
+        self._next_line = line
+
+    @property
+    def choosing(self):
+        """Whether the lengths are on the bar."""
+        return self.state == "recording" and self.length is not None
 
     def set_note(self, note):
         """A short line under the recording's ribbon, gone with the recording.
@@ -264,7 +404,64 @@ class Overlay(QWidget):
         if self.dismissable and self.state == "busy":
             self.muted = True
             self.dismiss()
+        elif event.button() == Qt.MouseButton.LeftButton:
+            # On the press, not the release: the hand is back on its work
+            # sooner, and a wrong length is put right by another click.
+            self._hide_tip()
+            picked = self._length_at(event.position().x())
+            if picked and picked != self.length:
+                self.length = picked
+                self._say_state()
+                self.update()
+                self.length_picked.emit(picked)
         event.accept()
+
+    def mouseMoveEvent(self, event):
+        self._hover(self._length_at(event.position().x()))
+
+    def leaveEvent(self, _event):
+        self._hover("")
+
+    def event(self, event):
+        if event.type() == QEvent.Type.ToolTip and self.choosing:
+            key = self._length_at(event.pos().x())
+            box = next((box for name, _word, box in self._length_boxes() if name == key), None)
+            if box is None:
+                self._hide_tip()
+            else:
+                self._show_tip(t(PLAIN_NORMAL_TIP if key == "normal" and not self._tidied
+                                 else LENGTH_TIPS[key]), box)
+            return True
+        return super().event(event)
+
+    def _hide_tip(self):
+        if self._tip is not None:
+            self._tip.hide()
+
+    def _show_tip(self, text, box):
+        """The tooltip off the bar, on its side facing the middle of the
+        screen: opened at the pointer it covers the words it explains. It stays
+        between the ends of the bar, to read as a part of it; a wider one
+        starts at the end nearest the screen's edge."""
+        if self._tip is None:
+            self._tip = LengthTip(self)
+        tip = self._tip
+        tip.say(text, self.colors)
+        area = self._screen().availableGeometry()
+        first, last = self.x(), self.x() + self.width() - tip.width()
+        if first <= last:
+            middle = self.mapToGlobal(box.center().toPoint()).x()
+            x = max(first, min(middle - tip.width() // 2, last))
+        else:
+            x = first if "left" in self.corner else last
+        x = max(area.left() + TIP_GAP, min(x, area.right() + 1 - TIP_GAP - tip.width()))
+        y = (self.y() + self.height() + TIP_GAP if "top" in self.corner
+             else self.y() - TIP_GAP - tip.height())
+        # Not move(), which places the frame a platform may put around it.
+        tip.setGeometry(QRect(QPoint(x, y), tip.size()))
+        tip.show()
+        if sys.platform == "darwin":
+            mac_window.keep_on_screen(tip)
 
     @property
     def showing(self):
@@ -334,6 +531,9 @@ class Overlay(QWidget):
         if self.paused and self.state in LIVE:
             name = t("Paused")
         description = self.message or self.note
+        if self.choosing and self.length:
+            description = t("{name}: {value}", name=t("Text length"),
+                            value=t(profiles.LENGTH_NAMES[self.length]))
         if name and description and self.state not in LIVE:
             name = f"{name}. {description}"
         if self.accessibleDescription() != description:
@@ -341,18 +541,112 @@ class Overlay(QWidget):
         if name and self.accessibleName() != name:
             self.setAccessibleName(name)
 
+    def _hover(self, key):
+        if self.dismissable or key == self._hovered:
+            return
+        self._hovered = key
+        self._hide_tip()
+        if key:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.unsetCursor()
+        self.update()
+
+    def _set_clickable(self):
+        """Take the mouse while there are lengths to click; True when the
+        window was rebuilt for it.
+
+        Changing the widget's own flag takes the window down until the next
+        show(), and _appear then hands it the clicks. That is kept to the moment a bar comes up. Once a recording is
+        over the bar stays on screen with its progress and its outcome, and
+        must not blink in between: _let_go changes the live window instead.
+        """
+        if self.dismissable:
+            return False
+        if not self._concealed and self.state not in LIVE:
+            if self._takes_clicks and not self._letting_go.isActive():
+                self._letting_go.start()
+            return False
+        self._letting_go.stop()
+        self._drawing_in.stop()
+        through = Qt.WindowType.WindowTransparentForInput
+        if bool(self.windowFlags() & through) == self.choosing:
+            self.setWindowFlag(through, not self.choosing)
+            self.setMouseTracking(self.choosing)
+            self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, self.choosing)
+            self._takes_clicks = False
+            self._clicks_size = None
+            return True
+        return False
+
+    def _take_clicks(self, on):
+        """Turn the clicks on or off in the window as it stands. The platform
+        plugins act on a flag changed on a live QWindow (the input shape on
+        X11, WS_EX_TRANSPARENT on Windows, ignoresMouseEvents on macOS), and
+        where one did not, the bar would only keep the clicks it had.
+
+        X11 is given the area of the moment and keeps to it, so a bar that
+        changes its size has to hand it over again, and Qt passes on only a
+        flag that changed."""
+        self._takes_clicks = on
+        told_once = on and QGuiApplication.platformName() == "xcb"
+        self._clicks_size = self._area() if told_once else None
+        handle = self.windowHandle()
+        if handle is not None:
+            if on:
+                handle.setFlag(Qt.WindowType.WindowTransparentForInput, True)
+            handle.setFlag(Qt.WindowType.WindowTransparentForInput, not on)
+
+    def _area(self):
+        return self.size(), self.devicePixelRatioF()   # X11 counts real pixels
+
+    def _outgrew_clicks(self):
+        return self._clicks_size is not None and self._clicks_size != self._area()
+
+    def _let_go(self):
+        """The recording has been over for a moment: let the clicks through
+        again and draw in. Not at once, because a click aimed at a length as
+        the recording ended would land in the window under the bar and move
+        the caret there, right before the text is pasted.
+
+        Only what is painted draws in, and the window follows at the end: a
+        window resized and moved on every frame shivers in the right corners.
+        """
+        self._take_clicks(False)
+        if sys.platform == "darwin":
+            mac_window.keep_on_screen(self)
+        self._drawing_in.setStartValue(float(self.width()))
+        self._drawing_in.setEndValue(float(self._wanted))
+        self._drawing_in.start()
+
+    def _drawn_in(self):
+        self._resize_to_content()
+        self._reposition()
+        self.update()
+
     def _appear(self):
+        if self.state != "busy":
+            self._next_line = ""
         self._say_state()
+        rebuilt = self._set_clickable()
+        if not self.choosing:
+            self._hover("")
+            self._hide_tip()
         self._resize_to_content()
         self._reposition()
         if not self.isVisible():
             self.show()
+        if self.choosing and (not self._takes_clicks or self._outgrew_clicks()):
+            # After the resize and after show(): X11 is given the clickable
+            # area as the window is now, and a hidden one still has the size
+            # it was hidden with.
+            self._take_clicks(True)
         if sys.platform == "darwin":
             # After show(), because the window it works on does not exist until
             # then, and every time, because a window Qt rebuilt has the setting
             # again at its default.
             mac_window.keep_on_screen(self)
-        if self._concealed:
+        if self._concealed or rebuilt:
             self.raise_()
             self._concealed = False
         if not self._anim.isActive():
@@ -361,6 +655,11 @@ class Overlay(QWidget):
     def _conceal(self):
         """Unmap the window so bare X11 desktops do not show a black rectangle."""
         self._anim.stop()
+        self._letting_go.stop()
+        self._drawing_in.stop()
+        self._hover("")   # a window hidden under the pointer is not always told it left
+        self._hide_tip()
+        self._next_line = ""
         self.state = "hidden"
         self._concealed = True
         self.hide()
@@ -370,8 +669,13 @@ class Overlay(QWidget):
         if self.state in LIVE:
             # A meeting runs long enough to need an hours field.
             width = MIN_WIDTH + (24 if self.state == "meeting" else 0)
-            if self.opening:
-                metrics = QFontMetrics(self._label_font())
+            metrics = QFontMetrics(self._label_font())
+            if self.choosing:
+                # Always the room the opening line needs, so that the lengths
+                # do not move once the sound arrives, which is just when
+                # somebody may be aiming at one.
+                width = max(RIBBON, metrics.horizontalAdvance(t("Mic opening…")) + 48)
+            elif self.opening:
                 width = max(width, min(MAX_WIDTH, metrics.horizontalAdvance(
                     t("Opening the microphone…")) + 76))
             if self.note:
@@ -383,9 +687,109 @@ class Overlay(QWidget):
         else:
             metrics = QFontMetrics(self._label_font())
             extra = 76 + (18 if self._can_dismiss else 0)
-            width = max(MIN_WIDTH,
-                        min(MAX_WIDTH, metrics.horizontalAdvance(self.message) + extra))
+            words = max(metrics.horizontalAdvance(self.message),
+                        metrics.horizontalAdvance(self._next_line))
+            width = max(MIN_WIDTH, min(MAX_WIDTH, words + extra))
+        if self.choosing:
+            self._measure_lengths()
+            width += LENGTH_GAP + self._lengths_width() + LENGTH_EDGE
+        self._wanted = width
+        if self._shrinking:
+            self._drawing_in.setEndValue(float(width))
+        if self._shrinking or self._letting_go.isActive():
+            width = max(width, self.width())
         self.resize(width, height)
+
+    @property
+    def _shrinking(self):
+        return self._drawing_in.state() != QAbstractAnimation.State.Stopped
+
+    def _across(self):
+        """How wide the bar is painted: as wide as its window, except while it
+        draws in after a recording."""
+        return self._drawing_in.currentValue() if self._shrinking else self.width()
+
+    def _opening_line(self):
+        """What is waited for, beside the turning spinner. The lengths leave it
+        less room, and on a narrow screen less than its shorter form needs; a
+        screen reader is told the whole of it."""
+        if not self.choosing:
+            return t("Opening the microphone…")
+        line = t("Mic opening…")
+        fits = QFontMetrics(self._label_font()).horizontalAdvance(line)
+        return line if 46 + fits <= self._beside_lengths() else t("Opening…")
+
+    def _measure_lengths(self):
+        metrics = QFontMetrics(self._length_font(True))
+        self._length_words = []
+        for key, word in profiles.LENGTH_NAMES.items():
+            room = metrics.horizontalAdvance(t(word))
+            self._length_words.append(
+                (key, t(word), room, max(LENGTH_WIDTH, room + 2 * LENGTH_PAD)))
+
+    def _lengths_width(self):
+        return sum(width for _key, _word, _room, width in self._length_words)
+
+    def _ribbon_width(self):
+        """How much of the bar the recording itself has: all of it, unless the
+        lengths are beside it."""
+        return self._beside_lengths() if self._sharing else self._across()
+
+    @property
+    def _settling(self):
+        """The moment after a recording in which the bar keeps its shape. The
+        lengths are still there, faded, rather than an empty half, and the
+        progress is said where the recording was."""
+        return self.state == "busy" and self.length is not None and self._letting_go.isActive()
+
+    @property
+    def _sharing(self):
+        """Whether the recording's part of the bar has the lengths beside it."""
+        return self.choosing or self._settling
+
+    def _beside_lengths(self):
+        return max(min(LEAST_RIBBON, self.width()),
+                   self.width() - LENGTH_GAP - self._lengths_width() - LENGTH_EDGE)
+
+    def _fading(self):
+        """How strongly the lengths are still painted once the recording is
+        over: faded while it settles, then out as the bar draws in. Not then
+        where the progress needs their room."""
+        if self._settling:
+            return FADED
+        if self.state != "busy" or self.length is None or not self._shrinking:
+            return 0.0
+        start, end = self._drawing_in.startValue(), self._drawing_in.endValue()
+        words = QFontMetrics(self._label_font()).horizontalAdvance(self.message)
+        if start <= end or 46 + words > self._beside_lengths() + LENGTH_GAP - 2:
+            return 0.0
+        return FADED * (self._across() - end) / (start - end)
+
+    def _length_boxes(self):
+        """(key, word, box) for each length on the bar. Where the screen is
+        too narrow, the space around the words goes before the words do."""
+        left = self._beside_lengths() + LENGTH_GAP
+        room = max(0, self.width() - LENGTH_EDGE - left)
+        words = sum(word_room for _key, _word, word_room, _width in self._length_words)
+        squeezed = room < self._lengths_width()
+        spare = max(0.0, (room - words) / max(1, len(self._length_words)))
+        scale = min(1.0, room / max(1, words))
+        boxes = []
+        for key, word, word_room, width in self._length_words:
+            across = word_room * scale + spare if squeezed else width
+            boxes.append((key, word, QRectF(left, (HEIGHT - LENGTH_HEIGHT) / 2,
+                                            across, LENGTH_HEIGHT)))
+            left += across
+        return boxes
+
+    def _length_at(self, x):
+        """The length a click at `x` picks. The outer two reach past their
+        boxes, the last one to the end of the bar: a pointer overshoots, and a
+        click there has nothing else it could mean."""
+        if not self.choosing or not self._ribbon_width() <= x < self.width():
+            return ""
+        boxes = self._length_boxes()
+        return next((key for key, _word, box in boxes if x < box.right()), boxes[-1][0])
 
     def _screen(self):
         """The screen this indicator belongs on right now.
@@ -432,13 +836,22 @@ class Overlay(QWidget):
         screen = self._screen()
         self._shown_on = screen.name()
         area = screen.availableGeometry()
+        if self.choosing:
+            # Never wider than the screen it is on: the space beside it gives
+            # way first, then the ribbon.
+            self._margin = max(LEAST_MARGIN, min(MARGIN, (area.width() - self._wanted) // 2))
+            self.resize(min(self._wanted, max(MIN_WIDTH, area.width() - 2 * self._margin)),
+                        self.height())
+        elif not self._shrinking and not self._letting_go.isActive():
+            self._margin = MARGIN
         left = "left" in self.corner
         top = "top" in self.corner
         self._stacked = self.below is not None and self.below.showing
         # Stack away from the edge the corner sits on, so the pair grows into the
         # screen rather than off it.
         step = (self.below.height() + GAP) if self._stacked else 0
-        x = area.left() + MARGIN if left else area.right() - self.width() - MARGIN
+        x = (area.left() + self._margin if left
+             else area.right() - self.width() - self._margin)
         y = (area.top() + MARGIN + step if top
              else area.bottom() - self.height() - MARGIN - step)
         self.move(int(x), int(y))
@@ -451,6 +864,8 @@ class Overlay(QWidget):
         moved = self.below is not None and self.below.showing != self._stacked
         if moved or self._wandered_off():
             self._reposition()
+        if self.choosing and self._outgrew_clicks():
+            self._take_clicks(True)
         if self.state in LIVE and not self.paused:
             # keep the ribbon moving even through a pause in speech
             self.levels = self.levels[1:] + [self.levels[-1] * 0.72]
@@ -468,6 +883,14 @@ class Overlay(QWidget):
         font.setPointSizeF(9.0)
         return font
 
+    def _length_font(self, marked):
+        font = QFont(self.font())
+        font.setPointSizeF(9.5)
+        if marked:
+            # A step lighter cannot be told from the plain words at this size.
+            font.setWeight(QFont.Weight.DemiBold)
+        return font
+
     # ---- painting --------------------------------------------------
 
     def set_theme(self, name):
@@ -477,6 +900,21 @@ class Overlay(QWidget):
                   dict(rec="#F04E52", ok="#50CD8C", err="#F0645A", warn="#F0B450",
                        them="#6EBEFF", ask="#968CFF"))
         self.colors.update({key: QColor(value) for key, value in states.items()})
+        # The marked length: a fill alone, as an edge would outshout the
+        # recording's red dot, but a stronger one than the home tabs' `tab`,
+        # because it is read from the corner of the eye. On white the same
+        # share of the accent is a pale tint, so the light theme takes more.
+        from . import widgets
+        base, accent = self.colors["base"].name(), self.colors["accent"].name()
+        strong, held = (0.42, 0.30) if name == "light" else (0.28, 0.18)
+        self.colors["mark"] = QColor(widgets.mix(base, accent, strong))
+        # And while the recording is held, when the pause should lead.
+        self.colors["mark_held"] = QColor(widgets.mix(base, accent, held))
+        # Under the pointer: a wash, far enough from the mark to not be one.
+        self.colors["lit"] = QColor(widgets.mix(
+            self.colors["track"].name(), accent, 0.10))
+        self.colors["text_held"] = QColor(widgets.mix(
+            self.colors["muted"].name(), self.colors["text"].name(), 0.4))
         self.update()
 
     def paintEvent(self, _event):
@@ -485,7 +923,10 @@ class Overlay(QWidget):
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        across = self._across()
+        if "right" in self.corner:
+            painter.translate(self.width() - across, 0)   # drawing in to its corner
+        rect = QRectF(0.5, 0.5, across - 1, self.height() - 1)
 
         path = QPainterPath()
         path.addRoundedRect(rect, 12, 12)
@@ -500,14 +941,23 @@ class Overlay(QWidget):
 
         if self.state in LIVE:
             if self.opening:
-                self._draw_message(painter, t("Opening the microphone…"))
+                self._draw_message(painter, self._opening_line())
             else:
                 self._draw_waveform(painter, accent)
                 self._draw_time(painter)
+            if self.choosing:
+                self._draw_lengths(painter)
             if self.note:
                 self._draw_note(painter)
         else:
             self._draw_message(painter)
+            faded = self._fading()
+            if faded:
+                painter.save()
+                painter.setClipPath(path)
+                painter.setOpacity(faded)
+                self._draw_lengths(painter)
+                painter.restore()
             if self._can_dismiss:
                 self._draw_dismiss(painter)
 
@@ -585,14 +1035,21 @@ class Overlay(QWidget):
                            QRectF(pixmap.rect()))
 
     def _bars(self):
-        """(x of the first bar, bar width, distance between two bars)."""
+        """(x of the first bar, bar width, distance between two bars, how many
+        fit). All of them do, except beside the lengths, where the oldest go
+        rather than all of them running together."""
         # A meeting's clock carries an hours field, so it needs more room and
         # the ribbon has to stop earlier.
         left = 46.0
-        right = self.width() - (74.0 if self.state == "meeting" else 58.0)
+        right = self._ribbon_width() - (74.0 if self.state == "meeting" else
+                                        51.0 if self.choosing else 58.0)
         bar_w = 2.6
-        gap = (right - left - BARS * bar_w) / max(1, BARS - 1)
-        return left, bar_w, bar_w + gap
+        count = BARS
+        if self.choosing:
+            # The last one needs no gap after it.
+            count = max(2, min(BARS, int((right - left - bar_w) / BAR_STEP) + 1))
+        gap = (right - left - count * bar_w) / max(1, count - 1)
+        return left, bar_w, bar_w + gap, count
 
     def _bar_colour(self, shaped, accent):
         color = QColor(accent if shaped > 0.04 else self.colors["muted"])
@@ -604,10 +1061,10 @@ class Overlay(QWidget):
         if self.state == "meeting":
             self._draw_dual_waveform(painter)
             return
-        left, bar_w, step = self._bars()
+        left, bar_w, step, count = self._bars()
         mid = HEIGHT / 2
         painter.setPen(Qt.PenStyle.NoPen)
-        for i, level in enumerate(self.levels):
+        for i, level in enumerate(self.levels[-count:]):
             shaped = min(1.0, level ** 0.55)
             h = 3.0 + shaped * 26.0
             painter.setBrush(self._bar_colour(shaped, accent))
@@ -621,7 +1078,7 @@ class Overlay(QWidget):
         Seeing both move is the whole check that a meeting is being captured
         properly: one silent half means that side is not reaching the recording.
         """
-        left, bar_w, step = self._bars()
+        left, bar_w, step, _count = self._bars()
         mid = HEIGHT / 2
         painter.setPen(Qt.PenStyle.NoPen)
         for i, (mine, theirs) in enumerate(zip(self.levels, self.levels2)):
@@ -638,16 +1095,48 @@ class Overlay(QWidget):
         font.setPointSizeF(10.0)
         font.setFamilies(["monospace"])
         painter.setFont(font)
-        painter.setPen(self.colors["muted"])
+        # Beside the lengths the clock outranks them, unless it stands still.
+        painter.setPen(self.colors["text" if self.choosing and not self.paused else "muted"])
         mins, secs = divmod(int(self.seconds), 60)
         hours, mins = divmod(mins, 60)
         text = f"{hours}:{mins:02d}:{secs:02d}" if hours else f"{mins}:{secs:02d}"
         width = 62 if hours else 44
+        # Beside the lengths there is a gap after it already.
         painter.drawText(
-            QRectF(self.width() - width - 12, 0, width, HEIGHT),
+            QRectF(self._ribbon_width() - width - (5 if self.choosing else 12), 0, width, HEIGHT),
             int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight),
             text,
         )
+
+    def _draw_lengths(self, painter):
+        """One segmented control, as the home window draws its tabs: a track,
+        and the marked length filled in it with its word a little heavier and
+        in full colour, so it reads as marked by more than its colour. Under
+        the pointer a word is lit on a faint wash, without an edge, which is
+        how the home window draws a selected tab. A pause turns the mark down
+        until the pointer is back."""
+        boxes = self._length_boxes()
+        track = boxes[0][2].united(boxes[-1][2])
+        painter.setPen(QPen(self.colors["card_edge"], 1))
+        painter.setBrush(self.colors["track"])
+        painter.drawRoundedRect(track.adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+        # Squeezed, the marks move apart less so that no word touches its own.
+        inset = LENGTH_INSET if track.width() >= self._lengths_width() else 1
+        held = "_held" if self._held and not self._hovered else ""
+        for key, word, box in boxes:
+            marked, hovered = key == self.length, key == self._hovered
+            pill = box.adjusted(inset, 3, -inset, -3)
+            if marked or hovered:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(self.colors["mark" + held if marked else "lit"])
+                painter.drawRoundedRect(pill, 5.5, 5.5)
+            painter.setPen(self.colors["text" + held if marked else
+                                       "text" if hovered else "muted"])
+            font = self._length_font(marked)
+            painter.setFont(font)
+            painter.drawText(box, int(Qt.AlignmentFlag.AlignCenter),
+                             QFontMetrics(font).elidedText(
+                                 word, Qt.TextElideMode.ElideRight, math.ceil(box.width())))
 
     @property
     def _can_dismiss(self):
@@ -670,9 +1159,10 @@ class Overlay(QWidget):
         # The words in the text colour, readable on any backdrop; the icon on
         # the left carries the red or the amber.
         painter.setPen(self.colors["text"])
-        # Leave the cross its corner rather than running the text under it.
-        box = QRectF(46, 0, self.width() - 60 - (18 if self._can_dismiss else 0),
-                     HEIGHT)
+        # Leave the cross its corner rather than running the text under it, and
+        # beside the lengths use the room up to the gap before them.
+        end = 0 if self._sharing else 14 + (18 if self._can_dismiss else 0)
+        box = QRectF(46, 0, self._ribbon_width() - 46 - end, HEIGHT)
         metrics = QFontMetrics(self._label_font())
         text = metrics.elidedText(message, Qt.TextElideMode.ElideRight, int(box.width()))
         painter.drawText(

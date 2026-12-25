@@ -657,20 +657,34 @@ class Pipeline(QObject):
 
     @staticmethod
     def _cleanup_stage(profile):
-        """The progress line for the cleanup step, naming the profile and the
-        language when there is one to name."""
+        """The progress line for the cleanup step, naming the profile, the
+        language and the length picked on the indicator, when there is one to
+        name. The length is the only sign after stopping that the pick counts."""
+        length = (t(profiles.LENGTH_RESULTS[profile.length])
+                  if profile is not None and profile.length else "")
         if profile is not None and profile.translate_to:
-            return t("Translating into {language}…", language=t(
-                profiles.language_name(profile.translate_to)))
+            language = t(profiles.language_name(profile.translate_to))
+            if length:
+                return t("Translating into {language}, {length}…",
+                         language=language, length=length)
+            return t("Translating into {language}…", language=language)
         if profile is not None and profile.shown:
-            return t("Cleaning up ({profile})…",
-                     profile=profiles.display_name(profile))
+            name = profiles.display_name(profile)
+            if length:
+                return t("Cleaning up ({profile}), {length}…", profile=name, length=length)
+            return t("Cleaning up ({profile})…", profile=name)
+        if length:
+            return t("Cleaning up, {length}…", length=length)
         return t("Cleaning up…")
 
     @staticmethod
     def _mark(record, profile):
         """Write which profile a row was made under, when that is worth
         saying. The name, not the Choice: a retry looks it up again."""
+        # A length picked for this dictation alone is in no profile, so a
+        # retry can only have it from here.
+        if profile is not None and profile.length:
+            record["length"] = profile.length
         if profile is not None and profile.shown:
             record["profile"] = profile.name
             if profile.id:

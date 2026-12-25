@@ -37,6 +37,7 @@ from . import i18n
 from . import integrate
 from . import ipc
 from . import meeting
+from . import overlay
 from . import paste
 from . import phone_ui
 from . import profiles
@@ -269,6 +270,23 @@ MAC_SHORTCUTS = [
 ]
 AUDIO_FILTER = ("*.mp3 *.wav *.m4a *.ogg *.opus *.flac *.aac *.wma "
                 "*.mp4 *.mkv *.webm *.mov *.avi")
+
+
+class SpareLabel(QLabel):
+    """A line that takes only the room its neighbours leave, and shows nothing
+    rather than a part of itself. For a remark beside buttons, which would
+    otherwise have their own words cut to make room for it."""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def minimumSizeHint(self):
+        return QSize(0, super().minimumSizeHint().height())
+
+    def paintEvent(self, event):
+        if self.width() >= self.sizeHint().width():
+            super().paintEvent(event)
 
 
 class WrappedLabel(QLabel):
@@ -1380,7 +1398,7 @@ class SettingsWindow(QDialog):
         self.discard_button.setObjectName("ghost")
         self.discard_button.setAutoDefault(False)
         self.discard_button.clicked.connect(self._discard_changes)
-        self.dirty_label = QLabel("")
+        self.dirty_label = SpareLabel()
         self.dirty_label.setObjectName("muted")
         footer = QWidget()
         footer.setObjectName("footerbar")
@@ -1488,6 +1506,11 @@ class SettingsWindow(QDialog):
         self.local_threads.valueChanged.connect(self._local_threads_was_changed)
         self.dictionary_editor.changed.connect(self._show_dirty)
         self.profiles_editor.changed.connect(self._show_dirty)
+        self.profiles_editor.changed.connect(self._sync_lengths_note)
+        self.profiles_editor.indicator_link.clicked.connect(
+            lambda: self._go_to("general", self.overlay_lengths))
+        self.overlay_lengths.toggled.connect(self._sync_lengths_note)
+        self.cleanup_enabled.toggled.connect(self._sync_lengths_note)
         self.local_whisper.program_changed.connect(self._refresh_processing_devices)
         self.local_whisper.program_changed.connect(self._show_dirty)
         self.local_llm.program_changed.connect(self._show_dirty)
@@ -2082,7 +2105,79 @@ class SettingsWindow(QDialog):
         for value in CORNERS:
             self.corner.addItem(t(CORNER_LABELS[value]), value)
         form.addRow(t("Indicator corner"), self.corner)
+
+        self.overlay_lengths = QCheckBox(
+            t("Pick the text length on the indicator while speaking"))
+        self.overlay_lengths.setToolTip(t(
+            "The choices are {short}, {normal} and {long}. The profile keeps its own setting.",
+            **{key: t(name) for key, name in profiles.LENGTH_NAMES.items()}))
+        # Said while it is on: how far a choice reaches and what it costs or,
+        # without a model rewriting the text, that there is nothing for it to
+        # change.
+        self.lengths_note = WrappedLabel()
+        self.lengths_note.setObjectName("muted")
+        self.lengths_link = QPushButton(t("Go to Models"))
+        self.lengths_link.setObjectName("link")
+        # Right behind the sentence, where only an underline sets it apart in
+        # a theme whose accent is a grey.
+        self.lengths_link.setProperty("inline", True)
+        self.lengths_link.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lengths_link.setAutoDefault(False)
+        self.lengths_link.clicked.connect(self._go_enable_cleanup)
+        self.lengths_row = self._row(self.lengths_note, self.lengths_link)
+        # Under the words of the box it belongs to: the indicator (14 px and
+        # its border) and the spacing the theme gives a QCheckBox.
+        self.lengths_row.layout().setContentsMargins(23, 0, 0, 0)
+        self.lengths_row.layout().setSpacing(6)
+        self.lengths_row.layout().addStretch()
+        # One row of the form, so that the note stands closer to its own box
+        # than two settings stand to each other.
+        lengths = QWidget()
+        column = QVBoxLayout(lengths)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(2)
+        column.addWidget(self.overlay_lengths)
+        column.addWidget(self.lengths_row)
+        form.addRow("", lengths)
+        form.setRowVisible(lengths, overlay.can_offer_lengths())
         return appearance
+
+    def _sync_lengths_note(self, *_):
+        used = self.cleanup_enabled.isChecked() or self.profiles_editor.translates()
+        note = (t("A pick lasts for that dictation; the indicator blocks clicks while recording.")
+                if used else t("Cleanup is off, so the choices do not appear."))
+        self.lengths_note.setText(note)
+        # No wider than its words, so that the link follows them.
+        self.lengths_note.setMaximumWidth(
+            self.lengths_note.fontMetrics().horizontalAdvance(note) + 4)
+        self.lengths_link.setVisible(not used)
+        # One height with and without the link, which is taller than the words.
+        self.lengths_link.ensurePolished()
+        self.lengths_row.setMinimumHeight(self.lengths_link.sizeHint().height())
+        self.lengths_row.setVisible(self.overlay_lengths.isChecked())
+        self.profiles_editor.indicator_link.setVisible(
+            overlay.can_offer_lengths() and not self.overlay_lengths.isChecked())
+        # A form is not always told that a widget nested in one of its rows
+        # grew, and the page would then press its rows together to make room.
+        above = self.lengths_row.parentWidget()
+        while above is not None and above is not self.tabs:
+            if above.layout() is not None:
+                above.layout().invalidate()
+            above.updateGeometry()
+            above = above.parentWidget()
+
+    def _go_enable_cleanup(self):
+        self._go_to("api", self.cleanup_enabled)
+
+    def _go_to(self, page, widget):
+        self.show_page(page)
+        widget.setFocus(Qt.FocusReason.OtherFocusReason)
+        area = self.tabs.currentWidget()
+        if isinstance(area, QScrollArea):
+            area.ensureWidgetVisible(widget)
+            for before in self.findChildren(widgets.Spotlight):
+                before.end()
+            widgets.Spotlight(widget, area.widget())
 
     def _sync_follow_pointer(self):
         self.follow_pointer.setEnabled(not self.indicator_screen.currentData())
@@ -3780,6 +3875,7 @@ class SettingsWindow(QDialog):
         self.follow_pointer.setChecked(conf["overlay_follows_pointer"])
         self._sync_follow_pointer()
         self._select_data(self.corner, conf["overlay_corner"])
+        self.overlay_lengths.setChecked(conf["overlay_lengths"])
         self.max_seconds.setValue(conf["max_seconds"])
         self.skip_silent.setChecked(conf["skip_silent"])
         self.silence_db.setValue(int(conf["silence_db"]))
@@ -3876,6 +3972,7 @@ class SettingsWindow(QDialog):
         )
         self.dictionary_editor.load(conf)
         self.profiles_editor.load(conf)
+        self._sync_lengths_note()
 
         self._select_data(self.assistant_provider, conf["assistant_provider"])
         self.assistant_model.setCurrentText(conf["assistant_model"])
@@ -3974,6 +4071,7 @@ class SettingsWindow(QDialog):
         # the name back again does not clear a preference nobody touched.
         conf["overlay_follows_pointer"] = self.follow_pointer.isChecked()
         conf["overlay_corner"] = self.corner.currentData() or "bottom-left"
+        conf["overlay_lengths"] = self.overlay_lengths.isChecked()
         conf["max_seconds"] = self.max_seconds.value()
         conf["skip_silent"] = self.skip_silent.isChecked()
         conf["silence_db"] = float(self.silence_db.value())

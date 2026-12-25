@@ -1,7 +1,8 @@
 # Dikte nasıl çalışıyor
 
 Ekranın köşesindeki gösterge kırmızı kayıt noktasını, canlı ses dalgasını ve
-süreyi, ardından hangi aşamada olduğunu gösterir. Odak almaz. Önceki dikte daha
+süreyi, metni bir model düzeltiyorsa metin uzunluğu seçeneklerini,
+ardından hangi aşamada olduğunu gösterir. Odak almaz. Önceki dikte daha
 temizlenirken `Ctrl+Space`'e tekrar basmak yenisini başlatır; o da sırası
 gelince, öndekinin ardından yazılıp yapıştırılır. Dikte ile ajana
 verilen komut yalnızca mikrofon için birbirini bekler, o da tek aygıt olduğu

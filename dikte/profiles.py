@@ -34,6 +34,23 @@ STYLE = collections.OrderedDict((
     ("brevity", ("concise", "complete")),
 ))
 
+# What the recording indicator offers for the dictation being spoken, in the
+# order it is shown, with the brevity each one stands for. "" is no preference.
+LENGTHS = collections.OrderedDict((
+    ("short", "concise"),
+    ("normal", ""),
+    ("long", "complete"),
+))
+# What each is called on the indicator and in the profile editor, where the same
+# preference is set for good. There is no "Long": the prompt line keeps the
+# speaker's phrasing and adds nothing to it. Nor a name that promises the exact
+# words, as the text is still cleaned up.
+LENGTH_NAMES = {"short": "Short", "normal": "Normal", "long": "Full"}
+# And in the progress line after a pick, where a bare name would read as the
+# name of a profile or as how long the cleanup takes. Turkish puts them first.
+LENGTH_RESULTS = {"short": "keeping it short", "normal": "keeping a normal length",
+                  "long": "keeping the full wording"}
+
 # What a translation can be asked for, as (code, English name, Turkish name).
 # The names go into the prompt, which is written in English or Turkish; the
 # Settings box shows the English one through t().
@@ -154,8 +171,12 @@ Yanıtın SADECE çeviri olsun, başka hiçbir şey yazma."""
 # and then an empty `program` means nothing.
 # `site` is the keyword that matched the browser tab's title, "" when the
 # profile was not chosen by a site. The title itself is never kept.
+# `length` is the LENGTHS key picked on the indicator for this one dictation,
+# "" when nothing was picked and the profile's own preference stands.
 Choice = collections.namedtuple(
-    "Choice", "name program style instruction translate_to shown id looked site")
+    "Choice",
+    "name program style instruction translate_to shown id looked site length",
+    defaults=("",))
 
 # The browsers whose window title is read to match a profile's sites, by every
 # name the program in front can arrive under: the executable, the X11 window
@@ -585,8 +606,40 @@ def again(conf, row):
     program = row.get("program")
     looked = isinstance(program, str)
     profile = by_name(conf, row.get("profile"), row.get("profile_id"))
-    return snapshot(conf, profile, program if looked else "", looked,
-                    row.get("site") or "")
+    return with_length(snapshot(conf, profile, program if looked else "", looked,
+                                row.get("site") or ""), row.get("length"))
+
+
+def with_length(choice, length):
+    """`choice` with the length picked for this one dictation, which replaces
+    the profile's brevity and leaves every other preference alone. Anything
+    that is not a length changes nothing."""
+    if choice is None or not isinstance(length, str) or length not in LENGTHS:
+        return choice
+    style = {key: value for key, value in choice.style.items() if key != "brevity"}
+    if LENGTHS[length]:
+        style["brevity"] = LENGTHS[length]
+    return choice._replace(style=style, length=length)
+
+
+def length_of(choice, tidying=True):
+    """The length a dictation under `choice` comes out at: what was picked for
+    it, else what the profile says. Without `tidying` (cleanup off, only a
+    translation) the profile's style is not applied, so it starts at normal."""
+    if choice.length:
+        return choice.length
+    brevity = choice.style.get("brevity", "") if tidying else ""
+    return next(key for key, value in LENGTHS.items() if value == brevity)
+
+
+def picked_length(choice):
+    """`choice` with nothing left of its style but a length picked for it: what
+    a translation with cleanup off is told, where the profile's own style does
+    not apply but a pick made for this dictation does."""
+    style = {}
+    if choice.length and LENGTHS[choice.length]:
+        style["brevity"] = LENGTHS[choice.length]
+    return choice._replace(style=style, instruction="")
 
 
 def display_name(choice):

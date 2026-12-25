@@ -130,8 +130,14 @@ QPushButton#quiet:disabled { background: transparent; border-color: transparent;
 QPushButton#link {
     background: transparent; border: none; color: @accent; padding: 2px 0; text-align: left;
 }
-QPushButton#link:hover { text-decoration: underline; }
+QPushButton#link:hover, QPushButton#link[inline="true"] { text-decoration: underline; }
 QPushButton#link:focus { border: none; text-decoration: underline; }
+/* Underlined already, so the keyboard focus needs a sign of its own. The edge
+   is always there, so that the words stay put when it shows. */
+QPushButton#link[inline="true"] {
+    border: 1px solid transparent; border-radius: 4px; padding: 1px 4px;
+}
+QPushButton#link[inline="true"]:focus { border: 1px solid @accent; }
 QPushButton#capture {
     background: @accent; color: @accent_text; border: 6px solid @surface;
     border-radius: 56px; padding: 0;

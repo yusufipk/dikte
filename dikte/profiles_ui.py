@@ -38,8 +38,8 @@ STYLE_LABELS = {
     "sentences": ("Sentence length", {"short": "Short", "long": "Longer"}),
     "punctuation": ("Punctuation", {"minimal": "Light",
                                     "expressive": "Expressive"}),
-    "brevity": ("Brevity", {"concise": "Concise",
-                            "complete": "Keep the full phrasing"}),
+    # No preference has the name the recording indicator gives it.
+    "brevity": ("Text length", {"": "Normal", "concise": "Short", "complete": "Full"}),
 }
 
 
@@ -725,12 +725,12 @@ class ProfilesEditor(QWidget):
         self.style_boxes = {}
         for key, (title, values) in STYLE_LABELS.items():
             box = QComboBox()
-            box.addItem(t("No preference"), "")
+            box.addItem(t(values.get("", "No preference")), "")
             for value in profiles.STYLE[key]:
                 box.addItem(t(values[value]), value)
             box.currentIndexChanged.connect(self._edited)
             self.style_boxes[key] = box
-            form.addRow(t(title), box)
+            form.addRow(t(title), self._beside_length(box) if key == "brevity" else box)
         self.instruction = QLineEdit()
         self.instruction.setPlaceholderText(t("e.g. Write numbers as digits"))
         self.instruction.textEdited.connect(self._edited)
@@ -839,6 +839,24 @@ class ProfilesEditor(QWidget):
                              daemon=True).start()
         self._asked = 0
 
+    def _beside_length(self, box):
+        """The length's box and the way to the setting that offers the same
+        choice on the indicator, for whoever looks for it here first. The
+        window connects the link and hides it once that setting is on. It goes
+        under the box where the page is too narrow for both."""
+        link = self.indicator_link = QPushButton(t("Go to the indicator setting"))
+        link.setObjectName("link")
+        link.setProperty("inline", True)
+        link.setCursor(Qt.CursorShape.PointingHandCursor)
+        link.setAutoDefault(False)
+        link.setToolTip(t("The length can also be picked on the indicator for a "
+                          "single dictation; the setting is in General."))
+        holder = QWidget()
+        row = widgets.FlowLayout(holder, spacing=12, centred=True)
+        row.addWidget(box)
+        row.addWidget(link)
+        return holder
+
     # ---- the form ---------------------------------------------------------
 
     def load(self, conf):
@@ -877,6 +895,13 @@ class ProfilesEditor(QWidget):
         conf["translation_enabled"] = self.translation.isChecked()
         conf["style_learning"] = self.style_learning.isChecked()
         conf["profile_override"] = self._override
+
+    def translates(self):
+        """Whether some dictation would be translated under what is on screen."""
+        used = [self.active_profile()]
+        if not self._override and self._automatic():
+            used += [p for p in self._named if p["apps"] or p["sites"]]
+        return self.translation.isChecked() and any(p["translate_to"] for p in used)
 
     @staticmethod
     def detection_text():
