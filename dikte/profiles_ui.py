@@ -226,11 +226,11 @@ class DictionaryEditor(QWidget):
 
     FILTERS = (("All", ""), ("Auto-added", dictionary.AUTO),
                ("Manually added", dictionary.MANUAL))
-    # The rows the list grows to before it scrolls: few enough stacked for the
-    # cleanup model under it to be in view as the page opens, and more in a
-    # column of its own (set_max_rows).
-    MAX_ROWS = 5
-    WIDE_ROWS = 11
+    # The rows the list grows to before it scrolls, in a window with room for
+    # them: its share of the height the page has, and never fewer than the
+    # least. Past that it ends half way down a row.
+    MIN_ROWS, MAX_ROWS = 5, 10
+    SHARE = 0.5
     # How far the marked row reaches past the words on either side: the list's
     # edge and the padding of its rows. Everything else is set in by as much,
     # so all of it starts at one x.
@@ -309,6 +309,9 @@ class DictionaryEditor(QWidget):
         delete_key = QShortcut(QKeySequence.StandardKey.Delete, self.list)
         delete_key.setContext(Qt.ShortcutContext.WidgetShortcut)
         delete_key.activated.connect(self.delete_selected)
+        self.fades = widgets.EdgeFades(self.list)
+        self.list.currentItemChanged.connect(self._reveal)
+        self._viewport = None
         layout.addWidget(self.list)
         self.empty = _muted(t("No results."))
         self.empty.setContentsMargins(*inset)
@@ -547,7 +550,8 @@ class DictionaryEditor(QWidget):
             self._fit()
 
     def _fit(self):
-        """As tall as its rows, up to max_rows of them; past that it scrolls."""
+        """As tall as its rows, up to max_rows of them or what the window has
+        room for; past that it scrolls."""
         try:
             fills = not self.max_rows and self.list.count() > 0
             self.column.setStretchFactor(self.list, 1 if fills else 0)
@@ -557,8 +561,47 @@ class DictionaryEditor(QWidget):
                 self.list.setMaximumHeight(16777215)
                 return
             rows = [self.list.sizeHintForRow(i) for i in range(self.list.count())]
-            # Where it scrolls it ends on a whole row, with no strip of the next.
-            self.list.setFixedHeight(self.list.frameWidth() * 2 + sum(rows[:self.max_rows]))
+            most = self.max_rows
+            if self._viewport is not None and rows:
+                fitting = int(self._viewport.height() * self.SHARE / max(1, rows[0]))
+                most = min(most, max(self.MIN_ROWS, fitting))
+            # Half of the next row, under the fade, says that it scrolls.
+            more = rows[most] // 2 if len(rows) > most else 0
+            height = self.list.frameWidth() * 2 + sum(rows[:most]) + more
+            if self.list.height() != height or self.list.minimumHeight() != height:
+                self.list.setFixedHeight(height)
+                # The boxes around it keep the height it had otherwise, and
+                # what stands under it would lie over its last row.
+                widgets.relayout(self)
+        except RuntimeError:
+            pass  # the editor went while the timer ran
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        area = self.parentWidget()
+        while area is not None and not isinstance(area, QScrollArea):
+            area = area.parentWidget()
+        if area is not None and self._viewport is None:
+            self._viewport = area.viewport()
+            self._viewport.installEventFilter(self)
+            self._fit()
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize and event.size().height() != event.oldSize().height():
+            QTimer.singleShot(0, self._fit)
+        return super().eventFilter(watched, event)
+
+    def _reveal(self, item, _old=None):
+        """The row picked with the keyboard clear of the faded edges. Under
+        the mouse the rows stay put, for the second half of a double click."""
+        if item is not None and not QApplication.mouseButtons():
+            QTimer.singleShot(0, self._reveal_current)
+
+    def _reveal_current(self):
+        try:
+            item = self.list.currentItem()
+            if item is not None:
+                self.fades.reveal(self.list.visualItemRect(item))
         except RuntimeError:
             pass  # the editor went while the timer ran
 

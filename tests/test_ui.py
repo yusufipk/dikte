@@ -3801,11 +3801,6 @@ class Round6(Settings):
         self.assertIn("next to the file", window.file_saved.text())
         self.assertIn("No timestamped lines", window.file_saved.text())
 
-    def test_the_file_card_may_be_gone_when_its_turn_comes(self):
-        window = self.window(self.config())
-        settings_ui.sip.delete(window.file_split)
-        window._hold_file_card()
-
     def test_a_part_that_was_not_written_is_not_called_saved(self):
         window = self.window(self.config())
         window._file_source = "/nowhere/episode.m4a"
@@ -4051,13 +4046,45 @@ class Round6(Settings):
         delegate = editor.list.itemDelegate()
         self.assertFalse(delegate.badges)
         self.assertLessEqual(editor.list.sizeHintForRow(0), 44)
-        for index in range(12):
+        edge, row = 2 * editor.list.frameWidth(), editor.list.sizeHintForRow(0)
+        for index in range(9):
             editor._entries.append(dictionary.entry(f"w{index}", "", dictionary.MANUAL))
         editor._show()
         editor._fit()
-        five = editor.list.height()
-        editor.set_max_rows(12)
-        self.assertGreater(editor.list.height(), five)
+        # As tall as its rows, and past ten of them half a row more.
+        self.assertEqual(editor.list.count(), editor.MAX_ROWS)
+        self.assertEqual(editor.list.height(), edge + 10 * row)
+        for index in range(9, 15):
+            editor._entries.append(dictionary.entry(f"w{index}", "", dictionary.MANUAL))
+        editor._show()
+        editor._fit()
+        self.assertEqual(editor.list.height(), edge + 10 * row + row // 2)
+
+    def test_the_dictionary_grows_with_the_window(self):
+        from dikte import dictionary
+        editor = profiles_ui.DictionaryEditor()
+        editor.load(self.config())
+        editor._entries = [dictionary.entry(f"w{index}", "", dictionary.MANUAL)
+                           for index in range(30)]
+        editor._show()
+        area = QScrollArea()
+        self.addCleanup(area.deleteLater)
+        area.setWidgetResizable(True)
+        area.setWidget(editor)
+        area.resize(700, 300)
+        area.show()
+        heights = []
+        for height in (300, 600, 1400):
+            area.resize(700, height)
+            for _ in range(5):
+                QApplication.processEvents()
+            heights.append(editor.list.height())
+        row, edge = editor.list.sizeHintForRow(0), 2 * editor.list.frameWidth()
+        self.assertEqual(heights[0], edge + 5 * row + row // 2)
+        self.assertEqual(heights[2], edge + 10 * row + row // 2)
+        self.assertTrue(heights[0] < heights[1] <= heights[2])
+        # The last row half in sight lies under the fade.
+        self.assertTrue(editor.fades.edges[1].isVisible())
 
     def test_the_entry_dialog_puts_cancel_before_save(self):
         dialog = profiles_ui.EntryDialog(None, "teo", "Teo")

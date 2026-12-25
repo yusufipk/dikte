@@ -149,7 +149,7 @@ class Home(HomeFixture):
             with self.subTest(mode=mode):
                 if mode == "file":
                     # One column at every width, the transcript under the file.
-                    self.assertEqual(area.widget().width(), home_ui.FILE_WIDTH)
+                    self.assertGreater(area.widget().width(), 1000)
                     self.assertFalse(self.settings.file_split.wide)
                 elif mode in sides:
                     self.assertGreater(area.widget().width(), 1000)
@@ -1227,7 +1227,14 @@ class OwnerRound(HomeFixture):
             self.settings.history_open.trigger()
         # The window it opens in is titled by when it was said.
         row = history.item(0).data(Qt.ItemDataRole.UserRole)
-        opened.assert_called_once_with("Plain words", title=home_ui.history_brief(row))
+        brief = home_ui.history_brief(row)
+        opened.assert_called_once_with("Plain words", title=brief, about=self.window._dated(row))
+        self.assertTrue(self.window._dated(row).startswith(widgets.day_time(row["ts"])))
+        self.settings.history_open.trigger()
+        window = self.window.findChildren(home_ui.QDialog)[-1]
+        self.addCleanup(window.deleteLater)
+        said = window.layout().itemAt(0).widget()
+        self.assertEqual((said.objectName(), said.text()), ("meta", self.window._dated(row)))
         asked = []
         self.settings.retry_requested.connect(asked.append)
         history.itemDelegate().actions_for(history.model().index(1, 0))[0][2](1)
@@ -1540,13 +1547,13 @@ class FirstRun(HomeFixture):
         self.settle()
         self.assertGreater(second.geometry().top(), first.geometry().bottom())
 
-    def test_a_wide_window_centres_one_column(self):
+    def test_a_wide_window_is_as_wide_as_the_other_tabs(self):
         self.window.resize(1440, 900)
         self.window.refresh()
         self.settle()
         self.assertTrue(self.window.recent_panel.isHidden())
         main = self.window._dictation_main
-        self.assertLessEqual(main.width(), home_ui.SINGLE_COLUMN)
+        self.assertEqual(main.width(), widgets.PAGE_MAX)
         self.assertAlmostEqual(main.geometry().center().x(),
                                main.parentWidget().rect().center().x(), delta=1)
 
@@ -1752,14 +1759,12 @@ class Minutes(HomeFixture):
         self.assertNotIn("HTTP", notice.text())
         self.assertIn("HTTP 402", notice.toolTip())
         self.assertIn("kept", notice.text())
-        # Trying again without credit fails the same way: another model first.
-        self.assertEqual([button.text() for button in self.buttons()
-                          if button.objectName() == "primary"], ["Open model settings"])
-        self.assertIn("Try again", [button.text() for button in self.buttons()])
-        # One block: the cause, the recording and the buttons share an edge.
+        # One strip, as elsewhere: the cause, the recording and the buttons.
         block = self.settings.minutes_trouble
-        self.assertEqual(len({part.mapTo(self.window, part.rect().topLeft()).x()
-                              for part in (block.notice, block.settings)}), 1)
+        self.assertEqual(notice.objectName(), "noticeDanger")
+        for button in (block.retry, block.settings, block.more):
+            self.assertTrue(button.isVisible())
+            self.assertTrue(notice.isAncestorOf(button))
         self.assertFalse(self.settings.minutes_bar.isVisible())
         self.assertFalse(self.settings.minutes_copy.isVisible())
         self.assertFalse(self.window.meeting_error.isVisible())
@@ -1789,19 +1794,31 @@ class Minutes(HomeFixture):
         self.assertFalse(self.window.meeting_stop.isVisible())
         self.assertNotIn("record again", self.window.meeting_hint.text())
 
-    def test_a_refused_key_puts_the_settings_first(self):
+    def test_a_failed_meeting_with_a_transcript_offers_the_same_over_it(self):
         self.settings.meetings = SimpleNamespace(running_base="", busy=False)
         self.failed("Bad key (HTTP 401)")
-        self.assertEqual([button.text() for button in self.buttons()
-                          if button.objectName() == "primary"], ["Open model settings"])
+        cfg.meeting_paths("20261110-140000")[0].write_text("**Me:** Hello.", encoding="utf-8")
+        self.settings._show_minutes()
+        self.settle()
+        settings = self.settings
+        self.assertIs(settings.minutes_reader.currentWidget(), settings.minutes_view)
+        for button in (settings.minutes_again, settings.minutes_settings):
+            self.assertTrue(button.isVisible())
+            self.assertTrue(settings.minutes_notice.isAncestorOf(button))
+        self.assertFalse(settings.minutes_retry.isVisible())
+        self.assertTrue(settings.minutes_copy.isVisible())
+
+    def test_a_refused_key_offers_the_settings_after_another_try(self):
+        self.settings.meetings = SimpleNamespace(running_base="", busy=False)
+        self.failed("Bad key (HTTP 401)")
         block = self.settings.minutes_trouble
-        self.assertLess(block.settings.x(), block.retry.x())
+        self.assertTrue(block.settings.isVisible())
+        self.assertLess(block.retry.x(), block.settings.x())
 
     def test_another_failure_is_tried_again(self):
         self.settings.meetings = SimpleNamespace(running_base="", busy=False)
         self.failed("No answer for 60 s.")
-        self.assertEqual([button.text() for button in self.buttons()
-                          if button.objectName() == "primary"], ["Try again"])
+        self.assertIn("Try again", [button.text() for button in self.buttons()])
         self.assertNotIn("Open model settings", [button.text() for button in self.buttons()])
 
     def test_a_credit_failure_leads_to_the_minutes_model_and_a_key_failure_to_the_key(self):
@@ -1939,10 +1956,52 @@ class Minutes(HomeFixture):
         self.assertLess(listing.height(), before - 50)
         second = listing.visualItemRect(listing.item(1))
         self.assertGreaterEqual(listing.viewport().height(), second.bottom() - 3)
-        # Reading another one meanwhile brings the list back.
+        # Reading another one meanwhile brings the list back, and the button
+        # that ends the recording to the title, where it is in sight.
+        window = self.window
+        self.assertFalse(window.meeting_button.isVisible())
         listing.setCurrentRow(1)
         self.settle(8)
+        self.assertTrue(window.meeting_button.isVisible())
+        self.assertFalse(window.meeting_finish.isVisible())
         self.assertAlmostEqual(listing.height(), before, delta=2)
+
+    def test_a_meeting_is_ended_under_its_meters(self):
+        window = self.window
+        # No line under the title that asks for a key.
+        self.conf["openrouter_api_key"] = "test"
+        self.save_meeting()
+        window.show_mode("meeting")
+        window.resize(720, 640)
+        window.refresh()
+        self.settle(8)
+        listing = self.settings.minutes_list
+        top = listing.mapTo(window, QPoint(0, 0)).y()
+        self.controller.meeting_state = "recording"
+        for width in (440, 720, 1440):
+            with self.subTest(width=width):
+                window.resize(width, 640)
+                window.refresh()
+                self.settle(8)
+                keep, drop = window.meeting_finish, window.meeting_cancel
+                self.assertTrue(keep.isVisible() and drop.isVisible())
+                self.assertFalse(window.meeting_button.isVisible())
+                self.assertEqual(keep.objectName(), "primary")
+                below = window.system_meter.mapTo(window, QPoint(0, window.system_meter.height()))
+                self.assertGreater(keep.mapTo(window, QPoint(0, 0)).y(), below.y())
+                self.assertGreater(drop.geometry().left(), keep.geometry().right())
+                self.assertEqual(drop.height(), keep.height())
+                self.assertLessEqual(drop.geometry().right(), window.meeting_live.width())
+                # The title's line is as high without a button on it.
+                self.assertEqual(listing.mapTo(window, QPoint(0, 0)).y(), top)
+        # A font too large for both puts the way to keep it first.
+        with mock.patch.object(window.meeting_cancel, "width", return_value=2000):
+            window._arrange_meeting_ends()
+        self.settle(8)
+        self.assertGreater(drop.geometry().top(), keep.geometry().bottom())
+        self.controller._toggle_meeting = mock.Mock()
+        keep.click()
+        self.controller._toggle_meeting.assert_called_once_with()
 
     def test_a_discarded_meeting_can_be_taken_back(self):
         window = self.window
@@ -1951,7 +2010,6 @@ class Minutes(HomeFixture):
         self.controller.meeting_state = "recording"
         window.refresh()
         self.settle()
-        # Not beside the button that ends the meeting and keeps it.
         self.assertTrue(window.meeting_live.isAncestorOf(window.meeting_cancel))
         self.assertTrue(window.meeting_cancel.isVisible())
         self.controller.meeting_state = "idle"
@@ -2414,7 +2472,7 @@ class AssistantLayout(HomeFixture):
         self.settle(8)
         label = next(part for part in thread.findChildren(QLabel) if part.text() == text)
         self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
-        self.assertLessEqual(label.width(), widgets.READING_MAX)
+        self.assertLessEqual(label.contentsRect().width(), widgets.READING_MAX)
 
     def test_the_next_question_is_asked_under_the_newest_answer(self):
         cfg.append_history({"ts": "2026-11-08 10:00:00", "mode": "ask", "question": "First",
@@ -2544,20 +2602,45 @@ class RoomInTheWindow(HomeFixture):
         self.settle()
         self.assertTrue(self.window.latest_card.isVisible())
 
-    def test_an_empty_page_has_a_small_card_in_the_middle_of_a_wide_window(self):
-        for mode in ("ask", "history"):
-            card = (self.window.ask_pane if mode == "ask" else self.settings.history_empty.card)
-            self.window.show_mode(mode)
-            for width, small in ((720, False), (1440, True)):
+    def test_the_cards_of_an_empty_tab_end_where_the_tab_bar_does(self):
+        window, settings = self.window, self.settings
+        cards = {"dictation": window.latest_card, "file": settings.file_split.first,
+                 "meeting": settings.minutes_empty.card, "ask": window.ask_pane,
+                 "history": settings.history_empty.card}
+
+        def edges(widget):
+            left = widget.mapTo(window, QPoint(0, 0)).x()
+            return left, left + widget.width()
+        for mode, card in cards.items():
+            window.show_mode(mode)
+            for width in (560, 720, 1440, 1900):
                 with self.subTest(mode=mode, width=width):
-                    self.window.resize(width, 900)
+                    window.resize(width, 900)
                     self.settle(10)
                     self.assertTrue(card.isVisible())
-                    self.assertEqual((card.width(), card.height()) == (720, 400), small)
-                    middle = card.mapTo(self.window, card.rect().center())
-                    self.assertAlmostEqual(middle.x(), self.window.width() // 2, delta=9)
-                    if small:
-                        self.assertLess(middle.y(), self.window.height() // 2 + 30)
+                    left, right = edges(card)
+                    self.assertAlmostEqual(left, edges(window.segments)[0], delta=1)
+                    self.assertAlmostEqual(right, edges(window.settings_button)[1], delta=1)
+                    if mode != "file":
+                        # Down to the margin, with no bare half under it.
+                        bottom = card.mapTo(window, QPoint(0, card.height())).y()
+                        self.assertAlmostEqual(bottom, window.height() - home_ui.MARGIN, delta=2)
+
+    def test_the_chips_of_the_assistant_stay_under_the_tab_bar(self):
+        window = self.window
+        window.show_mode("ask")
+        window.resize(1440, 900)
+        window.refresh()
+        self.settle(10)
+        empty = window.ask_scope.mapTo(window, QPoint(0, 0))
+        self.assertLess(empty.y(), 90)
+        cfg.append_history({"ts": "2026-11-08 10:00:00", "mode": "ask", "question": "First",
+                            "text": "One"})
+        window.refresh_results()
+        window.refresh()
+        self.settle(10)
+        self.assertTrue(window.ask_thread.isVisible())
+        self.assertEqual(window.ask_scope.mapTo(window, QPoint(0, 0)).y(), empty.y())
 
     def test_chips_are_whole_where_there_is_room_and_the_folder_gives_way_first(self):
         self.conf["assistant_provider"] = "claude"
@@ -2751,28 +2834,37 @@ class Menus(HomeFixture):
 
 
 class FilePage(HomeFixture):
-    def test_the_card_keeps_its_place_until_there_is_text(self):
+    def test_the_card_keeps_its_place_once_there_is_a_file(self):
         self.window.show_mode("file")
         card = self.settings.file_split.first
         for size in ((720, 640), (460, 700), (1440, 900)):
             with self.subTest(size=size):
-                self.settings.file_path = ""
+                self.settings.file_output.clear()
                 self.settings._file_say("")
-                self.settings._sync_file_actions()
                 self.window.resize(*size)
-                self.settle(10)
-                tops = [card.mapTo(self.window, QPoint(0, 0)).y()]
+                tops = []
+
+                def note():
+                    self.settle(10)
+                    tops.append(card.mapTo(self.window, QPoint(0, 0)).y())
+                    # The card of the text has the rest of the page.
+                    text = self.settings.file_transcript
+                    self.assertTrue(text.isVisible())
+                    self.assertAlmostEqual(
+                        text.mapTo(self.window, QPoint(0, text.height())).y(),
+                        size[1] - home_ui.MARGIN, delta=2)
                 self.settings._use_file("/tmp/talk.m4a")
-                self.settle(10)
-                tops.append(card.mapTo(self.window, QPoint(0, 0)).y())
+                note()
+                self.assertLess(tops[0], 90)
                 with mock.patch.object(self.settings.transcriber, "start"):
                     self.settings._run_file()
                 self.settings._on_file_progress("Transcribing chunk 2/5…")
-                self.settle(10)
-                tops.append(card.mapTo(self.window, QPoint(0, 0)).y())
-                self.settings._on_file_progress("Stopped.")
-                self.settings._file_idle()
-                self.assertLessEqual(max(tops) - min(tops), 2)
+                note()
+                self.settings._on_file_failed("No answer for 60 s.")
+                note()
+                self.settings._on_file_finished("Words from the file.", [])
+                note()
+                self.assertEqual(max(tops), min(tops))
 
     def test_the_transcript_is_there_once_there_is_one(self):
         self.window.show_mode("file")
@@ -2784,15 +2876,21 @@ class FilePage(HomeFixture):
         high = card.mapTo(self.window, QPoint(0, 0)).y()
         self.assertGreater(high, 150)
         self.settings._use_file("/tmp/talk.m4a")
+        self.settle(10)
+        # Chosen, the place of the text says so, and offers nothing to copy.
+        self.assertTrue(pane.isVisible())
+        self.assertTrue(self.settings.file_waiting.isVisible())
+        self.assertFalse(self.settings.file_copy.isVisible())
         self.settings.file_output.setPlainText("Words from the file.")
         self.settle(10)
-        self.assertTrue(pane.isVisible())
+        self.assertTrue(self.settings.file_output.isVisible())
+        self.assertTrue(self.settings.file_copy.isVisible())
         self.assertLess(card.mapTo(self.window, QPoint(0, 0)).y(), 90)
         self.assertGreater(pane.height(), card.height())
         self.assertLess(self.settings.file_drop.height(), 100)
         self.settings.file_output.clear()
         self.settle(10)
-        self.assertFalse(pane.isVisible())
+        self.assertTrue(self.settings.file_waiting.isVisible())
 
     def test_stop_stands_where_transcribe_stood(self):
         settings = self.settings
@@ -2943,6 +3041,27 @@ class FilePage(HomeFixture):
             self.assertEqual(settings.file_wrap.isEnabled(), ticked)
         settings.file_timestamps.setChecked(True)
         self.assertTrue(settings.file_wrap.isEnabled())
+
+
+class DictionaryPage(HomeFixture):
+    def test_words_added_push_down_what_stands_under_the_list(self):
+        settings, editor = self.settings, self.settings.dictionary_editor
+        settings.resize(940, 740)
+        settings.show_page("editing")
+        settings.show()
+        self.settle(8)
+        for size in ((940, 740), (1440, 900), (720, 600)):
+            settings.resize(*size)
+            for index in range(9):
+                editor.add_entry(f"word{size[0]}x{index}")
+            self.settle(8)
+            with self.subTest(size=size):
+                last = editor.list.mapTo(settings, QPoint(0, editor.list.height())).y()
+                self.assertGreaterEqual(
+                    editor.learning.mapTo(settings, QPoint(0, 0)).y(), last)
+                row = editor.list.sizeHintForRow(0)
+                self.assertGreaterEqual(editor.list.height(), 5 * row)
+                self.assertLessEqual(editor.list.height(), 11 * row)
 
 
 class RefusedKey(HomeFixture):

@@ -332,6 +332,12 @@ def home_screens(app):
     settings.minutes_list.setCurrentRow(1)
     yield "meeting-failed", home, HOME
     yield "meeting-failed-wide", home, DESKTOP
+    left = cfg.meeting_paths(settings._selected_meeting()["base"])[0]
+    left.write_text(samples.FILE_TRANSCRIPT, encoding="utf-8")
+    settings._show_minutes()
+    yield "meeting-failed-transcript", home, HOME
+    left.unlink()
+    settings._show_minutes()
     settings.minutes_list.setCurrentItem(None)
     controller.meeting_state, controller.recording = "recording", True
     app.indicator.levels, app.indicator.levels2 = wave(0.4), wave(1.7)
@@ -514,6 +520,12 @@ def settings_screens(app):
     settings.dictionary_editor.list.setCurrentRow(2)
     yield "settings-editing-picked", settings, SETTINGS
     settings.dictionary_editor.list.setCurrentRow(-1)
+    for word in samples.MORE_WORDS:
+        settings.dictionary_editor.add_entry(word)
+    yield "settings-editing-many", settings, SETTINGS
+    yield "settings-editing-many-narrow", settings, (640, 560)
+    yield "settings-editing-many-wide", settings, DESKTOP
+    settings._discard_changes()
     settings.show_page("profiles")
     settings.profiles_editor.select(1)
     settings.resize(720, 640)

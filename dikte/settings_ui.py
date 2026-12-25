@@ -11,7 +11,6 @@ import shutil
 import sys
 import threading
 
-from PyQt6 import sip
 from PyQt6.QtCore import QElapsedTimer, QEvent, QObject, QRect, QSize, Qt, QTimer, QUrl, \
     QSignalBlocker, pyqtSignal
 from PyQt6.QtGui import (QAction, QColor, QDesktopServices, QFont, QGuiApplication, QKeySequence,
@@ -526,9 +525,9 @@ class LocalModelBox(QGroupBox):
         self.download_button = QPushButton(t("Download"))
         self.download_button.clicked.connect(self._download)
         self.download_button.setProperty("trailing", True)
-        # Where Download was once the model is here: housekeeping, so it is no
-        # louder than the button that fetches a hosted list. It asks first.
-        self.delete_button = widgets.GlyphButton("trash", t("Delete the model"))
+        # Where Download was once the model is here. It asks first.
+        self.delete_button = widgets.GlyphButton("trash", t("Delete the model"), "danger")
+        self.delete_button.setProperty("danger", True)
         self.delete_button.setProperty("trailing", True)
         self.delete_button.clicked.connect(self._delete)
         self.status = widgets.StatusLine()
@@ -1324,34 +1323,34 @@ class GrowingText(QPlainTextEdit):
         return QSize(super().sizeHint().width(), self.minimumHeight())
 
 
+def notice_link():
+    """A button for the end of a notice strip."""
+    button = QPushButton()
+    button.setObjectName("link")
+    button.setAutoDefault(False)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    return button
+
+
 class FailedMeeting(QWidget):
-    """A meeting whose minutes could not be written, in the reader: the cause
-    and what is left of it in a strip, and under it what to do."""
+    """A meeting whose minutes could not be written, in the reader: the cause,
+    what is left of it and what to do, in one strip."""
 
     WIDTH = 560
 
     def __init__(self, more, parent=None):
         super().__init__(parent)
         self.notice = widgets.Notice(tone="danger")
-        self.retry = QPushButton(t("Try again"))
-        self.settings = QPushButton()
+        # Two sentences beside three buttons would be a narrow column of words.
+        self.notice.STACK_BELOW = self.WIDTH + 1
+        self.retry, self.settings = notice_link(), notice_link()
         self.more = more
-        block = QWidget()
-        block.setMaximumWidth(self.WIDTH)
-        inside = QVBoxLayout(block)
-        inside.setContentsMargins(0, 0, 0, 0)
-        inside.setSpacing(12)
-        inside.addWidget(self.notice)
-        self.buttons = QHBoxLayout()
-        self.buttons.setSpacing(widgets.BUTTON_GAP)
         for button in (self.retry, self.settings, more):
-            self.buttons.addWidget(button)
-        self.buttons.addStretch(1)
-        widgets.roomy(self.retry, self.settings)
-        inside.addLayout(self.buttons)
+            self.notice.add_action(button)
+        self.notice.setMaximumWidth(self.WIDTH)
         row = QHBoxLayout()
         row.addStretch(1)
-        row.addWidget(block, 1000)
+        row.addWidget(self.notice, 1000)
         row.addStretch(1)
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
@@ -1359,15 +1358,6 @@ class FailedMeeting(QWidget):
         column.addStretch(widgets.IN_CARD[0])
         column.addLayout(row)
         column.addStretch(widgets.IN_CARD[1])
-
-    def set(self, said, detail, settings_first):
-        """What happened with its details in the tooltip, and whether the way
-        to the settings comes before another try."""
-        self.notice.set(said, detail)
-        first, second = ((self.settings, self.retry) if settings_first
-                         else (self.retry, self.settings))
-        self.buttons.insertWidget(0, first)
-        self.buttons.insertWidget(1, second)
 
 
 class SettingsWindow(QDialog):
@@ -1912,8 +1902,6 @@ class SettingsWindow(QDialog):
                                            max(0, begins + bar.width() - right), 0)
 
     def eventFilter(self, watched, event):
-        if watched is getattr(self, "file_options", None) and event.type() == QEvent.Type.Resize:
-            QTimer.singleShot(0, self._hold_file_card)
         if watched is getattr(self, "file_stop", None) and event.type() in (
                 QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
             return (self._run_started.isValid()
@@ -3030,15 +3018,13 @@ class SettingsWindow(QDialog):
         page.columns = widgets.Columns([(dictionary, [self.cleanup_box, rules])], threshold=900)
 
         def arrange(*_):
-            """The list as tall as its words, up to a few rows when stacked
-            and more of them side by side. The instructions stay as the user
-            left them; opened beside the list, they and the list take the
-            height the window has."""
+            """The list as tall as its words, up to MAX_ROWS of them. The
+            instructions stay as the user left them; opened beside the list,
+            they and the list take the height the window has."""
             wide = bool(page.columns.wide)
             fill = wide and holders[self.prompt_stack.currentIndex()].disclosure.expanded()
-            words = profiles_ui.DictionaryEditor
             self.dictionary_editor.set_max_rows(
-                0 if fill else words.WIDE_ROWS if wide else words.MAX_ROWS)
+                0 if fill else profiles_ui.DictionaryEditor.MAX_ROWS)
             for inside in (rules.inside, layout):
                 inside.setStretch(0, 1 if fill else 0)
                 inside.setStretch(1, 0 if fill else 1)
@@ -3480,9 +3466,6 @@ class SettingsWindow(QDialog):
         self.minutes_retry.clicked.connect(self._retry_minutes)
         self.minutes_retry.setEnabled(False)
         self.minutes_retry.hide()
-        # Beside it where the account or the key is what stopped the last try.
-        self.minutes_settings = QPushButton()
-        self.minutes_settings.hide()
         more = self.minutes_more = self._more_button([
             (t("Open the folder"), lambda: QDesktopServices.openUrl(
                 QUrl.fromLocalFile(str(cfg.MEETINGS_DIR)))),
@@ -3493,7 +3476,7 @@ class SettingsWindow(QDialog):
         # change under a window that was built in the other one.
         self.minutes_delete = more.actions_[t("Delete selected")]
         self.minutes_delete.setEnabled(False)
-        widgets.roomy(copy, self.minutes_retry, self.minutes_settings)
+        widgets.roomy(copy, self.minutes_retry)
         self.minutes_bar = QWidget()
         row = QHBoxLayout(self.minutes_bar)
         row.setContentsMargins(0, 0, 0, 0)
@@ -3501,7 +3484,6 @@ class SettingsWindow(QDialog):
         row.addWidget(self.minutes_status, 1)
         row.addWidget(copy)
         row.addWidget(self.minutes_retry)
-        row.addWidget(self.minutes_settings)
         row.addWidget(more)
         self.minutes_actions = row
         widgets.cap_reading(self.minutes_view)
@@ -3521,7 +3503,14 @@ class SettingsWindow(QDialog):
         self.minutes_reader.addWidget(self.minutes_pending)
         # One whose last try left nothing: why, what is left and the ways on.
         self.minutes_trouble = FailedMeeting(self._same_more(more))
-        self.minutes_trouble.retry.clicked.connect(self._retry_minutes)
+        # Why the last try failed, over the transcript it left.
+        self.minutes_notice = widgets.StatusLine()
+        self.minutes_again, self.minutes_settings = notice_link(), notice_link()
+        for button in (self.minutes_again, self.minutes_settings):
+            self.minutes_notice.notice.add_action(button)
+        for button in (self.minutes_again, self.minutes_trouble.retry):
+            button.setText(t("Try again"))
+            button.clicked.connect(self._retry_minutes)
         for button in (self.minutes_settings, self.minutes_trouble.settings):
             button.setText(t("Open model settings"))
             button.clicked.connect(lambda: self.history_action.emit("minutes"))
@@ -3533,8 +3522,6 @@ class SettingsWindow(QDialog):
         self.minutes_working.button.setToolTip(
             t("Stops here. The recording is kept, so the minutes can be written later."))
         self.minutes_reader.addWidget(self.minutes_working)
-        # Why the last try failed, over the transcript it left.
-        self.minutes_notice = widgets.StatusLine()
         self.minutes_step = ""
         self._minutes_run = ""
         self._minutes_offer = False
@@ -3728,14 +3715,21 @@ class SettingsWindow(QDialog):
         out_row.addStretch(1)
         out_row.addWidget(copy)
         out_row.addWidget(save)
-        # There once there is text to show in it; until then the card that asks
-        # for a file stands alone, a little above the middle.
-        self.file_transcript = self._card((self.file_output, 1), self.file_result_bar)
-        self.file_split = widgets.Split(self._card(options), self.file_transcript, side=360,
-                                        threshold=820, fit_first=True)
-        # Room under the card, for it to keep its place (_hold_file_card).
-        self.file_split.box.addStretch(0)
-        self.file_options.installEventFilter(self)
+        # What the card of the text says until there is one.
+        self.file_waiting = QLabel(t("The text will appear here."))
+        self.file_waiting.setObjectName("muted")
+        self.file_waiting.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.file_waiting.setWordWrap(True)
+        self.file_reader = QStackedWidget()
+        self.file_reader.flush = True
+        self.file_reader.addWidget(self.file_waiting)
+        self.file_reader.addWidget(self.file_output)
+        # There from the moment a file is chosen; until then the card that asks
+        # for one stands alone, a little above the middle.
+        self.file_transcript = self._card((self.file_reader, 1), self.file_result_bar)
+        # One under the other at every width.
+        self.file_split = widgets.Split(self._card(options), self.file_transcript,
+                                        threshold=16777215, fit_first=True)
         self.file_column = outer
         outer.addStretch(0)
         outer.addWidget(self.file_split, 0)
@@ -3768,31 +3762,18 @@ class SettingsWindow(QDialog):
         self.file_copy.setEnabled(written)
         self.file_save.setEnabled(written)
         # A box emptied by hand stays while the cursor is in it.
-        shown = written or self.file_output.hasFocus()
-        self.file_transcript.setVisible(shown)
-        self.file_column.setStretch(1, int(shown))
-        widgets.stand_high(self.file_column, not shown)
-        self._hold_file_card()
+        reading = written or self.file_output.hasFocus()
+        self.file_reader.setCurrentWidget(self.file_output if reading else self.file_waiting)
+        self.file_result_bar.setVisible(reading)
+        # From the first file on, the card with it keeps its place at the top.
+        begun = chosen or busy or reading
+        self.file_transcript.setVisible(begun)
+        self.file_column.setStretch(1, int(begun))
+        widgets.stand_high(self.file_column, not begun)
 
     def _sync_file_wrap(self, *_):
         self.file_wrap.setEnabled(self.file_timestamps.isChecked()
                                   or bool(getattr(self, "file_segments", None)))
-
-    def _hold_file_card(self):
-        """Until there is text the card stands where the one that asks for a
-        file stood: it is shorter with a file in it, and its top edge would
-        otherwise move down under the pointer."""
-        if sip.isdeleted(self.file_split):
-            return  # queued just before the home window went
-        card, options = self.file_split.first, self.file_options
-        height = 0
-        if self.file_transcript.isHidden():
-            margins = card.layout().contentsMargins()
-            column = options.parentWidget().layout()
-            height = (margins.top() + self.file_drop.TALL + column.spacing()
-                      + options.layout().heightForWidth(options.width()) + margins.bottom())
-        if self.file_split.minimumHeight() != height:
-            self.file_split.setMinimumHeight(height)
 
     def _set_srt(self, available):
         """Offer the subtitles only when the transcript has times to give them."""
@@ -6047,8 +6028,9 @@ class SettingsWindow(QDialog):
         return bool(running)
 
     def minutes_waiting(self):
-        """Whether the meeting in the reader offers to be written up."""
-        return self._minutes_offer
+        """Whether the meeting in the reader offers to be written up, with a
+        button that is the main one of the page."""
+        return self._minutes_offer and not self.minutes_failure()
 
     def minutes_failure(self):
         """Whether the reader says why the meeting in it failed."""
@@ -6109,21 +6091,15 @@ class SettingsWindow(QDialog):
         self._minutes_offer = bool(row) and not working and status != "done" and (
             audio_kept or (written and status == "transcribed"))
         idle = self.meetings is not None and not self.meetings.busy
-        words = t("Try again") if failed else t("Write it up")
         # A refused key or an account without credit ends every try the same
-        # way until something changes, so the way to another key or model
-        # comes first, as it does under a dictation.
+        # way until something changes: the way to another key or model is there.
         problem = widgets.account_problem(row.get("error")) if failed else ""
-        settings_first = bool(problem)
         for button in (self.minutes_retry, self.minutes_pending.button,
-                       self.minutes_trouble.retry):
-            button.setText(words)
+                       self.minutes_again, self.minutes_trouble.retry):
             button.setEnabled(self._minutes_offer and idle)
             button.setVisible(self._minutes_offer)
-            widgets.set_role(button, "" if settings_first else "primary")
         for button in (self.minutes_settings, self.minutes_trouble.settings):
             button.setVisible(bool(problem))
-            widgets.set_role(button, "primary" if settings_first else "")
         kept = t("The recording is kept.") if audio_kept else t("The recording is gone.")
         self.minutes_pending.label.setText(
             t("The minutes have not been written yet.") if audio_kept else kept)
@@ -6132,9 +6108,10 @@ class SettingsWindow(QDialog):
         said = " ".join(part for part in (t("The minutes could not be written."), reason) if part)
         said = f"{said} {kept}"
         self.minutes_notice.set("", said if failed and written else "", error, "danger")
-        self.minutes_trouble.set(said, error, settings_first)
-        if not written:
-            # The button in the middle of the reader is the one for it.
+        self.minutes_trouble.notice.set(said, error)
+        if not written or failed:
+            # The button in the middle of the reader, or in the strip over
+            # the transcript, is the one for it.
             self.minutes_retry.hide()
         if pinned and not working and self.minutes_live_panel is not None:
             self.minutes_reader.setCurrentWidget(self.minutes_live_panel)

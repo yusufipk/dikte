@@ -77,8 +77,6 @@ def relative_time(stamp, now=None):
 
 # The window's margin on either side of its pages.
 MARGIN = 20
-# What the File page is wide at most: one column, centred.
-FILE_WIDTH = 760
 # The capture button, the height of the pills beside it, and the gap to them:
 # the larger one, or down to the smaller where a large font needs the room.
 DISC, PILL, PILL_GAPS = 112, 36, (14, 8)
@@ -86,8 +84,6 @@ DISC, PILL, PILL_GAPS = 112, 36, (14, 8)
 WIDE_DICTATION = 1100
 # How many of them are read; the column shows as many as it has room for.
 RECENT_ROWS = 30
-# With no recent entries to put there, the page is this wide at most, centred.
-SINGLE_COLUMN = 720
 # The window width from which the two ways to set up sit side by side.
 WIDE_SETUP = 560
 # The narrowest the profile chip is cut to before it takes a line of its own.
@@ -785,7 +781,7 @@ class HomeWindow(QWidget):
         # (_center_navigation), so nothing moves sideways between tabs.
         self.mode_pages["dictation"] = self._scrolled(self._capture_page())
         self._dictation_page = self.mode_pages["dictation"].widget()
-        self.mode_pages["file"] = self._scrolled(self._file_page(), FILE_WIDTH)
+        self.mode_pages["file"] = self._scrolled(self._file_page())
         self.mode_pages["meeting"] = self._scrolled(self._meeting_page())
         # Its conversation scrolls on its own, and has the margin for its bar.
         self.mode_pages["ask"] = self._scrolled(
@@ -1104,7 +1100,8 @@ class HomeWindow(QWidget):
         self._copied_timer.setInterval(1500)
         self._copied_timer.timeout.connect(lambda: self.copy_button.setText(t("Copy")))
         self.open_button = _button(t("Open"), lambda: self._open_text(
-            self.latest_text.toPlainText(), title=self.latest_time.text()))
+            self.latest_text.toPlainText(), title=self.latest_time.text(),
+            about=self._dated(self._shown_result or {})))
         self.open_button.setToolTip(t("Open text"))
         self.revert_button = _button(t("Revert"), self._revert_latest)
         self.revert_button.setToolTip(t("Put the transcript back"))
@@ -1209,15 +1206,8 @@ class HomeWindow(QWidget):
         row = QHBoxLayout(page)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(28)
-        # The outer stretches only count while the page is a single column
-        # capped at SINGLE_COLUMN (_arrange_dictation): they centre it.
-        # Otherwise they are 0, or they would move the page's edges in from
-        # the ones the tab bar and every other tab have.
-        row.addStretch(0)
         row.addWidget(main, 100)
         row.addWidget(self.recent_panel, 0)
-        row.addStretch(0)
-        self._dictation_row = row
         self._dictation_main = main
         return page
 
@@ -1266,7 +1256,11 @@ class HomeWindow(QWidget):
         self._meeting_since = None
         self.meeting_button = _button(t("Record a meeting"), self._meeting, "primary")
         self.meeting_cancel = _pill("trash", t("Discard"), self._cancel_meeting, danger=True)
-        self.meeting_cancel.setFixedSize(_pill_width(self.meeting_cancel, "Discard") + 40, PILL)
+        self.meeting_cancel.setProperty("plain", True)
+        self.meeting_cancel.setFixedWidth(_pill_width(self.meeting_cancel, "Discard") + 40)
+        # Ends the recording and keeps it, under the meters that say it runs.
+        self.meeting_finish = _button(t("Stop and write up"), self._meeting, "primary")
+        widgets.roomy(self.meeting_finish)
         # While it records: both sides, each with its own meter, so a source
         # that is not arriving shows before an hour of it is lost.
         # As many bars as the indicator keeps levels, so the row is full.
@@ -1275,8 +1269,8 @@ class HomeWindow(QWidget):
         self.mic_meter.setAccessibleName(t("Microphone"))
         self.system_meter.setAccessibleName(t("Other side"))
         # The live panel, shown in the reader while the recording's row is
-        # the one picked: a meter for each side and the way to throw it all
-        # away, in the middle of the reader.
+        # the one picked: a meter for each side and the two ways to end it, in
+        # the middle of the reader.
         self.meeting_live = QWidget()
         live = QVBoxLayout(self.meeting_live)
         live.setContentsMargins(widgets.EDITOR_INSET, 0, widgets.EDITOR_INSET, 0)
@@ -1322,7 +1316,13 @@ class HomeWindow(QWidget):
         live.addLayout(quiet)
         live.addLayout(middle)
         live.addSpacing(10)
-        live.addWidget(self.meeting_cancel, 0, Qt.AlignmentFlag.AlignHCenter)
+        ends = self._meeting_ends = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        ends.setSpacing(widgets.GROUP_GAP)
+        ends.addStretch(1)
+        for button in (self.meeting_finish, self.meeting_cancel):
+            ends.addWidget(button, 0, Qt.AlignmentFlag.AlignCenter)
+        ends.addStretch(1)
+        live.addLayout(ends)
         live.addStretch(2)
         # It shares the reader with the minutes: its height must not become
         # the reader's minimum, or the list above loses its rows while
@@ -1358,7 +1358,8 @@ class HomeWindow(QWidget):
         # With no meeting yet, the empty card has the button.
         self.settings.minutes_empty.button.clicked.connect(self._meeting)
         widgets.set_role(self.settings.minutes_empty.button, "primary")
-        for button in (self.meeting_button, self.settings.minutes_empty.button):
+        for button in (self.meeting_button, self.meeting_finish,
+                       self.settings.minutes_empty.button):
             button.setProperty("live", True)
         page, _layout = self._template(header, self.meeting_error, (minutes, 1), fit=True)
         return page
@@ -1450,11 +1451,8 @@ class HomeWindow(QWidget):
         pane.addWidget(header)
         pane.addStretch(0)
         page, self._ask_layout = self._template(None, fit=True)
-        self._ask_middles = widgets.Middle(self.ask_scope), widgets.Middle(self.ask_pane)
-        self._ask_layout.addStretch(0)
-        self._ask_layout.addLayout(self._ask_middles[0])
-        self._ask_layout.addLayout(self._ask_middles[1], 1000)
-        self._ask_layout.addStretch(0)
+        self._ask_layout.addWidget(self.ask_scope)
+        self._ask_layout.addWidget(self.ask_pane, 1)
         self._ask_wide = False
         self._ask_frame = ""
         return page
@@ -1462,14 +1460,7 @@ class HomeWindow(QWidget):
     def _frame_ask(self, empty):
         """The card every empty tab shows while nothing has been asked, a
         frame round the conversation in a wide window, and none in a small
-        one, where the width goes to the replies. That card and the chips
-        over it are as small on a wide page as the other tabs' (EmptyState)."""
-        state = widgets.EmptyState
-        small = empty and self.width() - 2 * MARGIN > state.FILLS
-        for middle in self._ask_middles:
-            middle.cap(state.CARD.width() if small else 0)
-        self.ask_pane.setMaximumHeight(state.CARD.height() if small else 16777215)
-        widgets.stand_high(self._ask_layout, small)
+        one, where the width goes to the replies."""
         frame = "card" if empty else "pane" if self._ask_wide else ""
         if frame == self._ask_frame:
             return
@@ -1670,9 +1661,17 @@ class HomeWindow(QWidget):
     def _open_selected(self, *_):
         rows = self.settings._selected_rows()
         if rows:
+            title = history_brief(rows[0]) if len(rows) == 1 else ""
             self._open_text("\n\n".join(row.get("text", "") for row in rows
-                                         if not row.get("failed")),
-                            title=history_brief(rows[0]) if len(rows) == 1 else "")
+                                         if not row.get("failed")), title=title,
+                            about=self._dated(rows[0]) if title
+                            else t("{count} entries", count=len(rows)))
+
+    @staticmethod
+    def _dated(row):
+        """The line under a history row with its day said, today as well."""
+        stamp = row.get("ts", "")
+        return widgets.day_time(stamp) + history_brief(row)[len(widgets.short_time(stamp)):]
 
     def _sync_minutes_open(self):
         """Open goes with Copy, and recording another meeting is not the main
@@ -1683,11 +1682,35 @@ class HomeWindow(QWidget):
         self.minutes_open.setVisible(not copy.isHidden() and not self.settings.minutes_split.wide)
         widgets.set_role(self.meeting_button,
                          "" if self.settings.minutes_waiting() else "primary")
+        self._place_meeting_finish()
+
+    def _place_meeting_finish(self):
+        """The recording is ended where it is watched; over the list there is
+        a button for that only while another meeting is being read."""
+        watched = (self.controller.meeting_state == "recording"
+                   and self.settings.minutes_reader.currentWidget() is self.meeting_live)
+        focused = self.meeting_button.hasFocus()
+        self.meeting_button.setVisible(bool(self.settings.minutes_list.count()) and not watched)
+        if watched and focused:
+            self.meeting_finish.setFocus()
+        self.meeting_header.fit()
+
+    def _arrange_meeting_ends(self):
+        """The two ways to end a meeting side by side, or one under the other
+        where a large font leaves no room for that."""
+        room = self.width() - 2 * (MARGIN + widgets.CARD_PAD)
+        wanted = (self.meeting_finish.sizeHint().width() + self._meeting_ends.spacing()
+                  + self.meeting_cancel.width())
+        self._meeting_ends.setDirection(QBoxLayout.Direction.LeftToRight if wanted <= room
+                                        else QBoxLayout.Direction.TopToBottom)
+        # The title's line keeps its height without the button on it.
+        self.meeting_status.setMinimumHeight(self.meeting_button.sizeHint().height())
 
     def _open_minutes(self):
         self._open_text(self.settings._minutes_text, markdown=True, title=t("Minutes"))
 
-    def _open_text(self, text, markdown=False, title=""):
+    def _open_text(self, text, markdown=False, title="", about=""):
+        """`text` in a window of its own, under `about` if there is any."""
         if not text:
             return
         document = QDialog(self)
@@ -1706,6 +1729,8 @@ class HomeWindow(QWidget):
             editor.setReadOnly(True)
             editor.setPlainText(text)
         widgets.cap_reading(editor)
+        if about:
+            layout.addWidget(_label(about, "meta"))
         layout.addWidget(editor)
         copy = _button(t("Copy"), lambda: QApplication.clipboard().setText(text), "primary")
         close = _button(t("Close"), document.close)
@@ -1844,12 +1869,8 @@ class HomeWindow(QWidget):
                                       if self.width() >= WIDE_SETUP
                                       else QBoxLayout.Direction.TopToBottom)
         beside = wide and self.recent_list.count() > 0 and not getattr(self, "_first_run", False)
-        single = wide and not beside
-        self._dictation_main.setMaximumWidth(SINGLE_COLUMN if single else 16777215)
-        for index in (0, self._dictation_row.count() - 1):
-            self._dictation_row.setStretch(index, 1 if single else 0)
         self.recent_panel.setVisible(beside)
-        self._share_height(beside, single)
+        self._share_height(beside)
         QTimer.singleShot(0, self._fit_latest)
         QTimer.singleShot(0, self._place_profile_chip)
         if wide != self._ask_wide:
@@ -1858,19 +1879,18 @@ class HomeWindow(QWidget):
         if wide:
             QTimer.singleShot(0, self._fit_recent)
 
-    def _share_height(self, beside, single):
+    def _share_height(self, beside):
         """Who gets the height the page does not need. Beside the Recent
         column the capture area does, centred in it, and the Latest text card
         ends where that column does. In one column it is left under the page,
-        except at first run, where the question stands in the middle, and in
-        a wide window with nothing dictated yet, where the page sits a little
-        above it. Everywhere else the card takes all of it and ends where the
-        cards of the other tabs do; the share under the page is for a card
-        that has made way."""
+        except at first run, where the question stands in the middle.
+        Everywhere else the card takes all of it and ends where the cards of
+        the other tabs do; the share under the page is for a card that has made
+        way."""
         first_run = getattr(self, "_first_run", False)
         above, between, under = ((1, 1, 0) if beside else (1, 0, 1) if first_run
-                                 else (2, 0, 3) if single else (0, 0, 1))
-        self._card_fills = not (beside or single or first_run)
+                                 else (0, 0, 1))
+        self._card_fills = not (beside or first_run)
         self._dictation_layout.setStretchFactor(self.latest_card,
                                                 1000 if self._card_fills else 0)
         self._chip_corner.setVisible(beside)
@@ -1907,6 +1927,7 @@ class HomeWindow(QWidget):
         spare = self.width() - 2 * MARGIN - DISC - 2 * self.left_slot.width()
         self._capture_buttons.layout().setSpacing(max(PILL_GAPS[1], min(PILL_GAPS[0], spare // 2)))
         self._frame_ask(self._ask_frame == "card")
+        self._arrange_meeting_ends()
         self._arrange_hint()
         if self.ask_scope.max_width != self._chip_room():
             self.refresh()
@@ -2336,8 +2357,10 @@ class HomeWindow(QWidget):
                     self.latest_card.setVisible(not crowded)
                 cap = max(2 * metrics.lineSpacing() + chrome,
                           room if self._card_fills else min(room, 360))
-            # Whole lines: a cut one would look like the end of the text.
-            cap = int((cap - chrome) // metrics.lineSpacing()) * metrics.lineSpacing() + chrome
+            if not self._card_fills:
+                # Whole lines: a cut one would look like the end of the text.
+                # Down to the buttons, the fade over it says that it goes on.
+                cap = int((cap - chrome) // metrics.lineSpacing()) * metrics.lineSpacing() + chrome
             editor.setFixedHeight(int(max(metrics.lineSpacing() + chrome,
                                           min(cap, height + chrome))))
             if self._card_fills and not empty:
@@ -2652,7 +2675,7 @@ class HomeWindow(QWidget):
             "" if recording else t("The minutes being written have to finish first.")
             if state == "working" else tip)
         self.meeting_button.setEnabled(supported and state != "working")
-        self.meeting_button.setVisible(not empty)
+        self._place_meeting_finish()
         card = settings.minutes_empty
         card.say(t("No meetings yet.") + "\n" + hint, True)
         card.button.setText(self.meeting_button.text())
