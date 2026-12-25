@@ -69,6 +69,7 @@ CHANGED = {
     "silence_db": -42.0,
     "filter_hallucinations": False,
     "audio_cues": True,
+    "mute_output_while_recording": True,
     "keep_audio": True,
     "start_in_tray": False,
     "openai_api_key": "sk-test-key",
@@ -1571,6 +1572,13 @@ class EveryRecordingProtectsTheFront(DikteTest):
             lambda *_a: self.order.append("microphone"))
         dikte.meeting_recorder.start.side_effect = (
             lambda *_a: self.order.append("microphone"))
+        # Nothing muted, so a cue plays at once.
+        dikte._muted, dikte._unmuting, dikte._meeting_pending = False, 0, False
+        dikte.output_mute.holding.return_value = False
+        dikte._cue = lambda name: self.dikte.Dikte._cue(dikte, name)
+        dikte._play = lambda name, run: self.dikte.Dikte._play(dikte, name, run)
+        dikte._start_meeting_now = (
+            lambda: self.dikte.Dikte._start_meeting_now(dikte))
         return dikte
 
     def test_a_dictation_notes_the_front_before_the_indicator_is_even_shown(self):
@@ -1667,6 +1675,10 @@ class TheStartCueWaitsForSound(DikteTest):
         dikte.conf = self.config(mic_target="", max_seconds=60)
         dikte._begin_recording = (
             lambda owner: self.dikte.Dikte._begin_recording(dikte, owner))
+        # Nothing muted, so a cue plays at once.
+        dikte._muted, dikte._unmuting, dikte._meeting_pending = False, 0, False
+        dikte._cue = lambda name: self.dikte.Dikte._cue(dikte, name)
+        dikte._play = lambda name, run: self.dikte.Dikte._play(dikte, name, run)
         return dikte
 
     def test_pressing_the_key_plays_nothing_yet(self):

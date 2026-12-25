@@ -191,6 +191,22 @@ TR = {
         "Kayıt durumu değiştiğinde sesli uyarı çal",
     "A short pattern marks recording start, stop, completion and failure.":
         "Kısa bir ses deseni kaydın başlamasını, bitmesini, tamamlanmasını ve başarısız olmasını belirtir.",
+    "Mute the speakers while recording":
+        "Kayıt sırasında hoparlörü sustur",
+    "Music or a video playing nearby is otherwise transcribed too. The "
+    "sound comes back when the recording ends, and is never muted while "
+    "a meeting is being recorded.":
+        "Yoksa yakında çalan müzik ya da video da yazıya geçer. Ses kayıt "
+        "bitince geri gelir; toplantı kaydedilirken hiç susturulmaz.",
+    "The speakers could not be unmuted. Turn the sound back on in the "
+    "system's sound settings.":
+        "Hoparlörün sesi geri açılamadı. Sesi sistemin ses ayarlarından açın.",
+    "The speakers could not be unmuted, so the meeting was not recorded.":
+        "Hoparlörün sesi geri açılamadı, bu yüzden toplantı kaydedilmedi.",
+    "An output muted for a recording is still muted. Start Dikte again, or "
+    "turn it back on in the system's sound settings.":
+        "Kayıt için susturulan bir ses çıkışı hâlâ kapalı. Dikte'yi yeniden "
+        "başlatın ya da sesi sistemin ses ayarlarından açın.",
     "Whisper answers silence with things like “Thanks for watching”.":
         "Whisper sessizliğe “Altyazı M.K.” gibi şeylerle karşılık verir.",
     "Speech also has to rise clearly above the recording's own noise "
