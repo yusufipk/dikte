@@ -1703,7 +1703,7 @@ class Minutes(HomeFixture):
         with mock.patch.object(type(self.conf), "openrouter_key", return_value=""):
             for provider, asked in (("openrouter", True), ("local", False), ("claude", False)):
                 self.conf["meeting_provider"] = provider
-                self.window._refresh_meeting()
+                self.window.refresh()
                 with self.subTest(provider=provider):
                     self.assertEqual("OpenRouter" in self.window.meeting_hint.text(), asked)
 
