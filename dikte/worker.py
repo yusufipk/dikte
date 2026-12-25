@@ -658,10 +658,9 @@ class Pipeline(QObject):
     @staticmethod
     def _cleanup_stage(profile):
         """The progress line for the cleanup step, naming the profile, the
-        language and the length picked on the indicator, when there is one to
-        name. The length is the only sign after stopping that the pick counts."""
-        length = (t(profiles.LENGTH_RESULTS[profile.length])
-                  if profile is not None and profile.length else "")
+        language and what was picked on the indicator, when there is one to name.
+        It is the only sign after stopping that the pick counts."""
+        length = Pipeline._picked(profile) if profile is not None else ""
         if profile is not None and profile.translate_to:
             language = t(profiles.language_name(profile.translate_to))
             if length:
@@ -678,13 +677,26 @@ class Pipeline(QObject):
         return t("Cleaning up…")
 
     @staticmethod
+    def _picked(profile):
+        """What was picked on the indicator, as it reads in the progress line."""
+        words = []
+        if profile.length:
+            words.append(t(profiles.LENGTH_RESULTS[profile.length]))
+        if profile.formality:
+            words.append(t(profiles.FORMALITY_RESULTS[profile.formality]))
+        # The first one opens the line in Turkish and is written so.
+        return ", ".join(words[:1] + [word[:1].lower() + word[1:] for word in words[1:]])
+
+    @staticmethod
     def _mark(record, profile):
         """Write which profile a row was made under, when that is worth
         saying. The name, not the Choice: a retry looks it up again."""
-        # A length picked for this dictation alone is in no profile, so a
-        # retry can only have it from here.
+        # What was picked for this dictation: the profile may not have kept it,
+        # or may say something else by the time of a retry.
         if profile is not None and profile.length:
             record["length"] = profile.length
+        if profile is not None and profile.formality is not None:
+            record["formality"] = profile.formality
         if profile is not None and profile.shown:
             record["profile"] = profile.name
             if profile.id:

@@ -993,7 +993,7 @@ class Config:
                with cleanup switched off, the translate-only prompt
             2. the glossary, from the personal dictionary
             3. the profile's writing style (not with cleanup off: there is no
-               rewrite for it to shape; a length picked on the indicator for
+               rewrite for it to shape; what was picked on the indicator for
                this dictation still counts)
             4. the translation rule
             5. the timestamp and speaker rules, which only files and meetings
@@ -1036,7 +1036,7 @@ class Config:
                                                    overrides=not built_in)
         elif translate_only:
             prompt += profiles.style_section(
-                profiles.picked_length(profile), turkish)
+                profiles.picked_style(profile), turkish)
         if with_timestamps:
             prompt += TIMESTAMP_RULE_TR if turkish else TIMESTAMP_RULE_EN
         if with_speakers:

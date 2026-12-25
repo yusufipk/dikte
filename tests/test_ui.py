@@ -32,6 +32,7 @@ from dikte import i18n
 from dikte import ipc
 from dikte import overlay as overlay_module
 from dikte import paste
+from dikte import profiles
 from dikte import profiles_ui
 from dikte import settings_ui
 from dikte import theme
@@ -284,7 +285,8 @@ class Settings(DikteTest):
 
         self.assertFalse(window.overlay_lengths.isChecked())
         self.assertTrue(row.isHidden())
-        self.assertIn("Short, Normal and Full", window.overlay_lengths.toolTip())
+        self.assertEqual(window.overlay_lengths.toolTip(),
+                         "Short, Normal or Full, and Casual, Neutral or Formal.")
         window.cleanup_enabled.setChecked(False)
         self.assertTrue(row.isHidden())   # nobody asked for them
         window.overlay_lengths.setChecked(True)
@@ -314,6 +316,56 @@ class Settings(DikteTest):
                     profiles=[{"name": "English", "translate_to": "en", **rules},
                               {"name": "Plain"}])
                 self.assertEqual(unused(self.window(conf)), not picked)
+
+    def test_the_line_under_the_lengths_says_how_long_a_pick_lasts(self):
+        window = self.window(self.config(profile_default={"translate_to": "de"}))
+        note = window.lengths_note.text
+        self.assertIn("The profile remembers a pick", note())
+        window.profiles_editor.use_style.setChecked(False)
+        self.assertIn("A pick lasts for that dictation", note())
+        window.profiles_editor.use_style.setChecked(True)
+        window.cleanup_enabled.setChecked(False)   # still there for the translation
+        self.assertIn("A pick lasts for that dictation", note())
+
+    def pick(self, window, ident, **style):
+        """What the application does with a pick while Settings is open."""
+        self.assertTrue(profiles.keep(window.conf, ident, style))
+        window.adopt_picks(ident, style)
+        window.conf.save()
+
+    def test_a_pick_reaches_a_settings_window_that_is_open(self):
+        window = self.window(self.config(profiles=[{"id": "aa", "name": "Chat"}]))
+        editor = window.profiles_editor
+        editor.select(0)
+        self.pick(window, "", brevity="concise", formality="formal")
+        self.assertEqual(editor.style_boxes["brevity"].currentData(), "concise")
+        self.assertEqual(editor.style_boxes["formality"].currentData(), "formal")
+        self.pick(window, "aa", formality="casual")   # not the one on screen
+        self.assertEqual(editor.style_boxes["formality"].currentData(), "formal")
+        self.assertFalse(window.apply_button.isEnabled())   # nobody edited anything
+        editor.select(1)
+        self.assertEqual(editor.style_boxes["formality"].currentData(), "casual")
+
+    def test_saving_an_open_settings_window_keeps_a_pick(self):
+        window = self.window(self.config(profiles=[{"id": "aa", "name": "Chat"}]))
+        editor = window.profiles_editor
+        editor.select(0)
+        editor.instruction.setText("Write numbers as digits")
+        editor.instruction.textEdited.emit("Write numbers as digits")
+        window.max_seconds.setValue(window.max_seconds.value() + 1)
+        self.pick(window, "", brevity="concise")
+        self.pick(window, "aa", formality="casual")
+        self.assertTrue(window.apply_button.isEnabled())
+        window._save(quiet=True)
+        stored = cfg.Config()
+        default, chat = profiles.default_profile(stored), profiles.named_profiles(stored)[0]
+        self.assertEqual((default["style"], default["instruction"]),
+                         ({"brevity": "concise"}, "Write numbers as digits"))
+        self.assertEqual(chat["style"], {"formality": "casual"})
+        # And one taken off again on the page goes.
+        editor.style_boxes["brevity"].setCurrentIndex(0)
+        window._save(quiet=True)
+        self.assertEqual(profiles.default_profile(cfg.Config())["style"], {})
 
     def test_the_profiles_page_leads_to_the_text_lengths(self):
         self.addCleanup(i18n.set_language, i18n.language())

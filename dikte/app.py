@@ -153,6 +153,7 @@ class _ProfileLookup:
         self._lock = threading.Lock()
         self._settled = False
         self.length = ""   # picked on the indicator; see pick()
+        self.formality = None
         try:
             detect = profiles.wants_detection(conf)
         except Exception:
@@ -183,16 +184,23 @@ class _ProfileLookup:
             program, title = frontapp.program_name(self._front), ""
         self._choose(program, title=title)
 
-    def pick(self, length):
-        """The length picked on the indicator, for this recording alone. Kept
-        here because this is what goes with the job however it ends."""
+    def pick(self, length=None, formality=None):
+        """What was picked on the indicator while this was recorded. Held here
+        because this is what goes with the job however it ends."""
         with self._lock:
-            self.length = length
+            if length is not None:
+                self.length = length
+            if formality is not None:
+                self.formality = formality
+
+    def _picked(self):
+        return profiles.with_formality(
+            profiles.with_length(self._choice, self.length), self.formality)
 
     def peek(self):
         """The Choice as it stands, or None while it is still being looked up."""
         with self._lock:
-            return profiles.with_length(self._choice, self.length)
+            return self._picked()
 
     def result(self):
         looked = self._thread is not None
@@ -216,7 +224,7 @@ class _ProfileLookup:
             if self._choice is None:
                 self._choice = fallback
             self._settled = True
-            return profiles.with_length(self._choice, self.length)
+            return self._picked()
 
 
 # How long `record --seconds` waits past its seconds for a microphone that
@@ -321,6 +329,7 @@ class Dikte:
                                    follow_pointer=self.conf["overlay_follows_pointer"],
                                theme_name=self.conf["theme"])
         self.overlay.length_picked.connect(self._on_length_picked)
+        self.overlay.formality_picked.connect(self._on_formality_picked)
         self.recorder = audio.Recorder()
         self.output_mute = audio.OutputMute()
         # An unmute like any other: cues and a meeting wait for it, and a
@@ -999,14 +1008,17 @@ class Dikte:
         self._set_state(RECORDING)
 
     def _offer_lengths(self):
-        """Tell the indicator which lengths to offer for this dictation.
+        """Tell the indicator which lengths, and which formality beside them,
+        to offer for this dictation.
 
         Nothing while the setting is off, where a click would take the focus,
-        or when no model is going to rewrite the text. While the profile is still being looked up none is marked
-        unless one was picked, and _tick asks again. Never at the cost of the
+        or when no model is going to rewrite the text. While the profile is
+        still being looked up none is marked unless one was picked, and _tick
+        asks again; what was picked by then is kept once it is known. Never at the cost of the
         recording: what goes wrong here only leaves the lengths out.
         """
-        offer, tidied, self._lengths_pending = None, True, False
+        offer, tidied, formality = None, True, ""
+        waited, self._lengths_pending = self._lengths_pending, False
         try:
             if self.conf["overlay_lengths"] and can_offer_lengths():
                 choice = self.profile_before.peek()
@@ -1015,13 +1027,17 @@ class Dikte:
                 if choice is None:
                     if tidying:
                         offer = self.profile_before.length
+                        formality = self.profile_before.formality or ""
                     self._lengths_pending = True
                 elif tidying or choice.translate_to:
                     offer = profiles.length_of(choice, tidying)
-            self.overlay.offer_lengths(offer, tidied)
+                    formality = profiles.formality_of(choice, tidying)
+            self.overlay.offer_lengths(offer, tidied, formality)
         except Exception as exc:
             print(f"dikte: could not offer the text lengths: {exc}", file=sys.stderr)
             self.overlay.length = None   # nor the ones of the recording before
+        if waited and not self._lengths_pending:
+            self._keep_picks()
 
     def _expect_cleanup(self):
         """Tell an indicator that is about to draw in which line comes after
@@ -1029,7 +1045,7 @@ class Dikte:
         here may reach the recording being stopped."""
         try:
             choice = self.profile_before.peek() if self.conf["overlay_lengths"] else None
-            if choice is not None and choice.length:
+            if choice is not None and profiles.picks(choice):
                 self.overlay.expect(Pipeline._cleanup_stage(choice))
         except Exception as exc:
             print(f"dikte: could not size the indicator ahead: {exc}", file=sys.stderr)
@@ -1038,7 +1054,35 @@ class Dikte:
         """A click on the indicator. The lookup is None once the recording has
         been handed on, and a click that late changes nothing."""
         if self.profile_before is not None:
-            self.profile_before.pick(length)
+            self.profile_before.pick(length=length)
+            self._keep_picks()
+
+    def _on_formality_picked(self, formality):
+        if self.profile_before is not None:
+            self.profile_before.pick(formality=formality)
+            self._keep_picks()
+
+    def _keep_picks(self):
+        """Write what was picked into the profile the dictation is under, which
+        is what brings it back for the next one.
+
+        Not where the profile's style is not applied, with the style switched
+        off or cleanup off: it would change a preference that is not in use,
+        and the pick stays with its own dictation. Nothing that goes wrong
+        here may reach the recording."""
+        try:
+            choice = self.profile_before.peek()
+            if (choice is None or not self.conf["cleanup_enabled"]
+                    or not self.conf["profile_style"]):
+                return
+            style = profiles.picks(choice)
+            if not profiles.keep(self.conf, choice.id, style):
+                return
+            if self.settings_window is not None:
+                self.settings_window.adopt_picks(choice.id, style)
+            self.conf.save()
+        except Exception as exc:
+            print(f"dikte: could not keep what was picked: {exc}", file=sys.stderr)
 
     def start_ask(self):
         if self.ask_state != IDLE or self.recording:

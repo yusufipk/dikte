@@ -1631,6 +1631,15 @@ class SettingsWindow(QDialog):
             for box in (self.local_whisper, self.local_llm):
                 box.refresh_program()
 
+    def adopt_picks(self, ident, style):
+        """What was picked on the indicator has been written into a profile;
+        see ProfilesEditor.adopt_picks(). Kept to that, as this comes in the
+        middle of a recording: reloading the form asks a lot of the system."""
+        self.profiles_editor.adopt_picks(ident, style, self._saved_form[-1])
+        for key in ("profile_default", "profiles"):
+            self._loaded_config[key] = self.conf[key]
+        self._show_dirty()
+
     def refresh_sources(self):
         """Discover new devices without replacing an in-progress selection."""
         self._sources = audio.list_sources()
@@ -2107,10 +2116,11 @@ class SettingsWindow(QDialog):
         form.addRow(t("Indicator corner"), self.corner)
 
         self.overlay_lengths = QCheckBox(
-            t("Pick the text length on the indicator while speaking"))
+            t("Pick the length and formality on the indicator while speaking"))
         self.overlay_lengths.setToolTip(t(
-            "The choices are {short}, {normal} and {long}. The profile keeps its own setting.",
-            **{key: t(name) for key, name in profiles.LENGTH_NAMES.items()}))
+            "{short}, {normal} or {long}, and {casual}, {neutral} or {formal}.",
+            **{key: t(name) for key, name in (*profiles.LENGTH_NAMES.items(),
+                                              *profiles.FORMALITY_NAMES.items())}))
         # Said while it is on: how far a choice reaches and what it costs or,
         # without a model rewriting the text, that there is nothing for it to
         # change.
@@ -2144,8 +2154,12 @@ class SettingsWindow(QDialog):
 
     def _sync_lengths_note(self, *_):
         used = self.cleanup_enabled.isChecked() or self.profiles_editor.translates()
-        note = (t("A pick lasts for that dictation; the indicator blocks clicks while recording.")
-                if used else t("Cleanup is off, so the choices do not appear."))
+        # A profile keeps a pick only where its own style is applied.
+        kept = self.cleanup_enabled.isChecked() and self.profiles_editor.use_style.isChecked()
+        note = (t("Cleanup is off, so the choices do not appear.") if not used
+                else t("The profile remembers a pick; the indicator blocks clicks while recording.")
+                if kept else
+                t("A pick lasts for that dictation; the indicator blocks clicks while recording."))
         self.lengths_note.setText(note)
         # No wider than its words, so that the link follows them.
         self.lengths_note.setMaximumWidth(
