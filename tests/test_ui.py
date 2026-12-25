@@ -963,6 +963,14 @@ class Settings(DikteTest):
             self.addCleanup(part.deleteLater)
             self.assertNotIn("<img", part.toolTip())
         self.assertEqual(widgets.plain_tip("a & b\nc"), "a & b\nc")
+        self.assertIn("&amp;lt;", widgets.plain_tip("a &lt; b"))
+        # Every line that can carry an answer, an error or a name.
+        lines = [window.update_status, window.file_status, window.local_whisper.program_label]
+        lines += [answer for _button, answer, *_rest in window._testers.values()]
+        for line in lines:
+            line = getattr(line, "line", line)
+            if isinstance(line, QLabel):
+                self.assertEqual(line.textFormat(), Qt.TextFormat.PlainText, line.objectName())
 
     def test_minutes_show_the_words_of_a_picture_and_open_nothing(self):
         window = self.window(self.config())
@@ -976,6 +984,15 @@ class Settings(DikteTest):
         self.assertIn("https://example.com", shown)
         text = window.minutes_view.toPlainText()
         self.assertIn("Before a chart after,", text)
+        window._set_minutes_text("A ![one](h/1.png)![one](h/1.png) b", markdown=True)
+        self.assertIn("A oneone b", window.minutes_view.toPlainText())
+        # The title of a link is a tooltip, and a tooltip is drawn as markup.
+        window._set_minutes_text(
+            "[Plan](https://example.com '<img src=\"//host.invalid/x.png\">')", markdown=True)
+        shown = window.minutes_view.toHtml()
+        self.assertIn("https://example.com", shown)
+        self.assertNotIn("title=", shown)
+        self.assertNotIn("host.invalid", shown)
         self.assertIn("second", text)
         self.assertNotIn("\ufffc", text)
 

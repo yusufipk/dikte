@@ -346,7 +346,7 @@ def plain_tip(text):
     title or a server's answer can look like it, down to a picture it would go
     and fetch. Text without a tag in it is left alone."""
     text = str(text or "")
-    if "<" not in text:
+    if "<" not in text and "&lt;" not in text:
         return text
     return ("<qt><div style='white-space:pre-wrap'>" + html.escape(text)
             + "</div></qt>")
