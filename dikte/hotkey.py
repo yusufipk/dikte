@@ -27,6 +27,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
@@ -138,6 +139,7 @@ class EvdevHotkey(QObject):
 
     EVENT_FMT = "llHHi"
     EVENT_SIZE = struct.calcsize(EVENT_FMT)
+    RESCAN_SECONDS = 1.0   # how long a keyboard plugged in later goes unheard
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -189,45 +191,77 @@ class EvdevHotkey(QObject):
         self._thread = None
         _REGISTERED.clear()
 
-    def _open_devices(self):
-        fds = []
+    def _open_devices(self, known=()):
+        """{path: fd} for every readable device whose path is not in `known`."""
+        devices = {}
         for path in sorted(glob.glob("/dev/input/event*")):
+            if path in known:
+                continue
             try:
-                fds.append(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+                devices[path] = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
             except OSError:
                 continue
-        return fds
+        return devices
 
-    def _loop(self, fds):
-        held = set()
+    def _loop(self, devices):
+        held = {}   # path -> the modifiers down on that device
+        next_scan = time.monotonic() + self.RESCAN_SECONDS
         try:
             while not self._stop.is_set():
                 # Short enough that stop() does not stall its caller waiting for
                 # the read to come back around.
-                ready, _, _ = select.select(fds, [], [], 0.15)
-                for fd in ready:
+                ready, _, _ = select.select(list(devices.values()), [], [], 0.15)
+                for path, fd in list(devices.items()):
+                    if fd not in ready:
+                        continue
                     try:
                         data = os.read(fd, self.EVENT_SIZE * 64)
-                    except (BlockingIOError, OSError):
+                    except BlockingIOError:
                         continue
-                    for offset in range(0, len(data) - self.EVENT_SIZE + 1, self.EVENT_SIZE):
-                        _s, _us, etype, code, value = struct.unpack(
-                            self.EVENT_FMT, data[offset:offset + self.EVENT_SIZE]
-                        )
-                        if etype != EV_KEY:
-                            continue
-                        if code in ALL_MOD_CODES:
-                            held.add(code) if value else held.discard(code)
-                        elif value == 1:
-                            for mods, name in self._bindings.get(code, ()):
-                                if self._mods_match(held, mods):
-                                    self.triggered.emit(name)
+                    except OSError:
+                        data = b""
+                    if not data:
+                        # Unplugged. select() calls such a device readable for
+                        # ever, so keeping it would spin this loop flat out.
+                        # The modifiers go with it: no release is coming.
+                        del devices[path]
+                        held.pop(path, None)
+                        self._close(fd)
+                        continue
+                    self._read_events(data, held, held.setdefault(path, set()))
+                # A device that comes back is a new node, often under the same
+                # name, and has to be opened again. udev grants access to it a
+                # moment after it appears, so one that will not open is simply
+                # tried again on the next round.
+                if time.monotonic() >= next_scan:
+                    devices.update(self._open_devices(devices))
+                    next_scan = time.monotonic() + self.RESCAN_SECONDS
         finally:
-            for fd in fds:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
+            for fd in devices.values():
+                self._close(fd)
+
+    def _read_events(self, data, held, own):
+        """`own` is the set in `held` belonging to the device `data` is from."""
+        for offset in range(0, len(data) - self.EVENT_SIZE + 1, self.EVENT_SIZE):
+            _s, _us, etype, code, value = struct.unpack(
+                self.EVENT_FMT, data[offset:offset + self.EVENT_SIZE]
+            )
+            if etype != EV_KEY:
+                continue
+            if code in ALL_MOD_CODES:
+                own.add(code) if value else own.discard(code)
+            elif value == 1:
+                down = set().union(*held.values())
+                for mods, name in self._bindings.get(code, ()):
+                    if self._mods_match(down, mods):
+                        self.triggered.emit(name)
+
+    @staticmethod
+    def _close(fd):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
     @staticmethod
     def _mods_match(held, wanted):
