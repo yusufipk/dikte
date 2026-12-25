@@ -342,6 +342,18 @@ class Pipeline(DikteTest):
         _, failures = self.run_pipeline()
         self.assertIn("gone", failures[0][1])
 
+    def test_a_side_with_speech_over_loud_noise_is_not_skipped(self):
+        # 4.5 dB apart at the default margin, 3.5 dB apart at a lowered one.
+        side = make_wav(self.path("side.wav"),
+                        tone(2.0, amplitude=6100) + tone(2.0, amplitude=10300))
+        worker = meeting.MeetingPipeline(self.conf)
+        self.assertFalse(worker._silent(side))
+        side = make_wav(self.path("side.wav"),
+                        tone(2.0, amplitude=6100) + tone(2.0, amplitude=9150))
+        self.assertTrue(worker._silent(side))
+        self.conf["speech_margin_db"] = 3.0
+        self.assertFalse(worker._silent(side))
+
     def test_a_meeting_where_nobody_said_anything(self):
         with mock.patch.object(meeting.MeetingPipeline, "_silent",
                                return_value=True):

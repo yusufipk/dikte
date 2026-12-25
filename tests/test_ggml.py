@@ -1925,6 +1925,37 @@ ggml_vulkan: 0 = Intel UHD Graphics (Mesa Intel) | uma: 1\nggml_vulkan: 0 = NVID
                                     "model": self.whisper_model()})
         self.assertIn("whisper.cpp", str(caught.exception))
 
+    def missing(self, platform, args=ggml._whisper_args, binary=""):
+        with mock.patch.object(sys, "platform", platform), \
+                mock.patch("shutil.which", return_value=None):
+            with self.assertRaises(ggml.LocalError) as caught:
+                args({"binary": binary, "gpu": True, "threads": 0, "model": ""})
+        return str(caught.exception)
+
+    def test_a_missing_whisper_on_a_mac_names_the_command_not_the_button(self):
+        for language in ("en", "tr"):
+            with self.subTest(language=language):
+                i18n.set_language(language)
+                message = self.missing("darwin")
+                self.assertIn("brew install whisper.cpp", message)
+                self.assertNotIn(i18n.t("Download"), message)
+
+    def test_a_missing_program_with_a_download_still_points_at_the_button(self):
+        for platform, args in (("linux", ggml._whisper_args),
+                               ("win32", ggml._whisper_args),
+                               ("linux", ggml._llm_args),
+                               ("darwin", ggml._llm_args)):
+            with self.subTest(platform=platform, args=args.__name__):
+                message = self.missing(platform, args)
+                self.assertIn("API and models → Download", message)
+                self.assertNotIn("brew", message)
+
+    def test_a_broken_custom_path_on_a_mac_is_not_answered_with_an_install(self):
+        # The path in the settings would still win over what Homebrew put down.
+        message = self.missing("darwin", binary="/nowhere/whisper-server")
+        self.assertIn("/nowhere/whisper-server", message)
+        self.assertNotIn("brew", message)
+
     def test_the_layers_go_to_the_card_when_there_is_one(self):
         model = ggml.llm_model_path("m.gguf")
         model.parent.mkdir(parents=True, exist_ok=True)
@@ -1933,14 +1964,16 @@ ggml_vulkan: 0 = Intel UHD Graphics (Mesa Intel) | uma: 1\nggml_vulkan: 0 = NVID
                                "threads": 0, "model": "m.gguf", "context": 4096})
         self.assertEqual(args[args.index("-ngl") + 1], "99")
         self.assertEqual(args[args.index("-c") + 1], "4096")
+        self.assertNotIn("-dev", args)
 
-    def test_no_card_means_no_layers_offloaded(self):
+    def test_no_card_means_no_layers_and_no_device(self):
         model = ggml.llm_model_path("m.gguf")
         model.parent.mkdir(parents=True, exist_ok=True)
         model.write_bytes(b"gguf")
         args = ggml._llm_args({"binary": str(self.binary), "gpu": False,
                                "threads": 0, "model": "m.gguf", "context": 4096})
         self.assertEqual(args[args.index("-ngl") + 1], "0")
+        self.assertEqual(args[args.index("-dev") + 1], "none")
 
 
 class Sizes(DikteTest):

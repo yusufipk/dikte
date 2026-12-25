@@ -34,8 +34,10 @@ import os
 import re
 import secrets
 import socket
+import ssl
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -86,6 +88,11 @@ OPENROUTER_DIARIZE = {
 }
 # OpenAI keeps it to a model of its own, with a response format of its own.
 OPENAI_DIARIZE = frozenset({"gpt-4o-transcribe-diarize"})
+MAI_CLEAN_MODELS = ("microsoft/mai-transcribe-2.5", "microsoft/mai-transcribe-2")
+
+
+def supports_mai_clean(provider, model):
+    return provider == "openrouter" and model in MAI_CLEAN_MODELS
 
 
 def diarize_model(target):
@@ -220,6 +227,59 @@ class Aborter:
                     self._cancels.remove(cancel)
 
 
+class _Watchdog:
+    """Aborts a request that has shown no sign of life for `seconds`.
+
+    A socket timeout cannot do this. It starts again with every byte, and a
+    gateway sends blank ones to hold the connection open while the model behind
+    it answers nothing, so a dead request can outlast any timeout set on it.
+    """
+
+    def __init__(self, aborter, seconds, total=None):
+        self._aborter = aborter
+        self._seconds = seconds
+        self._end = time.monotonic() + (total or seconds)
+        self._done = threading.Event()
+        self.alive()
+
+    def alive(self):
+        self._deadline = min(time.monotonic() + self._seconds, self._end)
+
+    def __enter__(self):
+        threading.Thread(target=self._watch, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc):
+        self._done.set()
+
+    def _watch(self):
+        while (left := self._deadline - time.monotonic()) > 0:
+            if self._done.wait(left):
+                return
+        if not self._done.is_set():
+            self._aborter.abort()
+
+
+def within(seconds, call, total=None, parent=None):
+    """`call(aborter, alive)`, cut off after `seconds` without an `alive()`, or
+    after `total` however lively it is.
+
+    A call that never reports one simply has `seconds` in all. Running out is
+    retryable: the request was fine and whoever took it went quiet. `parent` is
+    the caller's own Aborter, which still stops the call for good.
+    """
+    aborter = Aborter()
+    held = parent.holding(aborter.abort) if parent else contextlib.nullcontext()
+    with held, _Watchdog(aborter, seconds, total) as watchdog:
+        try:
+            return call(aborter, watchdog.alive)
+        except Aborted:
+            if parent is not None:
+                parent.check()
+            raise ApiError(t("No answer for {seconds} s.", seconds=round(seconds)),
+                           retryable=True) from None
+
+
 class _Sockets:
     """The connections one request is using, and whether it may still use any.
 
@@ -232,6 +292,7 @@ class _Sockets:
     def __init__(self):
         self._lock = threading.Lock()
         self._conns = []
+        self._socks = []
         self._cut = False
 
     def add(self, conn):
@@ -239,13 +300,34 @@ class _Sockets:
             if self._cut:
                 raise Aborted
             self._conns.append(conn)
+        connect = conn.connect
+
+        def connected():
+            connect()
+            self._opened(conn.sock)
+        conn.connect = connected
+
+    def _opened(self, sock):
+        """Keep the socket itself. urllib takes it off the connection as soon as
+        the headers are in, and a reply can go quiet after that point too."""
+        with self._lock:
+            cut = self._cut
+            if not cut:
+                self._socks.append(sock)
+        if cut:
+            # The cut may have taken it off the connection already.
+            if sock is not None:
+                _shut(sock)
+            raise Aborted
 
     def cut(self):
         with self._lock:
             self._cut = True
-            conns = list(self._conns)
+            conns, socks = list(self._conns), list(self._socks)
         for conn in conns:
             _stop_using(conn)
+        for sock in socks:
+            _shut(sock)
 
 
 def _stop_using(conn):
@@ -259,16 +341,24 @@ def _stop_using(conn):
     conn.auto_open = 0
     sock = getattr(conn, "sock", None)
     if sock is not None:
-        with contextlib.suppress(OSError):
-            sock.shutdown(socket.SHUT_RDWR)
-        if sys.platform == "win32":
-            # On Windows the shutdown leaves a blocked recv exactly where it
-            # was; only closing the OS handle ends it, and close() on the
-            # object would wait for the blocked reader to let go of it first.
-            with contextlib.suppress(OSError):
-                socket.close(sock.detach())
+        _shut(sock)
     with contextlib.suppress(OSError):
         conn.close()
+
+
+def _shut(sock):
+    # Not SSLSocket's own shutdown(): that drops the TLS layer first, and the
+    # thread still reading would take whatever bytes are left as plaintext.
+    shutdown = (socket.socket.shutdown if isinstance(sock, socket.socket)
+                else type(sock).shutdown)
+    with contextlib.suppress(OSError):
+        shutdown(sock, socket.SHUT_RDWR)
+    if sys.platform == "win32":
+        # On Windows the shutdown leaves a blocked recv exactly where it
+        # was; only closing the OS handle ends it, and close() on the
+        # object would wait for the blocked reader to let go of it first.
+        with contextlib.suppress(OSError):
+            socket.close(sock.detach())
 
 
 class _TrackedHTTP(urllib.request.HTTPHandler):
@@ -291,9 +381,35 @@ class _TrackedHTTP(urllib.request.HTTPHandler):
         return conn
 
 
+# How long one TLS context serves before the machine's certificates are read
+# again, so that a certificate added or withdrawn reaches a running Dikte.
+TLS_CONTEXT_SECONDS = 600
+_tls = (0.0, None)   # when it was made, and the context
+
+
+def _tls_context():
+    """The context urllib would make for a request, kept for the next one.
+
+    Making one parses every certificate the machine trusts, which takes longer
+    than anything else done here before a request leaves, and a dictation sends
+    two. Only the settings are shared: each request still opens a connection
+    of its own and checks who answers it.
+    """
+    global _tls
+    made, context = _tls
+    if context is None or time.monotonic() - made > TLS_CONTEXT_SECONDS:
+        context = ssl.create_default_context()
+        # The two things http.client adds to a context it makes itself.
+        context.set_alpn_protocols(["http/1.1"])
+        if context.post_handshake_auth is not None:
+            context.post_handshake_auth = True
+        _tls = (time.monotonic(), context)
+    return context
+
+
 class _TrackedHTTPS(urllib.request.HTTPSHandler):
     def __init__(self, sockets):
-        super().__init__()
+        super().__init__(context=_tls_context())
         self._sockets = sockets
 
     def https_open(self, req):
@@ -314,8 +430,17 @@ def _opened(req, timeout, aborter):
         return
     sockets = _Sockets()
     opener = urllib.request.build_opener(_TrackedHTTP(sockets), _TrackedHTTPS(sockets))
-    with aborter.holding(sockets.cut), opener.open(req, timeout=timeout) as resp:
-        yield resp
+    with aborter.holding(sockets.cut):
+        try:
+            resp = opener.open(req, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            # Its body is read here, where a server that stalls can be cut off.
+            with exc:
+                body = exc.read()
+            raise urllib.error.HTTPError(exc.url, exc.code, exc.msg, exc.headers,
+                                         io.BytesIO(body)) from None
+        with resp:
+            yield resp
 
 
 def explain(exc, service):
@@ -349,11 +474,14 @@ def _authenticated_request(url, data=None, headers=None, method=None):
     return request
 
 
-def _request(url, data, headers, timeout=120, aborter=None):
+def _request(url, data, headers, timeout=120, aborter=None, read=None):
     req = _authenticated_request(url, data=data, headers=headers, method="POST")
     try:
         with _opened(req, timeout, aborter) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+            payload = (read(resp) if read is not None
+                       else json.loads(resp.read().decode("utf-8")))
+        if aborter is not None:
+            aborter.check()   # nothing read after the cut is to be trusted
         if not isinstance(payload, dict):
             raise _malformed()
         return payload
@@ -370,8 +498,85 @@ def _request(url, data, headers, timeout=120, aborter=None):
         raise ApiError(t("Could not connect: {reason}",
                          reason=getattr(exc, "reason", exc)),
                        retryable=True) from exc
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:   # not JSON, or not even UTF-8
+        if aborter is not None and aborter.aborted:
+            raise Aborted from None
         raise ApiError(t("Could not parse the response: {error}", error=exc)) from exc
+    except Exception:
+        # Being cut off can surface as anything, from a reply that seems to end
+        # early to a socket that is None halfway through a handshake.
+        if aborter is not None and aborter.aborted:
+            raise Aborted from None
+        raise
+
+
+# More than any one event of a chat stream comes to.
+MAX_EVENT_BYTES = 1 << 20
+
+
+def _read_stream(resp, alive, on_progress=None, limit=0):
+    """A streamed chat reply, put back into the shape of an unstreamed one.
+
+    `alive` is called for words and thinking only. The comments and empty
+    deltas a gateway sends in between prove that the gateway is up, which says
+    nothing about the model. A reply longer than `limit` characters is a model
+    repeating itself.
+    """
+    if "text/event-stream" not in str(resp.headers.get("Content-Type")).lower():
+        # A server that does not stream answers in one piece all the same.
+        return json.loads(resp.read().decode("utf-8"))
+    content, thought, finish, done, length = [], False, None, False, 0
+    while line := resp.readline(MAX_EVENT_BYTES):
+        if not line.startswith(b"data:"):
+            continue
+        body = line[len(b"data:"):].strip()
+        if body == b"[DONE]":
+            done = True
+            break
+        if not body:
+            continue
+        try:
+            event = _expect_dict(json.loads(body.decode("utf-8")))
+        except ValueError:
+            if line.endswith(b"\n"):
+                raise
+            break   # the connection went in the middle of an event
+        error = event.get("error")
+        if error:
+            code = str(error.get("code")) if isinstance(error, dict) else ""
+            status = int(code) if re.fullmatch(r"[1-5]\d\d", code) else None
+            # The request was accepted, so without a reason to think otherwise
+            # this is the upstream failing halfway.
+            raise ApiError(str(_extract_error(json.dumps(event)))[:300], status,
+                           retryable=(status is None or status >= 500
+                                      or status in RETRY_STATUS))
+        choices = _expect_dicts(_expect_list(event.get("choices")))
+        if not choices:
+            continue
+        delta = _expect_dict(choices[0].get("delta") or {})
+        piece = _expect_str(delta.get("content"))
+        thinking = bool(delta.get("reasoning") or delta.get("reasoning_content")
+                        or delta.get("reasoning_details"))
+        thought = thought or thinking
+        if piece or thinking:
+            alive()
+        if piece:
+            content.append(piece)
+            length += len(piece)
+            if limit and length > limit:
+                raise ApiError(t("The cleanup model did not stop writing."))
+            if on_progress is not None:
+                on_progress(length)
+        finish = choices[0].get("finish_reason")
+        if finish:
+            break
+    if finish == "error" or not (finish or done):
+        # Half a dictation reads like a whole one once it is pasted.
+        raise ApiError(t("The reply broke off before it finished."), retryable=True)
+    return {"choices": [{
+        "message": {"content": "".join(content), "reasoning": thought},
+        "finish_reason": finish,
+    }]}
 
 
 def _extract_error(body):
@@ -517,9 +722,24 @@ def local_failure(service, server, exc):
                     exc.status, retryable=exc.retryable)
 
 
+def _mai_clean_body(fields, audio_path):
+    # OpenRouter documents nested provider options on JSON requests. Clean
+    # is a transcription preference and may leave fillers in the result.
+    payload = dict(fields)
+    with open(audio_path, "rb") as audio:
+        payload["input_audio"] = {
+            "data": base64.b64encode(audio.read()).decode("ascii"),
+            "format": os.path.splitext(audio_path)[1].lower().lstrip("."),
+        }
+    payload["provider"] = {"options": {"azure": {
+        "enhancedMode": {"modelOptions": {"transcribeStyle": "clean"}},
+    }}}
+    return json.dumps(payload).encode("utf-8"), "application/json"
+
+
 def _transcribe_request(target, audio_path, language, prompt, response_format,
                         granularity=None, timeout=300, aborter=None,
-                        detect_language=False, extra=()):
+                        detect_language=False, extra=(), mai_clean=False):
     if target.provider == "local":
         # The timeouts here are sized for a hosted API, where a slow answer is a
         # bill running. Locally the only thing being spent is time.
@@ -548,7 +768,10 @@ def _transcribe_request(target, audio_path, language, prompt, response_format,
     for level in granularity or ():
         fields.append(("timestamp_granularities[]", level))
     fields.extend(extra)
-    body, ctype = _multipart(fields, "file", audio_path)
+    if mai_clean and supports_mai_clean(target.provider, target.model):
+        body, ctype = _mai_clean_body(fields, audio_path)
+    else:
+        body, ctype = _multipart(fields, "file", audio_path)
     # An hour of meeting takes the local server a while, and the idle unload has
     # to count that as the model being used rather than as nobody wanting it.
     held = (ggml.whisper.busy() if target.provider == "local"
@@ -937,7 +1160,7 @@ def _gemini_transcribe(target, audio_path, language, prompt, timeout, aborter,
 
 
 def transcribe(target, audio_path, language="", prompt="", timeout=300, aborter=None,
-               heard=None):
+               heard=None, *, mai_clean=False):
     """The words in the recording. `heard` is a Heard kept across retries."""
     who = capabilities(target.provider, target.preset)
     if who and who.audio_chat:
@@ -946,7 +1169,7 @@ def transcribe(target, audio_path, language="", prompt="", timeout=300, aborter=
     else:
         data = _transcribe_request(
             target, audio_path, language, prompt, "json", timeout=timeout,
-            aborter=aborter,
+            aborter=aborter, mai_clean=mai_clean,
         )
         text = _expect_str(data.get("text"))
     if target.provider == "local":
@@ -969,7 +1192,7 @@ _DETECTED_TO_CODE = {
 
 
 def transcribe_detected(target, audio_path, language="", prompt="", timeout=300,
-                        aborter=None, heard=None):
+                        aborter=None, heard=None, *, mai_clean=False):
     """(text, code) with the language the model heard.
 
     The spoken language is only knowable when the transcription model reports
@@ -991,7 +1214,7 @@ def transcribe_detected(target, audio_path, language="", prompt="", timeout=300,
             detected.strip().lower(), "") if isinstance(detected, str) else ""
         return text, code
     text = transcribe(target, audio_path, language=language, prompt=prompt,
-                      timeout=timeout, aborter=aborter, heard=heard)
+                      timeout=timeout, aborter=aborter, heard=heard, mai_clean=mai_clean)
     return text, ""
 
 
@@ -1235,9 +1458,47 @@ def local_ceiling(text, reasoning="", context=0, prompt=""):
     return max(256, min(answer, context - (len(prompt) + len(text)) // 2))
 
 
+def cleanup_turns(text, system_prompt, model, dictation_hint):
+    transcript = f"<transcript>\n{text}\n</transcript>"
+    # Gateways may use names like claude_haiku_5_5 or haiku5. A server
+    # with no model name keeps the ordinary plain text protocol.
+    if not dictation_hint or not re.search(r"(?<![a-z])haiku(?![a-z])", model or "", re.I):
+        return system_prompt, transcript, False
+
+    # With just the transcript in the user turn, Haiku can answer a
+    # dictated question even when the system prompt forbids it.
+    system_prompt += (
+        "\n\nEnclose the entire result in one <edited>...</edited> pair. "
+        "These two tags are the only exception to any plain text or "
+        "no extra text requirement. Put nothing outside them."
+    )
+    user = (
+        f"{dictation_hint}\n\n{transcript}\n\n"
+        "Apply the system instructions, including any requested translation. "
+        "Return the result inside <edited> and </edited>."
+    )
+    return system_prompt, user, True
+
+
+def read_edit(content):
+    # An unmarked answer goes through the usual raw transcript fallback.
+    # Tags check format only. Literal or repeated tags are ambiguous, so
+    # keep the original transcript in those cases too.
+    start, end = "<edited>", "</edited>"
+    if content.startswith(start) and content.endswith(end):
+        edit = content[len(start):-len(end)].strip()
+        if edit and start not in edit and end not in edit:
+            return edit
+    raise _malformed()
+
+
 def cleanup(text, api_key, model, system_prompt, reasoning="",
             base_url=OPENROUTER_URL, timeout=180, provider="openrouter",
-            service="OpenRouter", aborter=None, context=0, preset=""):
+            service="OpenRouter", aborter=None, context=0, preset="", *,
+            dictation_hint="", stall=0, on_progress=None):
+    """`stall` streams the reply and gives up after that many seconds without a
+    new word, however long the whole of it takes. `on_progress` is then told
+    how many characters have arrived."""
     if provider == "custom":
         base_url = custom_base(base_url, service)
     if not model and provider == "custom" and preset not in ("", "other"):
@@ -1247,12 +1508,13 @@ def cleanup(text, api_key, model, system_prompt, reasoning="",
     if not api_key and provider != "local-llm" and (provider != "custom" or preset not in ("", "other")):
         raise ApiError(t("{service} API key is empty. Add it in Settings.",
                          service=service))
+    system_prompt, user, marked = cleanup_turns(text, system_prompt, model, dictation_hint)
     payload = {
         "model": model,
         "temperature": 0,
         "messages": [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": f"<transcript>\n{text}\n</transcript>"},
+            {"role": "user", "content": user},
         ],
     }
     if not model and provider == "custom" and preset in ("", "other"):
@@ -1262,13 +1524,34 @@ def cleanup(text, api_key, model, system_prompt, reasoning="",
         payload["max_tokens"] = local_ceiling(text, reasoning, context,
                                               system_prompt)
     _thinking(payload, provider, reasoning, preset)
-    try:
-        data = _request(
+
+    def ask(payload, aborter, read=None):
+        return _request(
             f"{base_url.rstrip('/')}/chat/completions",
             json.dumps(payload).encode("utf-8"),
             _headers(provider, api_key, "application/json", preset),
-            timeout=timeout, aborter=aborter,
+            timeout=timeout, aborter=aborter, read=read,
         )
+
+    try:
+        if not stall:
+            data = ask(payload, aborter)
+        else:
+            try:
+                data = within(stall, lambda aborter, alive: ask(
+                    {**payload, "stream": True}, aborter,
+                    lambda resp: _read_stream(resp, alive, on_progress,
+                                              4 * len(text) + 4000)),
+                    # Slower than any hosted model writes, so only a reply that
+                    # is never going to end runs into it.
+                    total=max(stall, timeout) + len(text) / 20, parent=aborter)
+            except ApiError as exc:
+                # Some accounts and servers refuse to stream certain models.
+                if exc.status != 400 or "stream" not in str(exc).lower():
+                    raise
+                data = within(max(stall, timeout),
+                              lambda aborter, alive: ask(payload, aborter),
+                              parent=aborter)
     except ApiError as exc:
         raise explain(exc, service) from None
     choice = _first_choice(data)
@@ -1289,7 +1572,7 @@ def cleanup(text, api_key, model, system_prompt, reasoning="",
         # returned. The callers keep the transcript they started with, which is
         # the better of the two.
         raise ApiError(t("The cleanup model was cut off before it finished."))
-    return content
+    return read_edit(content) if marked else content
 
 
 def chat(messages, api_key, model, system_prompt, reasoning="",

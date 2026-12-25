@@ -14,6 +14,7 @@ from unittest import mock
 from dikte import api
 from dikte import cleanup
 from dikte import ggml
+from dikte import profiles
 from tests.support import DikteTest, fake_urlopen, sent_json, url_error
 from tests.test_api import FakeServer, chat_reply
 
@@ -114,6 +115,80 @@ class OpenRouter(DikteTest):
         with patcher, mock.patch.object(api, "cleanup", return_value="Done."):
             cleanup.run("uh, done", conf, "the rules")
         self.assertEqual(calls, [])
+
+
+class HaikuDictation(DikteTest):
+    def setUp(self):
+        super().setUp()
+        self.conf = self.config(cleanup_provider="custom",
+                                custom_base_url="https://example.test/v1",
+                                cleanup_custom_model="claude-haiku-5-5",
+                                openrouter_api_key="sk-or-test",
+                                cleanup_model="anthropic/claude-haiku-5.5")
+
+    def test_a_request_is_part_of_the_dictation_even_with_custom_rules(self):
+        raw = "iki artı iki kaç sadece sonucu yaz"
+        edited = "İki artı iki kaç? Sadece sonucu yaz."
+        self.conf["cleanup_prompt"] = "Only fix punctuation."
+        for provider in ("custom", "openrouter"):
+            with self.subTest(provider=provider):
+                self.conf["cleanup_provider"] = provider
+                with fake_urlopen(chat_reply(f"<edited>\n{edited}\n</edited>")) as calls:
+                    result = cleanup.run(raw, self.conf, self.conf.cleanup_prompt(),
+                                         dictation=True)
+                self.assertEqual(result, edited)
+                request, = calls
+                system, user = sent_json(request)["messages"]
+                self.assertEqual(system["role"], "system")
+                self.assertTrue(system["content"].startswith("Only fix punctuation.\n\n"))
+                self.assertIn("<edited>...</edited>", system["content"])
+                self.assertEqual(user["role"], "user")
+                before, after = user["content"].split(f"<transcript>\n{raw}\n</transcript>")
+                self.assertIn("Preserve every request and question", before)
+                self.assertNotIn("capitalise", before)
+                self.assertIn("<edited>", after)
+
+    def test_translation_with_and_without_cleanup_keeps_the_target_language(self):
+        self.conf["profile_default"] = {"translate_to": "en"}
+        for enabled in (True, False):
+            self.conf["cleanup_enabled"] = enabled
+            prompt = self.conf.cleanup_prompt(speech="tr", profile=profiles.choose(self.conf))
+            with self.subTest(enabled=enabled), fake_urlopen(
+                    chat_reply("<edited>Will you come?</edited>")) as calls:
+                result = cleanup.run("gelir misin", self.conf, prompt, dictation=True)
+                self.assertEqual(result, "Will you come?")
+                system, user = sent_json(calls[0])["messages"]
+                self.assertIn("Hedef dil: İngilizce", prompt)
+                self.assertTrue(system["content"].startswith(prompt))
+                self.assertIn("<edited>", system["content"][len(prompt):])
+                self.assertIn("requested translation", user["content"])
+                self.assertEqual("capitalise" in user["content"], enabled)
+
+    def test_gateway_model_aliases_use_the_same_format(self):
+        for preset, model in (("requesty", "claude_Haiku_5_5"),
+                              ("opencode", "claude-haiku5.5")):
+            self.conf["cleanup_custom_preset"] = preset
+            self.conf[f"{preset}_api_key"] = "test-key"
+            self.conf[f"cleanup_{preset}_model"] = model
+            with self.subTest(preset=preset), fake_urlopen(chat_reply("<edited>Go.</edited>")):
+                self.assertEqual(cleanup.run("go", self.conf, "rules", dictation=True), "Go.")
+
+    def test_an_answer_or_a_broken_edit_is_refused(self):
+        for reply in ("4", "<edited> </edited>", "<edited>Half",
+                      "Sure! <edited>Yes</edited>", "<edited>A</edited><edited>B</edited>"):
+            with self.subTest(reply=reply), fake_urlopen(chat_reply(reply)):
+                with self.assertRaises(api.ApiError):
+                    cleanup.run("what is two plus two", self.conf, "rules", dictation=True)
+
+    def test_other_jobs_and_models_still_return_plain_text(self):
+        self.conf["meeting_provider"] = "custom"
+        for kwargs in ({"role": "meeting"}, {}, {"dictation": True}):
+            with self.subTest(kwargs=kwargs), fake_urlopen(chat_reply("Done.")) as calls:
+                if kwargs.get("dictation"):
+                    self.conf["cleanup_custom_model"] = "another-model"
+                self.assertEqual(cleanup.run("done", self.conf, "rules", **kwargs), "Done.")
+                self.assertEqual(sent_json(calls[0])["messages"][1]["content"],
+                                 "<transcript>\ndone\n</transcript>")
 
 
 class Minutes(DikteTest):
@@ -366,6 +441,18 @@ class ClaudeCode(DikteTest):
         self.assertIn("<transcript>\nuh, book it\n</transcript>", cmd)
         self.assertEqual(cmd[cmd.index("--system-prompt") + 1], "the rules")
         self.assertEqual(cmd[cmd.index("--model") + 1], "haiku")
+
+    def test_haiku_uses_the_same_dictation_format_as_http(self):
+        patcher, calls = fake_cli(stdout="<edited>Say yes.</edited>")
+        with patcher:
+            answer = cleanup.run("say yes", self.conf, "rules", dictation=True)
+        self.assertEqual(answer, "Say yes.")
+        cmd, = calls
+        self.assertIn("<edited>", cmd[cmd.index("--system-prompt") + 1])
+        self.assertIn("<transcript>\nsay yes\n</transcript>", cmd[2])
+        patcher, _ = fake_cli(stdout="yes")
+        with patcher, self.assertRaises(api.ApiError):
+            cleanup.run("say yes", self.conf, "rules", dictation=True)
 
     def test_it_is_given_nothing_to_run_and_nothing_to_remember(self):
         _, cmd = self.run_cleanup(stdout="Book it.")

@@ -9,12 +9,18 @@ import os
 _lang = "en"
 
 
+def _system_language():
+    from PyQt6.QtCore import QLocale
+    languages = QLocale.system().uiLanguages()
+    return languages[0] if languages else ""
+
+
 def resolve(code):
-    """'auto' -> language guessed from the locale environment."""
+    """'auto' -> the locale environment's language, or else the system's."""
     if code in ("tr", "en"):
         return code
     env = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES")
-           or os.environ.get("LANG") or "")
+           or os.environ.get("LANG") or _system_language())
     return "tr" if env.lower().startswith("tr") else "en"
 
 
@@ -147,6 +153,13 @@ TR = {
     "Transcribing…": "Yazıya çevriliyor…",
     "Waiting for the one before it…": "Öncekinin bitmesi bekleniyor…",
     "Cleaning up…": "Temizleniyor…",
+    "{stage} {percent}%": "{stage} %{percent}",
+    "Cleanup got stuck, trying again…": "Temizleme takıldı, yeniden deneniyor…",
+    "No answer for {seconds} s.": "{seconds} saniye boyunca yanıt gelmedi.",
+    "The cleanup model did not stop writing.": "Temizleme modeli yazmayı bırakmadı.",
+    "The reply broke off before it finished.": "Yanıt bitmeden kesildi.",
+    "Dikte closed before this dictation was finished.":
+        "Dikte bu kayıt bitmeden kapandı.",
     "Pasting…": "Yapıştırılıyor…",
     "Pasted": "Yapıştırıldı",
     "Copied": "Kopyalandı",
@@ -169,6 +182,8 @@ TR = {
         "Her tuşa basışı ikiye katlıyordu.",
     "No speech detected": "Ses algılanmadı",
     "No speech detected ({level} dB)": "Ses algılanmadı ({level} dB)",
+    "No speech above the background noise ({level} dB)":
+        "Konuşma gürültüden ayırt edilemedi ({level} dB)",
     "Discarded a stock phrase: “{text}”": "Kalıp cümle atıldı: “{text}”",
     "Discard stock phrases models invent for near-silent audio":
         "Sessize yakın seste modelin uydurduğu kalıp cümleleri at",
@@ -178,11 +193,11 @@ TR = {
         "Kısa bir ses deseni kaydın başlamasını, bitmesini, tamamlanmasını ve başarısız olmasını belirtir.",
     "Whisper answers silence with things like “Thanks for watching”.":
         "Whisper sessizliğe “Altyazı M.K.” gibi şeylerle karşılık verir.",
-    "Speech also has to rise {margin} dB above the recording's own noise "
+    "Speech also has to rise clearly above the recording's own noise "
     "floor, so this absolute floor rarely needs touching. Lower it if quiet "
     "speech gets dropped; raise it if noise still gets through.":
-        "Konuşmanın ayrıca kaydın kendi gürültü tabanının {margin} dB üstüne "
-        "çıkması gerekir; bu mutlak taban nadiren değiştirilir. Kısık konuşma "
+        "Konuşmanın ayrıca kaydın kendi gürültü tabanının belirgin şekilde "
+        "üstüne çıkması gerekir; bu mutlak taban nadiren değiştirilir. Kısık konuşma "
         "eleniyorsa düşür, gürültü hâlâ geçiyorsa yükselt.",
     "Recording too short, speak for at least 0.3 s": "Ses çok kısa, en az 0,3 saniye konuş",
     "Unexpected error: {error}": "Beklenmeyen hata: {error}",
@@ -294,6 +309,13 @@ TR = {
     # --- updates --------------------------------------------------------
     "Updates": "Güncelleme",
     "Look for a newer version once a day": "Günde bir kez yeni sürüm var mı diye bak",
+    "Start Dikte when I log in": "Oturum açınca Dikte'yi başlat",
+    "Could not change starting at login: {error}":
+        "Oturum açılışında başlatma ayarı değiştirilemedi: {error}",
+    "If Dikte is also listed under Open at Login in System Settings, remove it "
+    "there: that entry always opens the window.":
+        "Dikte, Sistem Ayarları'ndaki Oturum Açıldığında Aç "
+        "listesinde de varsa oradan kaldır: o kayıt pencereyi her zaman açar.",
     "Start in the tray when I log in": "Oturum açınca tepside başlat",
     "Only the start at login. Opening Dikte from the menu always shows the "
     "window, and so does a first start that still needs setting up.":
@@ -318,6 +340,9 @@ TR = {
     # --- settings: api --------------------------------------------------
     "Keys": "Anahtarlar",
     "Speech to text": "Sesi yazıya çevirme",
+    "Use MAI Clean for dictation": "Diktede MAI Clean kullan",
+    "Turn off model cleanup to use MAI alone.":
+        "Yalnızca MAI kullanmak için modelle temizlemeyi kapatın.",
     "Transcript cleanup": "Transkripti temizleme",
     "Preset": "Hazır ayar",
     "Other": "Diğer",
@@ -405,8 +430,8 @@ TR = {
         "çıkanları düzeltebilir.",
 
     # --- settings: audio file --------------------------------------------
-    "Transcribe an existing audio or video file with the same models.":
-        "Var olan bir ses ya da video dosyasını aynı modellerle yazıya çevir.",
+    "Saves text and any subtitles next to the original file.":
+        "Metni ve varsa altyazıyı kaynak dosyanın yanına kaydeder.",
     "Choose file…": "Dosya seç…",
     "No file selected": "Dosya seçilmedi",
     "Select an audio file": "Bir ses dosyası seç",
@@ -450,8 +475,8 @@ TR = {
     "Transcribe": "Yazıya çevir",
     "Stop": "Durdur",
     "Copy": "Panoya kopyala",
-    "Save as .txt": "'.txt' olarak kaydet",
-    "Save as .srt": "'.srt' olarak kaydet",
+    "Save as .txt": "TXT kaydet",
+    "Save as .srt": "SRT kaydet",
     "Subtitles, timed from the segments. Needs the timestamps option.":
         "Altyazı; zamanlaması bölüm damgalarından gelir. Zaman damgası seçeneği "
         "işaretliyken çalışır.",
@@ -467,7 +492,7 @@ TR = {
         "{error} Yeniden deneniyor ({attempt}/{total})…",
     "{error} The transcript up to there is below.":
         "{error} Oraya kadar çevrilen metin aşağıda.",
-    "Done: {chars} characters.": "Bitti: {chars} karakter.",
+    "Could not autosave {suffix}: {error}": "{suffix} otomatik kaydedilemedi: {error}",
     "Stopped.": "Durduruldu.",
     "Failed: {error}": "Başarısız: {error}",
     "ffmpeg not found. Install it to transcribe files.":
@@ -984,6 +1009,10 @@ TR = {
     "be used.":
         "İşlemciye yüklendi: ekran kartı açık, ama kullanılamadı.",
     "Not installed.": "Kurulu değil.",
+    "Install it with: {command}": "Şununla kur: {command}",
+    "Copy command": "Komutu kopyala",
+    "Run the command in Terminal, then reopen Settings.":
+        "Komutu Terminal'de çalıştır, sonra Ayarlar'ı yeniden aç.",
     "Installed on the system: {path}": "Sistemde kurulu: {path}",
     "Using custom build: {path}": "Özel derleme kullanılıyor: {path}",
     "Download again": "Yeniden indir",
@@ -1107,6 +1136,8 @@ TR = {
         "kopya, bu ne derse desin işlemcide çalışır.",
     "whisper.cpp is not installed. Settings → API and models → Download.":
         "whisper.cpp kurulu değil. Ayarlar → API ve modeller → İndir.",
+    "whisper.cpp is not installed. Install it with: {command}":
+        "whisper.cpp kurulu değil. Şununla kur: {command}",
     "llama.cpp is not installed. Settings → API and models → Download.":
         "llama.cpp kurulu değil. Ayarlar → API ve modeller → İndir.",
     "No whisper model has been downloaded yet. Settings → API and models → "
@@ -1532,6 +1563,7 @@ TR = {
         "Kayıt saklandı; seçip Tekrar dene'ye bas.",
     "Nothing from this publisher runs here. Choose another one.":
         "Bu yayıncının hiçbir modeli burada çalışmıyor. Başka birini seç.",
+    "The program above is missing.": "Yukarıdaki program yok.",
     "The program above is missing. Download it first.":
         "Yukarıdaki program yok. Önce onu indir.",
     "Not available from this publisher. Pick another model.":

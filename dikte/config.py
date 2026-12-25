@@ -469,6 +469,7 @@ DEFAULTS = {
     "transcribe_model": "gpt-4o-transcribe",           # used when provider is openai
     "groq_transcribe_model": "whisper-large-v3-turbo",
     "openrouter_transcribe_model": "openai/gpt-4o-transcribe",
+    "openrouter_mai_clean": False,
     # What a timestamped run (subtitles) asks OpenRouter for: not every model
     # there returns segment times. Empty -> openai/whisper-1.
     "openrouter_file_model": "",
@@ -712,6 +713,7 @@ def _replace_with_retry(tmp, target):
 # A value of another type (an edit by hand, a fork) falls back to the default
 # rather than reaching code that would trip over it.
 _SHAPES = {
+    "openrouter_mai_clean": bool,
     "dictionary_learning": bool,
     "profile_style": bool,
     "profile_by_app": bool,
@@ -740,6 +742,11 @@ def _local_thread_count(value):
         return max(0, int(value))
     except (TypeError, ValueError, OverflowError):
         return 0
+
+
+def key_from_environment(setting):
+    """The key the environment supplies for a setting left empty."""
+    return os.environ.get(setting.upper(), "").strip()
 
 
 class Config:
@@ -844,7 +851,7 @@ class Config:
 
     def api_key(self, setting):
         """A stored key, or the environment variable that shares its name."""
-        return self[setting].strip() or os.environ.get(setting.upper(), "").strip()
+        return self[setting].strip() or key_from_environment(setting)
 
     def openai_key(self):
         return self.api_key("openai_api_key")

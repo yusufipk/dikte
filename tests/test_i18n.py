@@ -35,12 +35,36 @@ class Resolve(unittest.TestCase):
                              clear=True):
             self.assertEqual(i18n.resolve("auto"), "tr")
 
+    def test_no_locale_variable_asks_the_system(self):
+        for system, expected in (("tr-Latn-TR", "tr"), ("tr", "tr"),
+                                 ("en-US", "en"), ("de-DE", "en")):
+            with self.subTest(system=system), \
+                    mock.patch.dict("os.environ", {}, clear=True), \
+                    mock.patch.object(i18n, "_system_language",
+                                      return_value=system):
+                self.assertEqual(i18n.resolve("auto"), expected)
+
+    def test_a_locale_variable_outranks_the_system(self):
+        with mock.patch.dict("os.environ", {"LANG": "en_GB.UTF-8"}, clear=True), \
+                mock.patch.object(i18n, "_system_language", return_value="tr-TR"):
+            self.assertEqual(i18n.resolve("auto"), "en")
+
+    def test_the_system_answers_with_its_first_display_language(self):
+        with mock.patch("PyQt6.QtCore.QLocale") as locale:
+            ask = locale.system.return_value.uiLanguages
+            ask.return_value = ["tr-Latn-TR", "tr-TR", "en-US"]
+            self.assertEqual(i18n._system_language(), "tr-Latn-TR")
+            ask.return_value = []
+            self.assertEqual(i18n._system_language(), "")
+
     def test_no_locale_at_all_falls_back_to_english(self):
-        with mock.patch.dict("os.environ", {}, clear=True):
+        with mock.patch.dict("os.environ", {}, clear=True), \
+                mock.patch.object(i18n, "_system_language", return_value=""):
             self.assertEqual(i18n.resolve("auto"), "en")
 
     def test_an_unknown_code_is_not_taken_at_its_word(self):
-        with mock.patch.dict("os.environ", {}, clear=True):
+        with mock.patch.dict("os.environ", {}, clear=True), \
+                mock.patch.object(i18n, "_system_language", return_value=""):
             self.assertEqual(i18n.resolve("de"), "en")
 
 

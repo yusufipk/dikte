@@ -1465,25 +1465,38 @@ class Dikte:
             return
         self.overlay.show_done(t("Meeting recorded, writing it up…"), 4000)
 
-    def _on_meeting_progress(self, _base, message):
+    def _on_meeting_progress(self, base, message):
+        if self.meeting_state != M_IDLE and base != self.meeting_base:
+            return  # an older meeting's (see _minutes_over)
         self.meeting_message = message
         if self.state == IDLE and self.meeting_state == M_WORKING:
             self.tray.setToolTip(message)
 
-    def _on_meeting_finished(self, base, title):
+    def _minutes_over(self, base, payload):
+        """A run that wrote minutes has ended. It may be an older meeting's,
+        written up from its own row while another one is recorded: that one
+        keeps its state, whoever waits for it and what its page says."""
+        if self.meeting_state != M_IDLE and base != self.meeting_base:
+            window = getattr(self, "home_window", None)
+            if window is not None:
+                window.refresh_results()
+                window.refresh()
+            return
         self._set_meeting_state(M_IDLE)
+        self._settle(MEETING, payload)
+
+    def _on_meeting_finished(self, base, title):
         doc_path, _ = cfg.meeting_paths(base)
-        self._settle(MEETING, {"ok": True, "base": base, "title": title,
-                               "path": str(doc_path)})
+        self._minutes_over(base, {"ok": True, "base": base, "title": title,
+                                  "path": str(doc_path)})
         self.overlay.show_done(t("Meeting written up: {title}", title=title), 5000)
         self.tray.showMessage(
             t("Dikte: the meeting is written up"), f"{title}\n{doc_path}",
             QSystemTrayIcon.MessageIcon.Information, 10000,
         )
 
-    def _on_meeting_failed(self, _base, error):
-        self._set_meeting_state(M_IDLE)
-        self._settle(MEETING, {"ok": False, "base": _base, "error": error})
+    def _on_meeting_failed(self, base, error):
+        self._minutes_over(base, {"ok": False, "base": base, "error": error})
         first_line = error.strip().splitlines()[0]
         self.overlay.show_error(t("Meeting failed: {error}", error=first_line))
         self.tray.showMessage(
@@ -1580,6 +1593,14 @@ class Dikte:
             self._queued_retries.append(False)
             self.pipeline.run(wav_path, duration, rms_values,
                               paste=wants_paste, focus=focus, profile=profile)
+
+    def recover_dictations(self):
+        """Finish what the last Dikte was closed in the middle of. The text goes
+        to the clipboard and the history; its window is long gone."""
+        rows = self.pipeline.recover()
+        if self.conf.transcribe_ready():
+            for row in rows:
+                self.retry_dictation(row)
 
     def retry_dictation(self, row):
         """Send a failed dictation's kept recording through the chain again.
@@ -1959,11 +1980,12 @@ class Dikte:
         self.settings_window.setGeometry(geometry)
         self.settings_window.tabs.setCurrentIndex(tab)
         self.settings_window.file_path = old.file_path
+        self.settings_window.file_result_source = old.file_result_source
         self.settings_window.file_label.setText(old.file_label.text())
         self.settings_window.file_output.setPlainText(old.file_output.toPlainText())
         self.settings_window.file_segments = getattr(old, "file_segments", [])
         self.settings_window._set_srt(bool(self.settings_window.file_segments))
-        self.settings_window.file_status.setText(old.file_status.text())
+        self.settings_window._file_say(old.file_status.text())
         self.settings_window.show()
         self.settings_window.raise_()
         self.settings_window.activateWindow()
@@ -2074,6 +2096,7 @@ class Dikte:
 
     def shutdown(self):
         self._quitting = True
+        self.pipeline.close()
         # Waiters first, while the connections still work: a `--wait` left
         # unanswered reads to the terminal as an instance too old to answer,
         # which points the user at a version problem that does not exist.
@@ -2400,6 +2423,10 @@ def run_app(args):
 
     server.newConnection.connect(on_connection)
     app.aboutToQuit.connect(dikte.shutdown)
+    # Outside Linux a restart overlaps with the process it replaces, which may
+    # still have the recording open.
+    QTimer.singleShot(0 if sys.platform.startswith("linux") else 2000,
+                      dikte.recover_dictations)
 
     # Explicit home requests and first setup open the daily workspace. A
     # configured --gui background start stays quiet for restart, and a login
