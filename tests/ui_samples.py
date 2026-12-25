@@ -48,7 +48,7 @@ def history(timeout, recording):
     return [
         _spoken("10-28 16:20:11", 9.2, "Kargo takip numarasını müşteriye ilet, teslimat cuma günü."),
         failed("11-03 09:12:40", timeout),
-        _spoken("11-09 18:05:02", 33.0, LONG_DICTATION),
+        _spoken("11-09 18:05:02", 33.0, LONG_DICTATION, profile="E-posta"),
         _spoken("11-10 11:31:47", 12.5, "The meeting moved to Thursday at two. Could you update the invitation?",
                 raw="Toplantı perşembe saat ikiye alındı, daveti günceller misin?",
                 profile="E-posta", program="thunderbird", translate_to="en", translated=True),
@@ -121,6 +121,8 @@ DICTIONARY = [
     entry("Kubernetes"), entry("tarif defteri", "Tarif Defteri"), entry("klod kod", "Claude Code", AUTO),
     entry("Selin Aksoy"), entry("piyer", "PR"), entry("Eskişehir", source=AUTO), entry("OpenRouter"),
 ]
+MORE_WORDS = ("Mutfak Sohbetleri", "Obsidian", "Nextcloud", "Elif Yalın", "Hugging Face",
+              "Kadıköy", "PipeWire", "Wayland")
 PROFILES = [
     {"id": "eposta", "name": "E-posta", "apps": ["thunderbird", "kmail"], "sites": ["Gmail", "Outlook"],
      "style": {"formality": "formal", "brevity": "concise"},

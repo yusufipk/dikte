@@ -707,24 +707,6 @@ def stand_high(column, on):
     column.setStretch(column.count() - 1, 3 if on else 0)
 
 
-class Middle(QHBoxLayout):
-    """One widget across the width, or in the middle of it once capped."""
-
-    def __init__(self, widget):
-        super().__init__()
-        self.setContentsMargins(0, 0, 0, 0)
-        self.setSpacing(0)
-        self.addStretch(0)
-        self.addWidget(widget, 1000)
-        self.addStretch(0)
-        self.widget_ = widget
-
-    def cap(self, width=0):
-        self.widget_.setMaximumWidth(width or 16777215)
-        self.setStretch(0, int(bool(width)))
-        self.setStretch(2, int(bool(width)))
-
-
 # The room over and under what stands alone in a card: next to the card's own
 # edges anything further from the middle looks misplaced.
 IN_CARD = 4, 5
@@ -733,14 +715,9 @@ IN_CARD = 4, 5
 class EmptyState(QFrame):
     """What a list says while it has nothing in it: a glyph, one line and, if
     something can be done about it, a button, in the middle of the card the
-    list would fill. On a wide page the card stays small and stands a little
-    above the middle: a full size one would be a frame around one line.
-    `framed` False leaves the card out, for one that stands in a card already
-    or on the bare page. `other` is a second button before the first, hidden
-    until something shows it."""
-
-    # The width from which the card stops filling its place, and its size then.
-    FILLS, CARD = 760, QSize(720, 400)
+    list would fill. `framed` False leaves the card out, for one that stands in
+    a card already or on the bare page. `other` is a second button before the
+    first, hidden until something shows it."""
 
     def __init__(self, name, text="", action="", callback=None, parent=None, framed=True):
         super().__init__(parent)
@@ -749,13 +726,9 @@ class EmptyState(QFrame):
         if framed:
             holder = self.card = QFrame()
             holder.setObjectName("card")
-            self._rows = QVBoxLayout(self)
-            self._rows.setContentsMargins(0, 0, 0, 0)
-            self._rows.setSpacing(0)
-            self._rows.addStretch(0)
-            self._middle = Middle(holder)
-            self._rows.addLayout(self._middle, 1000)
-            self._rows.addStretch(0)
+            around = QVBoxLayout(self)
+            around.setContentsMargins(0, 0, 0, 0)
+            around.addWidget(holder)
         column = QVBoxLayout(holder)
         pad = CARD_PAD if framed else 0
         column.setContentsMargins(pad, pad, pad, pad)
@@ -785,14 +758,6 @@ class EmptyState(QFrame):
         column.addStretch(IN_CARD[1])
         self.button.setVisible(bool(action))
         self.other.hide()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if self.card is not None:
-            small = event.size().width() > self.FILLS
-            self._middle.cap(self.CARD.width() if small else 0)
-            self.card.setMaximumHeight(self.CARD.height() if small else 16777215)
-            stand_high(self._rows, small)
 
     def add_action(self, button):
         """A small button after the others, inside the centred row."""
@@ -2371,6 +2336,8 @@ class RowDelegate(QStyledItemDelegate):
                 painter.drawPixmap(place, glyph_pixmap(self.GLYPHS.get(kind, kind), tone, size))
         flash = self.flash(index) if self.flash else ""
         acting = bool(self.slots and (hovered or selected or flash))
+        # What a failure asks for does not wait for the pointer.
+        offering = self.resting or bool(self.slots and kind == "failed")
         if index.data(CHECK_ROLE):
             mark = 16
             aside = self._trailing(index, bool(flash)) - 24 if self.marks and acting else 0
@@ -2379,7 +2346,7 @@ class RowDelegate(QStyledItemDelegate):
                                glyph_pixmap("check", colors["accent"], mark))
         if flash:
             self._paint_flash(painter, rect, flash, option, colors, selected)
-        elif acting or self.resting:
+        elif acting or offering:
             actions = self.actions_for(index)
             for spot, (name, _tip, _callback) in zip(self.action_rects(rect, actions), actions):
                 icon = 16
@@ -2424,7 +2391,7 @@ class RowDelegate(QStyledItemDelegate):
         painter.setFont(meta)
         tone = colors["danger"] if kind == "failed" else colors["muted"]
         said = index.data(META_ROLE) or ""
-        if self.low and acting:
+        if self.low and (acting or offering):
             width -= (self._pill_size(option.font, flash)[0] if flash else
                       len(self.actions_for(index)) * (self.ACTION + 4)) + 4
         if isinstance(said, list):

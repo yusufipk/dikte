@@ -358,6 +358,12 @@ QFrame#notice QPushButton#link:hover, QFrame#noticeInfo QPushButton#link:hover,
 QFrame#noticeDanger QPushButton#link:hover { background: @hover; }
 QFrame#notice QPushButton#link:focus, QFrame#noticeInfo QPushButton#link:focus,
 QFrame#noticeDanger QPushButton#link:focus { border: 2px solid @text; padding: 1px 7px; }
+QFrame#noticeDanger QToolButton#more {
+    background: transparent; border: 1px solid @outline; border-radius: 6px;
+    padding: 2px 6px; min-height: 18px;
+}
+QFrame#noticeDanger QToolButton#more:hover { background: @hover; }
+QFrame#noticeDanger QToolButton#more:focus { border: 2px solid @text; padding: 1px 5px; }
 QGroupBox#flat { border: none; margin-top: 0; padding: 0; }
 QFrame#rule { background: @border; max-height: 1px; min-height: 1px; border: none; }
 QFrame#vrule { background: @border; max-width: 1px; min-width: 1px; border: none; }
@@ -432,6 +438,8 @@ QToolButton#more, QToolButton#tool {
     padding: 4px 8px; min-height: 19px;
 }
 QToolButton#more:hover, QToolButton#tool:hover { background: @hover; }
+QToolButton#tool[danger="true"] { border-color: @danger; background: transparent; }
+QToolButton#tool[danger="true"]:hover { background: @danger_tint; }
 QToolButton#more::menu-indicator { image: none; width: 0; }
 QToolButton#more:focus, QToolButton#tool:focus { border: 2px solid @accent; }
 QToolButton#more:disabled, QToolButton#tool:disabled { color: @disabled_text; background: @disabled_bg; }

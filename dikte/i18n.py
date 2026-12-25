@@ -826,6 +826,7 @@ TR = {
     "The recording is gone: {path}": "Ses kaydı yerinde yok: {path}",
     "Meeting": "Toplantı",
     "Transcript": "Metin",
+    "The text will appear here.": "Metin burada görünecek.",
     "{minutes} min": "{minutes} dk",
     "{hours} h {minutes} min": "{hours} sa {minutes} dk",
 
