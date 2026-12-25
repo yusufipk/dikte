@@ -571,6 +571,57 @@ class Settings(DikteTest):
         self.assertEqual(window.cleanup_codex_model.currentText(),
                          "my-own-model")
 
+    def test_model_lists_arriving_are_not_an_edit(self):
+        window = self.window(self.config(cleanup_agy_model="my-own-model"))
+        window._on_codex_models_loaded(["gpt-6", "gpt-6-mini"])
+        window._on_agy_models_loaded(["gemini-4-neon"])
+        self.assertEqual(window._form_values(), window._saved_form)
+        self.assertFalse(window.apply_button.isEnabled())
+        window.assistant_codex_model.setCurrentText("gpt-6-mini")
+        self.assertTrue(window.apply_button.isEnabled())
+
+    def test_a_source_list_read_again_keeps_its_words(self):
+        window = self.window(self.config(ui_language="tr"))
+        first = window.meeting_system.itemText(0)
+        with mock.patch.object(settings_ui.audio, "list_sources", return_value=[]), \
+                mock.patch.object(settings_ui.audio, "list_monitors", return_value=[]):
+            window.refresh_sources()
+        self.assertEqual(window.meeting_system.itemText(0), first)
+
+    def test_a_choice_kept_on_its_own_can_be_changed_back(self):
+        """Saved outside Apply, a setting is still the form's to change."""
+        conf = self.config(profiles=[{"name": "Work"}], file_speakers=False)
+        window = self.window(conf)
+        window.work_now()
+        self.assertTrue(conf["evdev_hotkey"])
+        window.evdev_enabled.setChecked(False)
+        window.use_profile_now("Work")
+        self.assertEqual(conf["profile_override"], "Work")
+        window.profiles_editor.use_profile("")
+        window.file_speakers.setChecked(True)
+        window._remember_file_choices()
+        window.file_speakers.setChecked(False)
+        window._save(quiet=True)
+        self.assertEqual((conf["evdev_hotkey"], conf["profile_override"], conf["file_speakers"]),
+                         (False, "", False))
+
+    def test_apply_takes_in_what_is_still_being_typed(self):
+        """On a Mac a click on Apply does not leave the field."""
+        conf = self.config(cleanup_provider="custom", assistant_provider="custom",
+                           transcribe_provider="custom")
+        for role in ("transcribe", "cleanup", "assistant"):
+            with self.subTest(role=role):
+                window = self.window(conf)
+                rows = window._preset_widgets[role]
+                rows["url"].setText(f"https://{role}.invalid/v1")
+                rows["key"].setText(f"{role}-key")
+                window.max_seconds.setValue(300)
+                QTest.keyClicks(window.max_seconds, "90")
+                window._save(quiet=True)
+                self.assertEqual(conf["custom_base_url"], f"https://{role}.invalid/v1")
+                self.assertEqual(conf["custom_api_key"], f"{role}-key")
+                self.assertEqual(conf["max_seconds"], window.max_seconds.maximum())
+
     def test_minutes_provider_switches_model_fields_and_preserves_their_values(self):
         conf = self.config(cleanup_provider="agy", ui_language="tr")
         window = self.window(conf)
@@ -1312,6 +1363,18 @@ class KdeSettings(Settings):
             window._refresh_shortcut_status("pause")
             self.assertEqual(self.shown(window, "pause"), [False, True, True])
             self.assertIn("Ctrl+Alt+O", status.text())
+
+    def test_a_cleared_key_does_not_read_as_installed(self):
+        window = self.window(cfg.Config())
+        box = window._shortcut_rows["toggle"][0]
+        with mock.patch.object(settings_ui.hotkey, "shortcut_status",
+                               return_value=box.currentText()):
+            window._refresh_shortcut_status("toggle")
+            self.assertEqual(self.shown(window, "toggle"), [True, False, True])
+            box.setCurrentText("")
+            window._refresh_shortcut_status("toggle")
+            self.assertEqual(self.shown(window, "toggle"), [False, False, False])
+            self.assertTrue(window._shortcut_buttons["toggle"][4].isHidden())
 
     def test_a_selection_key_set_earlier_can_be_cleared_with_the_feature_off(self):
         window = self.window(self.config(selection_assist_shortcut="Ctrl+Alt+S"))
@@ -3724,6 +3787,25 @@ class Round6(Settings):
         # Qt writes a path with "/" on Windows too.
         self.assertEqual(os.path.normpath(opened.call_args.args[0].toLocalFile()), str(folder))
 
+    def test_a_new_run_starts_without_the_last_ones_notice(self):
+        window = self.window(self.config())
+        window._use_file("/nowhere/episode.m4a")
+        window.file_failed("The server is busy")
+        self.assertFalse(window.file_error.isHidden())
+        with mock.patch.object(window.transcriber, "start"):
+            window._run_file()
+        self.assertTrue(window.file_error.isHidden())
+        # Text without subtitles is saved, and says that they are missing.
+        window._on_file_progress(
+            "Saved: episode.txt No timestamped lines to turn into subtitles.")
+        self.assertIn("next to the file", window.file_saved.text())
+        self.assertIn("No timestamped lines", window.file_saved.text())
+
+    def test_the_file_card_may_be_gone_when_its_turn_comes(self):
+        window = self.window(self.config())
+        settings_ui.sip.delete(window.file_split)
+        window._hold_file_card()
+
     def test_a_part_that_was_not_written_is_not_called_saved(self):
         window = self.window(self.config())
         window._file_source = "/nowhere/episode.m4a"
@@ -4047,6 +4129,39 @@ class Round6(Settings):
         for typed in ("1 min 2 min", "30 s 1 min", "1 min 30 s 5", "9" * 5000):
             self.assertEqual(box.validate(typed, 0)[0], QValidator.State.Intermediate, typed[:20])
             self.assertEqual(box.valueFromText(typed), 300, typed[:20])
+
+    def test_a_length_that_cannot_be_read_leaves_the_one_before(self):
+        box = widgets.DurationBox()
+        self.addCleanup(box.deleteLater)
+        box.setRange(15, 3600)
+        for typed, seconds in (("30 SAN\u0130YE", 30), ("2 DAK\u0130KA", 120), ("45 sc", 300),
+                               ("1:30", 300), ("words", 300), ("90", 3600), ("5 s", 15),
+                               ("7", 420)):
+            with self.subTest(typed=typed):
+                box.setValue(300)
+                box.lineEdit().selectAll()
+                QTest.keyClicks(box, typed)
+                box.interpretText()
+                self.assertEqual(box.value(), seconds)
+                self.assertEqual(box.text(), box.textFromValue(seconds))
+        # The same by leaving the field with Enter, twice in a row.
+        for typed, seconds in (("8", 480), ("8 x", 480)):
+            box.lineEdit().selectAll()
+            QTest.keyClicks(box, typed)
+            QTest.keyClick(box, Qt.Key.Key_Return)
+            self.assertEqual(box.value(), seconds, typed)
+
+    def test_text_from_elsewhere_is_never_markup_in_a_tooltip(self):
+        name = '<img src="//host/x.png">talk.m4a'
+        notice = widgets.Notice("Saved.", name)
+        chip = widgets.Chip("x", name)
+        file = widgets.FileName(name)
+        for part in (notice, notice.label, chip, file):
+            self.addCleanup(part.deleteLater)
+            self.assertNotIn("<img", part.toolTip())
+            self.assertIn("&lt;img", part.toolTip())
+        self.assertEqual(widgets.plain_tip("a & b\nc"), "a & b\nc")
+        self.assertEqual(widgets.plain_tip(None), "")
 
     def test_a_stack_of_sections_is_never_a_window_of_its_own(self):
         parts = [settings_ui.QLabel(word) for word in ("one", "two", "three")]

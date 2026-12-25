@@ -1359,6 +1359,24 @@ class HistoryReader(HomeFixture):
         self.window.refresh_results()
         self.assertEqual(self.window.history_text.toPlainText(), "Older entry about the garden")
 
+    def test_a_deleted_entry_does_not_come_back_with_an_empty_search(self):
+        self.window.resize(1900, 1000)
+        self.window.show_mode("history")
+        QApplication.processEvents()
+        self.settings.history.setCurrentRow(1)
+        self.settings.history_search.setText("nothing has this")
+        QApplication.processEvents()
+        # Still there to be read while a search hides its row.
+        self.assertEqual(self.window.history_text.toPlainText(), "Older entry about the garden")
+        self.settings.history_search.clear()
+        self.settings.history.setCurrentRow(1)
+        self.settings._delete_history()
+        self.settings.history.clearSelection()
+        self.settings.history_search.setText("nothing has this")
+        QApplication.processEvents()
+        self.window._fill_reader()
+        self.assertNotIn("garden", self.window.history_text.toPlainText())
+
     def test_a_narrow_window_keeps_the_list_alone(self):
         self.window.resize(620, 700)
         self.window.show_mode("history")
@@ -1668,6 +1686,14 @@ class Minutes(HomeFixture):
         self.save_meeting()
         self.window.show_mode("meeting")
         self.settle()
+
+    def test_a_key_is_asked_for_only_where_the_minutes_need_it(self):
+        with mock.patch.object(type(self.conf), "openrouter_key", return_value=""):
+            for provider, asked in (("openrouter", True), ("local", False), ("claude", False)):
+                self.conf["meeting_provider"] = provider
+                self.window._refresh_meeting()
+                with self.subTest(provider=provider):
+                    self.assertEqual("OpenRouter" in self.window.meeting_hint.text(), asked)
 
     def test_the_newest_meeting_is_open(self):
         self.open()

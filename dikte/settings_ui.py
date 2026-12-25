@@ -11,6 +11,7 @@ import shutil
 import sys
 import threading
 
+from PyQt6 import sip
 from PyQt6.QtCore import QElapsedTimer, QEvent, QObject, QRect, QSize, Qt, QTimer, QUrl, \
     QSignalBlocker, pyqtSignal
 from PyQt6.QtGui import (QAction, QColor, QDesktopServices, QFont, QGuiApplication, QKeySequence,
@@ -130,7 +131,7 @@ def _note(text, tooltip=""):
     label.setObjectName("muted")
     label.setWordWrap(True)
     if tooltip:
-        label.setToolTip(tooltip)
+        label.setToolTip(widgets.plain_tip(tooltip))
     return label
 
 
@@ -748,8 +749,8 @@ class LocalModelBox(QGroupBox):
         lower = round(self.machine_label.fontMetrics().height() * 3 / 8) if len(parts) > 1 else 0
         self.machine_label.setContentsMargins(0, lower, 0, 0)
         self.machine_label.setText("\n".join(parts))
-        self.machine_label.setToolTip("\n\n".join(part for part in (
-            t("Graphics: {name}.", name=where) if where else "", self._machine_tip) if part))
+        self.machine_label.setToolTip(widgets.plain_tip("\n\n".join(part for part in (
+            t("Graphics: {name}.", name=where) if where else "", self._machine_tip) if part)))
 
     # ---- the lists -------------------------------------------------------
 
@@ -929,8 +930,8 @@ class LocalModelBox(QGroupBox):
         self.model.addItem(widgets.meta_line(title, *marks), name)
         row = self.model.count() - 1
         self.model.setItemData(row, item, Qt.ItemDataRole.UserRole + 1)
-        self.model.setItemData(row, widgets.meta_line(
-            name, t("{bits}-bit", bits=bits) if bits else ""), Qt.ItemDataRole.ToolTipRole)
+        self.model.setItemData(row, widgets.plain_tip(widgets.meta_line(
+            name, t("{bits}-bit", bits=bits) if bits else "")), Qt.ItemDataRole.ToolTipRole)
 
     def _naming(self, name):
         """What `name` is called and how many bits its weights have. A
@@ -1838,7 +1839,7 @@ class SettingsWindow(QDialog):
         for box, title, sources in (
             (self.mic, "Default microphone", self._sources),
             (self.meeting_mic, "Same as dictation", self._sources),
-            (self.meeting_system, "Current output", monitors),
+            (self.meeting_system, "This computer's sound output", monitors),
         ):
             selected = box.currentData() or ""
             with QSignalBlocker(box):
@@ -2413,6 +2414,16 @@ class SettingsWindow(QDialog):
             self._custom_values[setting] = model or (cfg.DEFAULTS[setting] if name != "other" else "")
         if name == "other":
             self._custom_values["custom_base_url"] = rows["url"].text().strip()
+
+    def _preset_typed(self, role):
+        """Whether a job's rows hold a key or an address nobody has taken yet."""
+        name = self._preset_shown.get(role)
+        if name is None:
+            return False
+        rows = self._preset_widgets[role]
+        return (rows["key"].text().strip() != self._custom_values.get(cfg.PRESETS[name].key, "")
+                or name == "other"
+                and rows["url"].text().strip() != self._custom_values.get("custom_base_url", ""))
 
     def _share_preset_key(self, role):
         self._stash_preset(role)
@@ -3771,6 +3782,8 @@ class SettingsWindow(QDialog):
         """Until there is text the card stands where the one that asks for a
         file stood: it is shorter with a file in it, and its top edge would
         otherwise move down under the pointer."""
+        if sip.isdeleted(self.file_split):
+            return  # queued just before the home window went
         card, options = self.file_split.first, self.file_options
         height = 0
         if self.file_transcript.isHidden():
@@ -4633,8 +4646,28 @@ class SettingsWindow(QDialog):
         self._load_minutes()
         self._loaded_config = dict(conf.data)
 
+    def _stored(self, *keys):
+        """`keys` were just saved on their own, with the form showing them, so
+        the next Apply takes the form's word for them again."""
+        for key in keys:
+            self._loaded_config[key] = self.conf[key]
+
+    def _finish_typing(self):
+        """Take in what is still being typed. Leaving a field does that, and
+        on a Mac a click on Apply does not leave it."""
+        for box in self._form_boxes:
+            if isinstance(box, QAbstractSpinBox):
+                box.interpretText()
+        self.profiles_editor.take_typed()
+        # The key and the address are one setting shown under three jobs: the
+        # one typed in has to reach the others before each is read.
+        for role in self._preset_widgets:
+            if self._preset_typed(role):
+                self._share_preset_key(role)
+
     def _save(self, quiet=False):
         conf = self.conf
+        self._finish_typing()
         keys = self._changed_shortcuts()
         before = dict(conf.data)
         conf["ui_language"] = self.ui_language.currentData() or "auto"
@@ -5146,12 +5179,19 @@ class SettingsWindow(QDialog):
     def _on_codex_models_loaded(self, models):
         for combo in (self.cleanup_codex_model, self.assistant_codex_model,
                       self.meeting_codex_model):
-            current = combo.currentText()
-            combo.clear()
-            combo.addItem(t("Codex's own default"), "")
-            for name in models:
-                combo.addItem(name, name)
-            combo.setCurrentText(current)
+            self._refill_models(combo, t("Codex's own default"), models)
+
+    @staticmethod
+    def _refill_models(combo, first, models):
+        """Offer `models` after `first`, with what is chosen left alone. The
+        items carry an id beside the name only where they did before, or the
+        form would read as edited."""
+        current, ids = combo.currentText(), combo.itemData(0) is not None
+        combo.clear()
+        combo.addItem(first, "" if ids else None)
+        for name in models:
+            combo.addItem(name, name if ids else None)
+        combo.setCurrentText(current)
 
     def _load_agy_models(self):
         """Ask Antigravity which models it offers, off the interface thread.
@@ -5174,12 +5214,7 @@ class SettingsWindow(QDialog):
 
     def _on_agy_models_loaded(self, models):
         for combo in (self.cleanup_agy_model, self.assistant_agy_model):
-            current = combo.currentText()
-            combo.clear()
-            combo.addItem(t("Antigravity's own default"), "")
-            for name in models:
-                combo.addItem(name, name)
-            combo.setCurrentText(current)
+            self._refill_models(combo, t("Antigravity's own default"), models)
 
     def _load_hosted_models(self):
         """Fetch the hosted model lists at open, without being asked.
@@ -5438,6 +5473,7 @@ class SettingsWindow(QDialog):
             self.conf.save()
         except OSError as exc:
             print(f"dikte: could not save the settings: {exc}", file=sys.stderr)
+        self._stored("file_timestamps", "file_cleanup", "file_speakers", "file_wrap_lines")
 
     def _run_file(self):
         if not getattr(self, "file_path", "") or self.transcriber.busy:
@@ -5445,6 +5481,7 @@ class SettingsWindow(QDialog):
         # Keep the previous transcript and its timings until a replacement arrives.
         self._file_source = self.file_path
         at_button = self.file_run.hasFocus() or self.file_retry.hasFocus()
+        self._file_say("")
         self.file_run.hide()
         self.file_stop.setEnabled(True)
         self.file_stop.show()
@@ -5482,8 +5519,12 @@ class SettingsWindow(QDialog):
         self._file_say("")
         self.file_folder = folder
         name = os.path.basename(folder.rstrip("\\/")) or folder
-        self.file_saved.set(t("The text was saved next to the file.") if beside
-                            else t("Saved in {folder}.", folder=name), f"{detail}\n{folder}")
+        said = (t("The text was saved next to the file.") if beside
+                else t("Saved in {folder}.", folder=name))
+        without = t("No timestamped lines to turn into subtitles.")
+        if detail.endswith(without):
+            said = f"{said} {without}"
+        self.file_saved.set(said, f"{detail}\n{folder}")
 
     def _on_file_progress(self, message):
         # Beside the original (filetranscribe.autosave_transcript). A part of
@@ -5578,6 +5619,7 @@ class SettingsWindow(QDialog):
                                     t("Could not save the settings: {error}",
                                       error=exc))
             else:
+                self._stored(spec.setting)
                 self._saved_box(box)
         self._refresh_shortcut_status(which)
         self.shortcuts_changed.emit()
@@ -5594,6 +5636,7 @@ class SettingsWindow(QDialog):
             QMessageBox.warning(self, "Dikte",
                                 t("Could not save the settings: {error}", error=exc))
             return
+        self._stored("evdev_hotkey")
         self.evdev_enabled.setChecked(True)
         self._saved_box(self.evdev_enabled)
         for which in self._shortcut_rows:
@@ -5725,8 +5768,9 @@ class SettingsWindow(QDialog):
         waits = registered and not waiting and self.shortcut_state(which) == "login"
         if which in self._shortcut_buttons:
             state, install, remove, now, tick = self._shortcut_buttons[which]
+            # An emptied box is on its way out of the desktop, not installed.
             for part in (state, tick):
-                part.setVisible(registered and not waits)
+                part.setVisible(registered and not waits and bool(typed or not waiting))
             state.setToolTip(t("Registered in {desktop}: {shortcut}",
                                desktop=hotkey.desktop_name(), shortcut=current or ""))
             now.setVisible(waits)
@@ -5852,7 +5896,7 @@ class SettingsWindow(QDialog):
     def _say_installed(line, box, path):
         """That the program picked in `box` is there; where is a tooltip."""
         line.set(t("{name} is installed.", name=box.currentText()), sign="check")
-        line.line.setToolTip(path)
+        line.line.setToolTip(widgets.plain_tip(path))
 
     def _choose_assistant_dir(self):
         chosen = QFileDialog.getExistingDirectory(
@@ -5932,6 +5976,7 @@ class SettingsWindow(QDialog):
         if self.conf["profile_override"] != chosen:
             self.conf["profile_override"] = chosen
             self.conf.save()
+        self._stored("profile_override")
         # The saved copy now has it too, so it is not listed as an edit.
         entries = self._form_entries()
         saved = getattr(self, "_saved_form", None)
@@ -6297,7 +6342,7 @@ class SettingsWindow(QDialog):
             # The list says when and which profile in a few words.
             item.setData(widgets.META_ROLE, history_brief(row, day=False))
             # The full header, program and seconds and all, for whoever hovers.
-            item.setToolTip(header)
+            item.setToolTip(widgets.plain_tip(header))
             # A failure's row says what failed; why is on the line under it.
             item.setData(widgets.BODY_ROLE, history_title(row))
             item.setData(widgets.KIND_ROLE, history_kind(row))
@@ -6332,6 +6377,11 @@ class SettingsWindow(QDialog):
             if last is not None and of != day:
                 last.setData(widgets.LAST_ROLE, True)
             last, day = item, of
+
+    def history_rows(self):
+        """Every entry in the list, those a search has hidden included."""
+        return [self.history.item(index).data(Qt.ItemDataRole.UserRole)
+                for index in range(self.history.count())]
 
     def history_listed(self):
         """Whether the history has a row to show, after the search."""

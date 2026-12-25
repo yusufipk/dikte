@@ -10,7 +10,6 @@ anything having been edited.
 """
 
 import copy
-import html
 import itertools
 import threading
 
@@ -529,7 +528,7 @@ class DictionaryEditor(QWidget):
             item.setData(widgets.BODY_ROLE, written)
             item.setData(widgets.META_ROLE, meta)
             item.setData(widgets.TAG_ROLE, tag)
-            item.setToolTip(f"{meta} \u2192 {written}" if meta else written)
+            item.setToolTip(widgets.plain_tip(f"{meta} \u2192 {written}" if meta else written))
             self.list.addItem(item)
         self.heads.setVisible(any(self.describe(self._entries[index]) for index in shown))
         self.clear_auto_button.setEnabled(
@@ -781,7 +780,8 @@ class ProfilesEditor(QWidget):
         self.sites.itemChanged.connect(self._site_renamed)
         self.site_edit = QLineEdit()
         self.site_edit.setPlaceholderText(t("e.g. WhatsApp, Gmail, YouTube"))
-        self.site_edit.returnPressed.connect(self._add_typed_site)
+        # As with a program's name; Enter ends the typing too.
+        self.site_edit.editingFinished.connect(self._leave_site_edit)
         self.add_site_button = QPushButton(t("Add"))
         self.add_site_button.setAccessibleName(t("Add the site"))
         self.add_site_button.clicked.connect(self._add_typed_site)
@@ -1077,7 +1077,7 @@ class ProfilesEditor(QWidget):
         for name in profile.get("apps", []):
             # As a name to read; what is matched is in its tooltip.
             item = QListWidgetItem(program_title(name))
-            item.setToolTip(name)
+            item.setToolTip(widgets.plain_tip(name))
             self.apps.addItem(item)
         self._fit_names(self.apps)
 
@@ -1119,6 +1119,16 @@ class ProfilesEditor(QWidget):
         if self.add_site(self.site_edit.text()):
             self.site_edit.clear()
             self._status("")
+
+    def _leave_site_edit(self):
+        if QApplication.focusWidget() is not self.read_site_button:
+            self._add_typed_site()
+
+    def take_typed(self):
+        """Add the program and the site still in their fields: saving counts
+        as leaving them, also where a click on a button does not."""
+        self._add_typed_app()
+        self._add_typed_site()
 
     def _site_renamed(self, item):
         """A keyword edited in place in the list."""
@@ -1202,14 +1212,11 @@ class ProfilesEditor(QWidget):
                      else t("“{site}” is already listed.", site=keyword), read)
 
     def _status(self, line, detail=""):
-        """The one line under the sites, with what lies behind it in its
-        tooltip. A tooltip has no plain-text mode and draws anything that
-        looks like markup as markup, and the detail carries a web page's own
-        title, so it is escaped and marked as rich text to show literally."""
+        """The one line under the sites, with what lies behind it, a web
+        page's own title in it, in its tooltip."""
         self.site_status.setText(line)
         self.site_status.setVisible(bool(line))
-        self.site_status.setToolTip(
-            "<qt>" + html.escape(detail) + "</qt>" if detail else "")
+        self.site_status.setToolTip(widgets.plain_tip(detail))
 
     def _fill_sites(self, profile):
         filling, self._filling = self._filling, True
@@ -1338,7 +1345,8 @@ class ProfilesEditor(QWidget):
         active = self.active_profile() is profile and not (
             profile is self._default and self.automatic())
         item.setText(name)
-        item.setToolTip(widgets.meta_line(meta, t("In use") if active else ""))
+        item.setToolTip(widgets.plain_tip(
+            widgets.meta_line(meta, t("In use") if active else "")))
         item.setData(Qt.ItemDataRole.AccessibleTextRole,
                      widgets.meta_line(name, meta, t("In use") if active else ""))
         item.setData(widgets.BODY_ROLE, name)
@@ -1521,6 +1529,7 @@ class ProfilesEditor(QWidget):
                                             name=profile["name"]))
         matching = self.matching_available()
         self.app_edit.clear()
+        self.site_edit.clear()
         self._fill_apps(profile)
         if self._find_target is None:
             self.found.setText("")

@@ -7,6 +7,7 @@ Nord, Dracula, Classic dark and Classic light.
 """
 
 import datetime
+import html
 import re
 import sys
 from typing import ClassVar
@@ -497,6 +498,18 @@ class GlyphLabel(QLabel):
         super().showEvent(event)
 
 
+def plain_tip(text):
+    """`text` for a tooltip, shown as it is typed. Qt draws a tooltip that
+    looks like markup as markup, and a file name, a program's title or a
+    server's answer can look like it, down to a picture it would go and fetch.
+    Text without a tag in it is left alone."""
+    text = str(text or "")
+    if "<" not in text:
+        return text
+    return ("<qt><div style='white-space:pre-wrap'>" + html.escape(text)
+            + "</div></qt>")
+
+
 class GlyphButton(QToolButton):
     """An icon-only tool button whose glyph follows the theme. The words are
     its tooltip and its accessible name."""
@@ -505,7 +518,7 @@ class GlyphButton(QToolButton):
         super().__init__(parent)
         self.name, self.role = name, role
         self.setObjectName("tool")
-        self.setToolTip(text)
+        self.setToolTip(plain_tip(text))
         self.setAccessibleName(text)
         self.setIconSize(QSize(16, 16))
         self.restyle()
@@ -526,7 +539,7 @@ class GlyphAction(QPushButton):
         super().__init__(text, parent)
         self.name, self.role = name, role
         self.setAutoDefault(False)
-        self.setToolTip(tooltip)
+        self.setToolTip(plain_tip(tooltip))
         self.setAccessibleName(tooltip or text)
         self.setIconSize(QSize(16, 16))
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -631,7 +644,7 @@ class InfoIcon(GlyphButton):
         self.clicked.connect(self.reveal)
 
     def set_text(self, tooltip):
-        self.setToolTip(tooltip)
+        self.setToolTip(plain_tip(tooltip))
         self.setAccessibleName(t("More about {topic}", topic=self.topic) if self.topic
                                else t("More information"))
         self.setAccessibleDescription(tooltip)
@@ -922,8 +935,8 @@ class ModelNames(QObject):
         field, kind = self.box.lineEdit(), event.type()
         if kind == QEvent.Type.ToolTip and self.name():
             from PyQt6.QtWidgets import QToolTip
-            QToolTip.showText(event.globalPos(), "\n".join(
-                part for part in (self.box.currentText().strip(), self.box.toolTip()) if part),
+            QToolTip.showText(event.globalPos(), plain_tip("\n".join(
+                part for part in (self.box.currentText().strip(), self.box.toolTip()) if part)),
                 self.box)
             return True
         if watched is not field:
@@ -994,8 +1007,8 @@ class Notice(QFrame):
     def set(self, text, tooltip=""):
         self.label.setText(text)
         self.arrange()
-        self.setToolTip(tooltip)
-        self.label.setToolTip(tooltip)
+        for part in (self, self.label):
+            part.setToolTip(plain_tip(tooltip))
         self.setAccessibleName(text)
         self.setVisible(bool(text))
 
@@ -1595,7 +1608,7 @@ class Chip(QLabel):
 
     def set(self, text, tooltip=""):
         self.full = text
-        self.setToolTip(tooltip or text)
+        self.setToolTip(plain_tip(tooltip or text))
         self.setAccessibleName(text)
         self._render()
 
@@ -1732,7 +1745,7 @@ class ChipRow(QWidget):
                 chip.restyle()
 
     def set_chips(self, chips, tooltip=""):
-        self.setToolTip(tooltip)
+        self.setToolTip(plain_tip(tooltip))
         spec = (tuple(chips), tooltip, self.max_width)
         if spec == self._spec:
             return
@@ -1751,7 +1764,7 @@ class ChipRow(QWidget):
             callback = rest[0] if rest else None
             if callback is not None:
                 button = ChipButton(name, text, rest[1] if len(rest) > 1 else "")
-                button.setToolTip(tip or tooltip)
+                button.setToolTip(plain_tip(tip or tooltip))
                 button.clicked.connect(callback)
                 self.layout_.addWidget(button)
                 self.chips.append(button)
@@ -1765,7 +1778,7 @@ class ChipRow(QWidget):
             chip = Chip(text, tip or tooltip, max_width=self.max_width)
             chip.setObjectName("chiptext")
             row.addWidget(chip)
-            holder.setToolTip(tip or tooltip)
+            holder.setToolTip(plain_tip(tip or tooltip))
             self.layout_.addWidget(holder)
             self.chips.append(chip)
         self.layout_.addStretch(1)
@@ -2976,7 +2989,7 @@ class FileName(QLabel):
 
     def setText(self, text):
         self._full = text or ""
-        self.setToolTip(self._full)
+        self.setToolTip(plain_tip(self._full))
         self.setAccessibleName(self._full)
         self._render()
 
@@ -3281,13 +3294,34 @@ class DurationBox(QSpinBox):
     """Seconds, said the way a person would: "5 min", "1 min 30 s", "45 s".
     The arrows go by whole minutes from a minute up and by quarters of one
     under it. A number typed without a unit is minutes, as the box shows it,
-    and seconds after minutes: "1 min 30" is a minute and a half, as is "1.5"."""
+    and seconds after minutes: "1 min 30" is a minute and a half, as is "1.5".
+    A length that is out of range becomes the nearest one allowed, and words
+    that say none leave the length that was there before the typing."""
 
     # No more digits than any length of time needs, so a pasted wall of them
     # is refused instead of being worked out.
     PART = re.compile(r"\s*(\d{1,6}(?:[.,]\d{1,3})?)(?!\d)\s*([^\W\d_]*)\.?\s*")
     MINUTES = {"m", "min", "mins", "minute", "minutes", "dk", "dakika"}
     SECONDS = {"s", "sec", "secs", "second", "seconds", "sn", "saniye"}
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._before = None
+        self.lineEdit().textEdited.connect(self._typing)
+        self.editingFinished.connect(self._typed)
+
+    def _typing(self):
+        """The first digits typed are a length of their own ("30" on the way
+        to "30 seconds"), so what the box held before them is remembered."""
+        if self._before is None:
+            self._before = self.value()
+
+    def _typed(self):
+        self._before = None
+
+    def interpretText(self):
+        super().interpretText()
+        self._typed()
 
     def textFromValue(self, value):
         minutes, seconds = divmod(value, 60)
@@ -3302,7 +3336,8 @@ class DurationBox(QSpinBox):
             part = self.PART.match(text, at)
             if part is None:
                 return None
-            unit = part.group(2).casefold() or ("s" if said else "m")
+            # The dot casefold leaves behind the "i" of a Turkish capital.
+            unit = part.group(2).casefold().replace("\u0307", "") or ("s" if said else "m")
             size = 60 if unit in self.MINUTES else 1 if unit in self.SECONDS else 0
             # Minutes, then seconds, each once.
             if not size or said == "seconds" or (said and size == 60):
@@ -3314,7 +3349,13 @@ class DurationBox(QSpinBox):
 
     def valueFromText(self, text):
         seconds = self._seconds(text)
-        return self.value() if seconds is None else seconds
+        if seconds is None:
+            return self.value() if self._before is None else self._before
+        return seconds
+
+    def fixup(self, text):
+        return self.textFromValue(
+            max(self.minimum(), min(self.maximum(), self.valueFromText(text))))
 
     def validate(self, text, position):
         seconds = self._seconds(text)
@@ -3332,6 +3373,7 @@ class DurationBox(QSpinBox):
                 step = 60 if value > 60 else 15
                 value = (value - 1) // step * step
         self.setValue(value)
+        self._before = None
         self.selectAll()
 
 

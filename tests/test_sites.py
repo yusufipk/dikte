@@ -276,6 +276,22 @@ class Editor(DikteTest):
         editor.store(conf)
         self.assertEqual(conf["profiles"][0]["sites"], ["WhatsApp"])
 
+    def test_a_site_still_being_typed_goes_to_the_profile_it_was_typed_for(self):
+        conf = self.config(profiles=[{"name": "Chat"}, {"name": "Work"}])
+        editor = self.editor(conf)
+        editor.site_edit.setText("Gmail")
+        # Leaving the field, which a click on another profile does first.
+        editor.site_edit.editingFinished.emit()
+        editor.select(2)
+        self.assertEqual(editor.site_edit.text(), "")
+        editor.site_edit.setText("Notion")
+        editor.app_edit.setText("thunderbird")
+        editor.take_typed()
+        editor.store(conf)
+        self.assertEqual([profile.get("sites") for profile in conf["profiles"]],
+                         [["Gmail"], ["Notion"]])
+        self.assertEqual(conf["profiles"][1]["apps"], ["thunderbird"])
+
     def test_add_site_counts_down_reads_and_proposes(self):
         conf = self.config(profiles=[{"name": "Chat"}])
         editor = self.editor(conf)
@@ -301,8 +317,7 @@ class Editor(DikteTest):
         self.assertTrue(editor.read_site_button.isEnabled())
         # A page's title is its own: markup in it is shown, never drawn.
         editor._status("x", "<b>Sign in</b> & go")
-        self.assertEqual(editor.site_status.toolTip(),
-                         "<qt>&lt;b&gt;Sign in&lt;/b&gt; &amp; go</qt>")
+        self.assertIn("&lt;b&gt;Sign in&lt;/b&gt; &amp; go", editor.site_status.toolTip())
         editor.store(conf)
         self.assertNotIn("Mozilla", repr(conf["profiles"]))
 

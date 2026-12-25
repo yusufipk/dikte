@@ -579,12 +579,22 @@ def _ffmpeg(args, out, aborter=None):
     return out
 
 
+# What media_seconds lets ffmpeg open: containers that hold their own sound.
+# ffmpeg goes by the content, whatever the name says, and a playlist passed off
+# as a recording would have it open the addresses inside, a network share's too.
+PLAIN_FORMATS = ("mov", "matroska", "webm", "mp3", "wav", "w64", "ogg", "flac", "aac", "asf",
+                 "avi", "mpeg", "mpegts", "flv", "ac3", "eac3", "aiff", "caf", "amr", "au",
+                 "wv", "ape", "tta")
+
+
 def media_seconds(path):
     """How long an audio or video file is, as ffmpeg reads it off its header,
     or 0 where that cannot be told."""
     try:
         said = subprocess.run(
-            ["ffmpeg", "-nostdin", "-hide_banner", "-i", path], stdin=subprocess.DEVNULL,
+            ["ffmpeg", "-nostdin", "-hide_banner", "-protocol_whitelist", "file",
+             "-format_whitelist", ",".join(PLAIN_FORMATS), "-i", "file:" + os.path.abspath(path)],
+            stdin=subprocess.DEVNULL,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=20, creationflags=paths.NO_WINDOW, check=False).stderr
     except (OSError, ValueError, subprocess.SubprocessError):

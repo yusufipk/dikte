@@ -1534,8 +1534,9 @@ class HomeWindow(QWidget):
                 self._read_last = rows
             elif self.settings.history.count() and not self.settings.history_listed():
                 # A search that finds nothing takes the row away, not the
-                # entry somebody is reading.
-                rows = getattr(self, "_read_last", [])
+                # entry somebody is reading, unless it was deleted.
+                kept = self.settings.history_rows()
+                rows = [row for row in getattr(self, "_read_last", []) if row in kept]
             self.history_text.setPlainText("\n\n".join(row.get("text", "") for row in rows))
             self.history_meta.setText(
                 history_brief(rows[0]) if len(rows) == 1
@@ -2437,7 +2438,7 @@ class HomeWindow(QWidget):
         self.profile_chip.setVisible(useful and not first_run)
         self._chip_words = words
         self._place_profile_chip()
-        self.profile_chip.setToolTip(tip)
+        self.profile_chip.setToolTip(widgets.plain_tip(tip))
         self.profile_chip.setAccessibleName(t("Profile for the next dictation: {profile}",
                                               profile=words))
 
@@ -2616,7 +2617,8 @@ class HomeWindow(QWidget):
         else:
             self._meeting_since = None
         needs = not supported
-        if supported and not self.conf.openrouter_key():
+        if (supported and self.conf["meeting_provider"] == "openrouter"
+                and not self.conf.openrouter_key()):
             needs = True
             hint = t("Connect OpenRouter in Settings to write minutes.")
             tip = t("Connect OpenRouter in Settings to write minutes. The recording is kept if writing fails.")
