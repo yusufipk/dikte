@@ -1861,11 +1861,9 @@ class SettingsWindow(QDialog):
         self.silence_db.setRange(-80, -20)
         self.silence_db.setSuffix(" dB")
         self.silence_db.setToolTip(t(
-            "Speech also has to rise {margin} dB above the recording's own noise "
+            "Speech also has to rise clearly above the recording's own noise "
             "floor, so this absolute floor rarely needs touching. Lower it if quiet "
-            "speech gets dropped; raise it if noise still gets through.",
-            margin=10,
-        ))
+            "speech gets dropped; raise it if noise still gets through."))
 
         self.filter_hallucinations = QCheckBox(t("Remove phrases invented during silence"))
         self.filter_hallucinations.setToolTip(

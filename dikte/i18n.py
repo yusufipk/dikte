@@ -182,6 +182,8 @@ TR = {
         "Her tuşa basışı ikiye katlıyordu.",
     "No speech detected": "Ses algılanmadı",
     "No speech detected ({level} dB)": "Ses algılanmadı ({level} dB)",
+    "No speech above the background noise ({level} dB)":
+        "Konuşma gürültüden ayırt edilemedi ({level} dB)",
     "Discarded a stock phrase: “{text}”": "Kalıp cümle atıldı: “{text}”",
     "Discard stock phrases models invent for near-silent audio":
         "Sessize yakın seste modelin uydurduğu kalıp cümleleri at",
@@ -191,11 +193,11 @@ TR = {
         "Kısa bir ses deseni kaydın başlamasını, bitmesini, tamamlanmasını ve başarısız olmasını belirtir.",
     "Whisper answers silence with things like “Thanks for watching”.":
         "Whisper sessizliğe “Altyazı M.K.” gibi şeylerle karşılık verir.",
-    "Speech also has to rise {margin} dB above the recording's own noise "
+    "Speech also has to rise clearly above the recording's own noise "
     "floor, so this absolute floor rarely needs touching. Lower it if quiet "
     "speech gets dropped; raise it if noise still gets through.":
-        "Konuşmanın ayrıca kaydın kendi gürültü tabanının {margin} dB üstüne "
-        "çıkması gerekir; bu mutlak taban nadiren değiştirilir. Kısık konuşma "
+        "Konuşmanın ayrıca kaydın kendi gürültü tabanının belirgin şekilde "
+        "üstüne çıkması gerekir; bu mutlak taban nadiren değiştirilir. Kısık konuşma "
         "eleniyorsa düşür, gürültü hâlâ geçiyorsa yükselt.",
     "Recording too short, speak for at least 0.3 s": "Ses çok kısa, en az 0,3 saniye konuş",
     "Unexpected error: {error}": "Beklenmeyen hata: {error}",
