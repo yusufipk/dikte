@@ -246,6 +246,16 @@ class OlderMinutes(unittest.TestCase):
                 self.assertEqual((self.answers, target.home_messages), ([], {app.MEETING: ""}))
                 target.home_window.refresh_results.assert_called_once_with()
 
+    def test_their_progress_is_not_said_of_the_meeting_being_recorded(self):
+        for state in (app.M_RECORDING, app.M_WORKING):
+            target = self.target(state)
+            target.state, target.meeting_message = app.IDLE, ""
+            target._on_meeting_progress("20260731-090000", "Writing the minutes")
+            self.assertEqual(target.meeting_message, "")
+            target.tray.setToolTip.assert_not_called()
+            target._on_meeting_progress("20260801-100000", "Transcribing")
+            self.assertEqual(target.meeting_message, "Transcribing")
+
     def test_the_meetings_own_end_frees_the_page_and_answers_who_waits(self):
         target = self.target(app.M_WORKING)
         target._on_meeting_failed("20260801-100000", "no credit")
