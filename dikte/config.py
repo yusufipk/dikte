@@ -590,9 +590,8 @@ DEFAULTS = {
     # keep up with the pointer. Nothing to say when a screen is named above.
     "overlay_follows_pointer": False,
     # Short, normal and long on the indicator while a dictation is recorded.
-    # Off, because an indicator with something to click takes the clicks that
-    # otherwise reach the window under it.
-    "overlay_lengths": False,
+    # Off, the indicator lets every click through to the window under it.
+    "overlay_lengths": True,
     "keep_audio": False,
     "history_limit": 200,
     # A look at the releases page once a day, and nothing more than a look:

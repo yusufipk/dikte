@@ -65,7 +65,7 @@ CHANGED = {
     "overlay_corner": "top-right",
     "overlay_screen": "DP-1",
     "overlay_follows_pointer": True,
-    "overlay_lengths": True,
+    "overlay_lengths": False,
     "max_seconds": 120,
     "skip_silent": False,
     "silence_db": -42.0,
@@ -268,7 +268,8 @@ class Settings(DikteTest):
                 self.assertEqual(window.profiles_editor.indicator_link.isHidden(), not offered)
 
     def test_the_text_lengths_say_when_nothing_would_use_them(self):
-        window = self.window(cfg.Config())
+        self.assertTrue(self.window(cfg.Config()).overlay_lengths.isChecked())
+        window = self.window(self.config(overlay_lengths=False))
         row, link = window.lengths_row, window.lengths_link
 
         def unused(window):
@@ -319,7 +320,7 @@ class Settings(DikteTest):
         self.addCleanup(i18n.set_language, i18n.language())
         for language in ("en", "tr"):
             i18n.set_language(language)
-            window = self.window(self.config(ui_language=language))
+            window = self.window(self.config(ui_language=language, overlay_lengths=False))
             link = window.profiles_editor.indicator_link
             box = window.profiles_editor.style_boxes["brevity"]
             window.show_page("profiles")
@@ -373,7 +374,7 @@ class Settings(DikteTest):
         or before that, and the rows above it are not pressed together."""
         for shown in (True, False):
             with self.subTest(shown=shown):
-                window = self.window(cfg.Config())
+                window = self.window(self.config(overlay_lengths=False))
                 window.show_page("general")
                 window.resize(720, 760)
                 window.show()

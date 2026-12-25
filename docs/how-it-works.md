@@ -1,7 +1,7 @@
 # How Dikte works
 
 An indicator in the screen corner shows a red dot, a live waveform and the
-elapsed time, optionally a choice of text length for the dictation being
+elapsed time, a choice of text length for the dictation being
 spoken, then the stage it is on. It never takes focus. Pressing
 `Ctrl+Space` again while the last dictation is still being cleaned up starts
 the next one; it is transcribed and pasted in turn, behind the one still going.
