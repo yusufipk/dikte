@@ -8,8 +8,9 @@ process name: a dictation started while one of them is in front uses that
 profile, and every other dictation uses the Default one. A manual choice in
 Settings overrides the lookup altogether.
 
-The profiles are stored in config.json (`profile_default` and `profiles`),
-because only the settings window writes them. The choice made for a recording
+The profiles are stored in config.json (`profile_default` and `profiles`).
+The settings window writes them, and so does the recording indicator, for the
+two preferences it offers (see keep()). The choice made for a recording
 is a snapshot (`Choice`), taken when the recording starts and carried with the
 job, so a dictation queued behind another keeps the profile it was spoken
 under even when the settings change in the meantime.
@@ -34,15 +35,16 @@ STYLE = collections.OrderedDict((
     ("brevity", ("concise", "complete")),
 ))
 
-# What the recording indicator offers for the dictation being spoken, in the
-# order it is shown, with the brevity each one stands for. "" is no preference.
+# What the recording indicator offers while a dictation is spoken, in the order
+# it is shown, with the brevity each one stands for. "" is no preference. Beside
+# them it offers the values of `formality` as they are.
 LENGTHS = collections.OrderedDict((
     ("short", "concise"),
     ("normal", ""),
     ("long", "complete"),
 ))
-# What each is called on the indicator and in the profile editor, where the same
-# preference is set for good. There is no "Long": the prompt line keeps the
+# What each is called on the indicator and in the profile editor, which show the
+# same preference. There is no "Long": the prompt line keeps the
 # speaker's phrasing and adds nothing to it. Nor a name that promises the exact
 # words, as the text is still cleaned up.
 LENGTH_NAMES = {"short": "Short", "normal": "Normal", "long": "Full"}
@@ -50,6 +52,10 @@ LENGTH_NAMES = {"short": "Short", "normal": "Normal", "long": "Full"}
 # name of a profile or as how long the cleanup takes. Turkish puts them first.
 LENGTH_RESULTS = {"short": "keeping it short", "normal": "keeping a normal length",
                   "long": "keeping the full wording"}
+# The same two for the formality.
+FORMALITY_NAMES = {"casual": "Casual", "neutral": "Neutral", "formal": "Formal"}
+FORMALITY_RESULTS = {"casual": "in a casual tone", "neutral": "in a neutral tone",
+                     "formal": "in a formal tone"}
 
 # What a translation can be asked for, as (code, English name, Turkish name).
 # The names go into the prompt, which is written in English or Turkish; the
@@ -171,12 +177,15 @@ Yanıtın SADECE çeviri olsun, başka hiçbir şey yazma."""
 # and then an empty `program` means nothing.
 # `site` is the keyword that matched the browser tab's title, "" when the
 # profile was not chosen by a site. The title itself is never kept.
-# `length` is the LENGTHS key picked on the indicator for this one dictation,
-# "" when nothing was picked and the profile's own preference stands.
+# `length` is the LENGTHS key picked on the indicator while this dictation was
+# spoken, "" when nothing was picked and the profile's own preference stands.
+# `formality` is the same for the formality, where "" is a pick too, of none,
+# and None says that nothing was picked.
 Choice = collections.namedtuple(
     "Choice",
-    "name program style instruction translate_to shown id looked site length",
-    defaults=("",))
+    "name program style instruction translate_to shown id looked site length "
+    "formality",
+    defaults=("", None))
 
 # The browsers whose window title is read to match a profile's sites, by every
 # name the program in front can arrive under: the executable, the X11 window
@@ -606,20 +615,32 @@ def again(conf, row):
     program = row.get("program")
     looked = isinstance(program, str)
     profile = by_name(conf, row.get("profile"), row.get("profile_id"))
-    return with_length(snapshot(conf, profile, program if looked else "", looked,
-                                row.get("site") or ""), row.get("length"))
+    choice = snapshot(conf, profile, program if looked else "", looked,
+                      row.get("site") or "")
+    return with_formality(with_length(choice, row.get("length")), row.get("formality"))
 
 
 def with_length(choice, length):
-    """`choice` with the length picked for this one dictation, which replaces
-    the profile's brevity and leaves every other preference alone. Anything
-    that is not a length changes nothing."""
+    """`choice` with the length picked for this dictation, which replaces the
+    profile's brevity and leaves every other preference alone. Anything that is
+    not a length changes nothing."""
     if choice is None or not isinstance(length, str) or length not in LENGTHS:
         return choice
     style = {key: value for key, value in choice.style.items() if key != "brevity"}
     if LENGTHS[length]:
         style["brevity"] = LENGTHS[length]
     return choice._replace(style=style, length=length)
+
+
+def with_formality(choice, formality):
+    """The same for the formality, where "" takes the profile's away."""
+    if choice is None or not isinstance(formality, str) or (
+            formality and formality not in STYLE["formality"]):
+        return choice
+    style = {key: value for key, value in choice.style.items() if key != "formality"}
+    if formality:
+        style["formality"] = formality
+    return choice._replace(style=style, formality=formality)
 
 
 def length_of(choice, tidying=True):
@@ -632,14 +653,65 @@ def length_of(choice, tidying=True):
     return next(key for key, value in LENGTHS.items() if value == brevity)
 
 
-def picked_length(choice):
-    """`choice` with nothing left of its style but a length picked for it: what
+def formality_of(choice, tidying=True):
+    """The formality a dictation under `choice` comes out in, "" for none; see
+    length_of()."""
+    if choice.formality is not None:
+        return choice.formality
+    return choice.style.get("formality", "") if tidying else ""
+
+
+def picks(choice):
+    """What was picked on the indicator, as the preferences it stands for."""
+    style = {}
+    if choice.length:
+        style["brevity"] = LENGTHS[choice.length]
+    if choice.formality is not None:
+        style["formality"] = choice.formality
+    return style
+
+
+def picked_style(choice):
+    """`choice` with nothing left of its style but what was picked for it: what
     a translation with cleanup off is told, where the profile's own style does
     not apply but a pick made for this dictation does."""
-    style = {}
-    if choice.length and LENGTHS[choice.length]:
-        style["brevity"] = LENGTHS[choice.length]
-    return choice._replace(style=style, instruction="")
+    return choice._replace(style=_style(picks(choice)), instruction="")
+
+
+def put(profile, style, learning=False):
+    """Set the preferences in `style` on a profile, "" taking one away. While
+    `learning` the learned one goes with it, as it would otherwise come back
+    in the place of the one taken away."""
+    for key, value in style.items():
+        if value:
+            profile["style"][key] = value
+        else:
+            profile["style"].pop(key, None)
+            if learning:
+                profile["learned"].pop(key, None)
+
+
+def keep(conf, ident, style):
+    """Write preferences picked on the indicator into the profile `ident` (""
+    is Default), so that its next dictation starts from them. False when that
+    changes nothing, or the profile has been removed since."""
+    learning = bool(conf["style_learning"])
+    if not ident:
+        profile = default_profile(conf)
+        put(profile, style, learning)
+        if profile == default_profile(conf):
+            return False
+        conf["profile_default"] = profile
+        return True
+    named = named_profiles(conf)
+    profile = next((item for item in named if item["id"] == ident), None)
+    if profile is None:
+        return False
+    put(profile, style, learning)
+    if named == named_profiles(conf):
+        return False
+    conf["profiles"] = named
+    return True
 
 
 def display_name(choice):

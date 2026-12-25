@@ -21,6 +21,7 @@ NOTE_HEIGHT = 18   # a line under a recording that says what came with it
 NOTE_LINES = 2     # how many of them a note may take before it is elided
 MIN_WIDTH = 210
 MAX_WIDTH = 460
+BUSY_WIDTH = 560   # for a progress line that names two picks and a language
 MARGIN = 28
 LEAST_MARGIN = 8   # on a screen too narrow for the lengths and the whole of it
 GAP = 10        # between two indicators sharing a corner
@@ -40,6 +41,13 @@ LENGTH_TIPS = {
 }
 # Normal without the built-in cleanup instruction, which is what drops those.
 PLAIN_NORMAL_TIP = "Leaves the length as it comes out."
+# The same for the formality, and what a click on the marked one does.
+FORMALITY_TIPS = {
+    "casual": "Relaxed, like a message to a colleague.",
+    "neutral": "Neither chatty nor stiff.",
+    "formal": "Like a professional email.",
+}
+FORMALITY_OFF_TIP = "Click again to keep your own tone."
 TIP_GAP = 8          # from the bar, and from the edge of the screen, to a tooltip
 TIP_MS = 10000       # how long one stays under a pointer that does not move
 LENGTH_HEIGHT = 28   # the control in the bar; a click counts over the whole bar's height
@@ -48,6 +56,7 @@ LENGTH_INSET = 2     # from the end of a length to its mark
 LENGTH_WIDTH = 36    # the least a length takes, however short its word
 LENGTH_GAP = 6       # from the recording's part of the bar to the control
 LENGTH_EDGE = 8      # from the control to the end of the bar
+STYLE_GAP = 12       # between the lengths and the formality
 RIBBON = 162         # what the recording takes beside them: 14 bars and the clock
 LEAST_RIBBON = 130   # and what it keeps of that on a narrow screen: seven bars
 BAR_STEP = 4.8       # the closest two of the ribbon's bars may stand beside them
@@ -130,7 +139,7 @@ def active_screen():
 
 
 class LengthTip(QLabel):
-    """What a length does, in the look of the bar it belongs to. QToolTip is a
+    """What a choice does, in the look of the bar it belongs to. QToolTip is a
     square window placed by the pointer, and neither can be changed from here."""
 
     def __init__(self, parent):
@@ -176,6 +185,8 @@ class Overlay(QWidget):
 
     # A length clicked while a dictation is recorded: a key of LENGTHS.
     length_picked = pyqtSignal(str)
+    # And a formality, or "" when the marked one was clicked off.
+    formality_picked = pyqtSignal(str)
 
     def __init__(self, corner="bottom-left", below=None, dismissable=False,
                  screen_name="", follow_pointer=False, theme_name=theme.DEFAULT):
@@ -221,14 +232,20 @@ class Overlay(QWidget):
         # Which length is marked beside the ribbon, "" while that is not known
         # yet, or None while none are offered. See offer_lengths.
         self.length = None
+        self.formality = ""       # the one marked, "" for none
+        self._styled = True       # whether the screen has room for it; see _reposition
+        self._bare = MIN_WIDTH    # how wide the bar is without it
         self._tidied = True       # by the built-in instruction; see PLAIN_NORMAL_TIP
         self._takes_clicks = dismissable   # the window on screen, as it is now
         self._clicks_size = None   # and the area X11 was given then; see _take_clicks
         self._margin = MARGIN     # to the edges of the screen; see _reposition
-        self._hovered = ""        # the length under the pointer
+        self._hovered = ""        # the choice under the pointer
+        self._cleared = ""        # one just clicked off, plain until the pointer leaves it
         self._tip = None          # a LengthTip, once one was asked for
         self._next_line = ""      # see expect()
-        self._length_words = []   # (key, word, its width, its box's), as last measured
+        # (key, word, its width, its box's) for each choice, as last measured.
+        self._length_words = []
+        self._formality_words = []
 
         flags = (
             Qt.WindowType.FramelessWindowHint
@@ -303,9 +320,10 @@ class Overlay(QWidget):
         self._appear()
         self._opening_timer.start()
 
-    def offer_lengths(self, length, tidied=True):
-        """Show the lengths beside a dictation's ribbon, `length` marked, or
-        with None show nothing, which is how it starts.
+    def offer_lengths(self, length, tidied=True, formality=""):
+        """Show the lengths beside a dictation's ribbon, `length` marked, and
+        the formality after them, or with None show nothing, which is how it
+        starts.
 
         Called before a recording for the bar it comes up as, and again when
         the profile it starts from has been found out; until then it is "" and
@@ -315,9 +333,9 @@ class Overlay(QWidget):
         Normal can say it does.
         """
         self._tidied = tidied
-        if length == self.length:
+        if (length, formality) == (self.length, self.formality):
             return
-        before, self.length = self.choosing, length
+        before, self.length, self.formality = self.choosing, length, formality
         if self._concealed or self.state != "recording":
             return
         if before != self.choosing:
@@ -408,31 +426,65 @@ class Overlay(QWidget):
             # On the press, not the release: the hand is back on its work
             # sooner, and a wrong length is put right by another click.
             self._hide_tip()
-            picked = self._length_at(event.position().x())
-            if picked and picked != self.length:
-                self.length = picked
-                self._say_state()
-                self.update()
-                self.length_picked.emit(picked)
+            self._pick(event.position().x())
         event.accept()
 
+    def _pick(self, x):
+        key = self._choice_at(x)
+        if key and key == self.formality:
+            # The marked one goes off again: having none is a choice too, and
+            # it has no word of its own on the bar. Only on the word itself,
+            # as a click beside it picks and must not take away.
+            box = next(box for name, _word, box in self._formality_boxes() if name == key)
+            if not box.left() <= x < box.right():
+                return
+            self.formality, self._cleared = "", key
+            picked, value = self.formality_picked, ""
+        elif key in profiles.FORMALITY_NAMES:
+            self.formality, self._cleared = key, ""
+            picked, value = self.formality_picked, key
+        elif key and key != self.length:
+            self.length = key
+            picked, value = self.length_picked, key
+        else:
+            return
+        self._say_state()
+        self.update()
+        picked.emit(value)
+
+    def mouseDoubleClickEvent(self, event):
+        # The second press of a double click, which would take the formality
+        # the first one picked off again.
+        if self._choice_at(event.position().x()) in profiles.FORMALITY_NAMES:
+            event.accept()
+        else:
+            self.mousePressEvent(event)
+
     def mouseMoveEvent(self, event):
-        self._hover(self._length_at(event.position().x()))
+        self._hover(self._choice_at(event.position().x()))
 
     def leaveEvent(self, _event):
         self._hover("")
 
     def event(self, event):
         if event.type() == QEvent.Type.ToolTip and self.choosing:
-            key = self._length_at(event.pos().x())
-            box = next((box for name, _word, box in self._length_boxes() if name == key), None)
+            key = self._choice_at(event.pos().x())
+            boxes = self._length_boxes() + self._formality_boxes()
+            box = next((box for name, _word, box in boxes if name == key), None)
             if box is None:
                 self._hide_tip()
             else:
-                self._show_tip(t(PLAIN_NORMAL_TIP if key == "normal" and not self._tidied
-                                 else LENGTH_TIPS[key]), box)
+                self._show_tip(self._tip_for(key, box.left() <= event.pos().x() < box.right()),
+                               box)
             return True
         return super().event(event)
+
+    def _tip_for(self, key, inside):
+        if key in FORMALITY_TIPS:
+            off = key == self.formality and inside   # as in _pick()
+            return t(FORMALITY_OFF_TIP if off else FORMALITY_TIPS[key])
+        return t(PLAIN_NORMAL_TIP if key == "normal" and not self._tidied
+                 else LENGTH_TIPS[key])
 
     def _hide_tip(self):
         if self._tip is not None:
@@ -531,9 +583,12 @@ class Overlay(QWidget):
         if self.paused and self.state in LIVE:
             name = t("Paused")
         description = self.message or self.note
-        if self.choosing and self.length:
-            description = t("{name}: {value}", name=t("Text length"),
-                            value=t(profiles.LENGTH_NAMES[self.length]))
+        if self.choosing:
+            marked = [(name, words[key]) for name, words, key in (
+                ("Text length", profiles.LENGTH_NAMES, self.length),
+                ("Formality", profiles.FORMALITY_NAMES, self.formality)) if key]
+            description = ", ".join(t("{name}: {value}", name=t(name), value=t(word))
+                                    for name, word in marked) or description
         if name and description and self.state not in LIVE:
             name = f"{name}. {description}"
         if self.accessibleDescription() != description:
@@ -545,6 +600,7 @@ class Overlay(QWidget):
         if self.dismissable or key == self._hovered:
             return
         self._hovered = key
+        self._cleared = ""
         self._hide_tip()
         if key:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -690,9 +746,13 @@ class Overlay(QWidget):
             words = max(metrics.horizontalAdvance(self.message),
                         metrics.horizontalAdvance(self._next_line))
             width = max(MIN_WIDTH, min(MAX_WIDTH, words + extra))
+            if self.state == "busy" and words + extra > MAX_WIDTH:
+                room = self._screen().availableGeometry().width() - 2 * MARGIN
+                width = max(width, min(BUSY_WIDTH, room, words + extra))
         if self.choosing:
-            self._measure_lengths()
-            width += LENGTH_GAP + self._lengths_width() + LENGTH_EDGE
+            self._measure_choices()
+            self._bare = width + LENGTH_GAP + self._lengths_width() + LENGTH_EDGE
+            width = self._bare + self._formality_width()
         self._wanted = width
         if self._shrinking:
             self._drawing_in.setEndValue(float(width))
@@ -719,16 +779,24 @@ class Overlay(QWidget):
         fits = QFontMetrics(self._label_font()).horizontalAdvance(line)
         return line if 46 + fits <= self._beside_lengths() else t("Opening…")
 
-    def _measure_lengths(self):
+    def _measure_choices(self):
         metrics = QFontMetrics(self._length_font(True))
-        self._length_words = []
-        for key, word in profiles.LENGTH_NAMES.items():
-            room = metrics.horizontalAdvance(t(word))
-            self._length_words.append(
-                (key, t(word), room, max(LENGTH_WIDTH, room + 2 * LENGTH_PAD)))
+
+        def measure(names):
+            for key, word in names.items():
+                room = metrics.horizontalAdvance(t(word))
+                yield key, t(word), room, max(LENGTH_WIDTH, room + 2 * LENGTH_PAD)
+        self._length_words = list(measure(profiles.LENGTH_NAMES))
+        self._formality_words = list(measure(profiles.FORMALITY_NAMES))
 
     def _lengths_width(self):
         return sum(width for _key, _word, _room, width in self._length_words)
+
+    def _formality_width(self):
+        """What the formality and the gap before it take, 0 without room."""
+        if not self._styled:
+            return 0
+        return STYLE_GAP + sum(width for *_word, width in self._formality_words)
 
     def _ribbon_width(self):
         """How much of the bar the recording itself has: all of it, unless the
@@ -749,7 +817,8 @@ class Overlay(QWidget):
 
     def _beside_lengths(self):
         return max(min(LEAST_RIBBON, self.width()),
-                   self.width() - LENGTH_GAP - self._lengths_width() - LENGTH_EDGE)
+                   self.width() - LENGTH_GAP - self._lengths_width()
+                   - self._formality_width() - LENGTH_EDGE)
 
     def _fading(self):
         """How strongly the lengths are still painted once the recording is
@@ -769,7 +838,7 @@ class Overlay(QWidget):
         """(key, word, box) for each length on the bar. Where the screen is
         too narrow, the space around the words goes before the words do."""
         left = self._beside_lengths() + LENGTH_GAP
-        room = max(0, self.width() - LENGTH_EDGE - left)
+        room = max(0, self.width() - LENGTH_EDGE - self._formality_width() - left)
         words = sum(word_room for _key, _word, word_room, _width in self._length_words)
         squeezed = room < self._lengths_width()
         spare = max(0.0, (room - words) / max(1, len(self._length_words)))
@@ -782,13 +851,29 @@ class Overlay(QWidget):
             left += across
         return boxes
 
-    def _length_at(self, x):
-        """The length a click at `x` picks. The outer two reach past their
-        boxes, the last one to the end of the bar: a pointer overshoots, and a
-        click there has nothing else it could mean."""
+    def _formality_boxes(self):
+        """The same for the formality. It is only there where the bar has all
+        the room it wants, so its words are never squeezed."""
+        if not self._styled:
+            return []
+        left, boxes = self._length_boxes()[-1][2].right() + STYLE_GAP, []
+        for key, word, _word_room, width in self._formality_words:
+            boxes.append((key, word, QRectF(left, (HEIGHT - LENGTH_HEIGHT) / 2,
+                                            width, LENGTH_HEIGHT)))
+            left += width
+        return boxes
+
+    def _choice_at(self, x):
+        """The length or the formality a click at `x` picks. The first and the
+        last reach past their boxes, the last one to the end of the bar: a
+        pointer overshoots, and a click there has nothing else it could mean.
+        The gap between the two groups goes half to each."""
         if not self.choosing or not self._ribbon_width() <= x < self.width():
             return ""
-        boxes = self._length_boxes()
+        lengths, formality = self._length_boxes(), self._formality_boxes()
+        boxes = lengths
+        if formality and x >= formality[0][2].left() - STYLE_GAP / 2:
+            boxes = formality
         return next((key for key, _word, box in boxes if x < box.right()), boxes[-1][0])
 
     def _screen(self):
@@ -837,8 +922,12 @@ class Overlay(QWidget):
         self._shown_on = screen.name()
         area = screen.availableGeometry()
         if self.choosing:
-            # Never wider than the screen it is on: the space beside it gives
-            # way first, then the ribbon.
+            # Never wider than the screen it is on: the formality gives way
+            # first, then the space beside the bar, then the ribbon.
+            self._styled = True
+            self._styled = (self._bare + self._formality_width()
+                            <= area.width() - 2 * LEAST_MARGIN)
+            self._wanted = self._bare + self._formality_width()
             self._margin = max(LEAST_MARGIN, min(MARGIN, (area.width() - self._wanted) // 2))
             self.resize(min(self._wanted, max(MIN_WIDTH, area.width() - 2 * self._margin)),
                         self.height())
@@ -946,7 +1035,7 @@ class Overlay(QWidget):
                 self._draw_waveform(painter, accent)
                 self._draw_time(painter)
             if self.choosing:
-                self._draw_lengths(painter)
+                self._draw_choices(painter)
             if self.note:
                 self._draw_note(painter)
         else:
@@ -956,7 +1045,7 @@ class Overlay(QWidget):
                 painter.save()
                 painter.setClipPath(path)
                 painter.setOpacity(faded)
-                self._draw_lengths(painter)
+                self._draw_choices(painter)
                 painter.restore()
             if self._can_dismiss:
                 self._draw_dismiss(painter)
@@ -1108,23 +1197,29 @@ class Overlay(QWidget):
             text,
         )
 
-    def _draw_lengths(self, painter):
+    def _draw_choices(self, painter):
+        self._draw_choice(painter, self._length_boxes(), self.length)
+        if self._styled:
+            self._draw_choice(painter, self._formality_boxes(), self.formality)
+
+    def _draw_choice(self, painter, boxes, chosen):
         """One segmented control, as the home window draws its tabs: a track,
-        and the marked length filled in it with its word a little heavier and
+        and the marked word filled in it a little heavier and
         in full colour, so it reads as marked by more than its colour. Under
         the pointer a word is lit on a faint wash, without an edge, which is
         how the home window draws a selected tab. A pause turns the mark down
         until the pointer is back."""
-        boxes = self._length_boxes()
         track = boxes[0][2].united(boxes[-1][2])
         painter.setPen(QPen(self.colors["card_edge"], 1))
         painter.setBrush(self.colors["track"])
         painter.drawRoundedRect(track.adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
         # Squeezed, the marks move apart less so that no word touches its own.
-        inset = LENGTH_INSET if track.width() >= self._lengths_width() else 1
+        roomy = self._styled or track.width() >= self._lengths_width()
+        inset = LENGTH_INSET if roomy else 1
         held = "_held" if self._held and not self._hovered else ""
         for key, word, box in boxes:
-            marked, hovered = key == self.length, key == self._hovered
+            marked = key == chosen
+            hovered = key == self._hovered and key != self._cleared
             pill = box.adjusted(inset, 3, -inset, -3)
             if marked or hovered:
                 painter.setPen(Qt.PenStyle.NoPen)

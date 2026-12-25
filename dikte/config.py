@@ -589,7 +589,8 @@ DEFAULTS = {
     # Off, so that an indicator stays where it appeared unless it is asked to
     # keep up with the pointer. Nothing to say when a screen is named above.
     "overlay_follows_pointer": False,
-    # Short, normal and long on the indicator while a dictation is recorded.
+    # The text lengths and the formality on the indicator while a dictation is
+    # recorded. What is picked there goes into the profile.
     # Off, the indicator lets every click through to the window under it.
     "overlay_lengths": True,
     "keep_audio": False,
@@ -808,7 +809,11 @@ class Config:
     def save(self):
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         tmp = CONFIG_FILE.with_suffix(".json.tmp")
-        with open(tmp, "w", encoding="utf-8") as fh:
+        # The API keys are in it, so nobody else may read it for a moment
+        # either; the mode counts only for a file that is not there yet.
+        tmp.unlink(missing_ok=True)
+        with open(tmp, "w", encoding="utf-8",
+                  opener=lambda path, flags: os.open(path, flags, 0o600)) as fh:
             json.dump(self.data, fh, ensure_ascii=False, indent=2)
             # Pushed to the disk before the rename: swapping in a file that
             # still lives in the page cache turns a power cut into a settings
@@ -993,7 +998,7 @@ class Config:
                with cleanup switched off, the translate-only prompt
             2. the glossary, from the personal dictionary
             3. the profile's writing style (not with cleanup off: there is no
-               rewrite for it to shape; a length picked on the indicator for
+               rewrite for it to shape; what was picked on the indicator for
                this dictation still counts)
             4. the translation rule
             5. the timestamp and speaker rules, which only files and meetings
@@ -1036,7 +1041,7 @@ class Config:
                                                    overrides=not built_in)
         elif translate_only:
             prompt += profiles.style_section(
-                profiles.picked_length(profile), turkish)
+                profiles.picked_style(profile), turkish)
         if with_timestamps:
             prompt += TIMESTAMP_RULE_TR if turkish else TIMESTAMP_RULE_EN
         if with_speakers:

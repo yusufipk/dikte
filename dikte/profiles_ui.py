@@ -33,8 +33,7 @@ _OWNED = "dikte_editor"
 
 # What each preference value is called on screen.
 STYLE_LABELS = {
-    "formality": ("Formality", {"casual": "Casual", "neutral": "Neutral",
-                                "formal": "Formal"}),
+    "formality": ("Formality", profiles.FORMALITY_NAMES),
     "sentences": ("Sentence length", {"short": "Short", "long": "Longer"}),
     "punctuation": ("Punctuation", {"minimal": "Light",
                                     "expressive": "Expressive"}),
@@ -849,8 +848,8 @@ class ProfilesEditor(QWidget):
         link.setProperty("inline", True)
         link.setCursor(Qt.CursorShape.PointingHandCursor)
         link.setAutoDefault(False)
-        link.setToolTip(t("The length can also be picked on the indicator for a "
-                          "single dictation; the setting is in General."))
+        link.setToolTip(t("The length and the formality can also be picked on the "
+                          "indicator while speaking; the setting is in General."))
         holder = QWidget()
         row = widgets.FlowLayout(holder, spacing=12, centred=True)
         row.addWidget(box)
@@ -882,6 +881,22 @@ class ProfilesEditor(QWidget):
         return copy.deepcopy([self._default, self._named, self.use_style.isChecked(),
                 self.by_app.isChecked(), self.translation.isChecked(),
                 self.style_learning.isChecked(), self._override])
+
+    def adopt_picks(self, ident, style, saved, learning):
+        """Take over preferences picked on the indicator, which are in the
+        config already, so that saving something else does not put the old
+        ones back. `saved` is what values() said when the form was last saved,
+        brought along so that the picks are not taken for an edit, and
+        `learning` what the config said, whatever the box says by now."""
+        for default, named in ((self._default, self._named), saved[:2]):
+            for profile in ([item for item in named if item["id"] == ident] if ident
+                            else [default]):
+                profiles.put(profile, style, learning)
+        filling, self._filling = self._filling, True
+        for key, box in self.style_boxes.items():
+            box.setCurrentIndex(max(0, box.findData(self.current()["style"].get(key, ""))))
+        self._filling = filling
+        self._show_learned()
 
     def store(self, conf):
         # Only what differs: an Apply that touched no profile leaves them
@@ -1433,16 +1448,19 @@ class ProfilesEditor(QWidget):
         # is deleted first, and a lambda would reach into a deleted widget.
         QTimer.singleShot(0, self._instruction_from_start)
         self.target.setCurrentIndex(max(0, self.target.findData(profile["translate_to"])))
-        learned = style_summary(profile["learned"])
-        self.learned.setText(t("Learned from your examples: {preferences}",
-                               preferences=learned) if learned else "")
-        self.writing_form.setRowVisible(self.learned, bool(learned))
-        self.writing_form.setRowVisible(self.reset_learned, bool(learned))
+        self._show_learned()
         self.rename_button.setEnabled(named)
         self.remove_button.setEnabled(named)
         self._sync_use_button()
         self._open_options_if_needed(profile)
         self._filling = False
+
+    def _show_learned(self):
+        learned = style_summary(self.current()["learned"])
+        self.learned.setText(t("Learned from your examples: {preferences}",
+                               preferences=learned) if learned else "")
+        self.writing_form.setRowVisible(self.learned, bool(learned))
+        self.writing_form.setRowVisible(self.reset_learned, bool(learned))
 
     def _instruction_from_start(self):
         if not self.instruction.hasFocus():

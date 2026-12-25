@@ -1,5 +1,6 @@
-"""The text lengths on the recording indicator: what a click means for the one
-dictation being spoken, and that nothing about it can cost that dictation."""
+"""The text lengths and the formality on the recording indicator: what a click
+means for the dictation being spoken and the ones after it, and that nothing
+about it can cost that dictation."""
 
 import contextlib
 import io
@@ -10,8 +11,8 @@ from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PyQt6.QtGui import QHelpEvent, QMouseEvent
 from PyQt6.QtWidgets import QApplication
 
-from dikte import api, app, config as cfg, i18n, overlay, profiles, profiles_ui, theme, worker
-from tests.support import DikteTest
+from dikte import api, app, config as cfg, i18n, overlay, profiles, profiles_ui, settings_ui, theme, worker
+from tests.support import DikteTest, make_wav, speech
 from tests.test_worker import ChainBase
 
 # One application for the whole run; Qt allows no second one.
@@ -30,7 +31,8 @@ def click(widget, x, button=Qt.MouseButton.LeftButton, y=24):
 
 
 def click_length(widget, key):
-    box = next(box for name, _word, box in widget._length_boxes() if name == key)
+    boxes = widget._length_boxes() + widget._formality_boxes()
+    box = next(box for name, _word, box in boxes if name == key)
     click(widget, box.center().x())
 
 
@@ -48,6 +50,11 @@ class Choices(DikteTest):
         self.assertEqual(list(profiles.LENGTH_NAMES), list(profiles.LENGTHS))
         self.assertEqual(set(overlay.LENGTH_TIPS), set(profiles.LENGTHS))
         self.assertEqual(set(profiles.LENGTH_RESULTS), set(profiles.LENGTHS))
+        for names in (profiles.FORMALITY_NAMES, profiles.FORMALITY_RESULTS,
+                      overlay.FORMALITY_TIPS):
+            self.assertEqual(tuple(names), profiles.STYLE["formality"])
+        # The bar tells the two groups apart by the key alone.
+        self.assertFalse(set(profiles.FORMALITY_NAMES) & set(profiles.LENGTHS))
 
     def test_the_profile_editor_calls_them_the_same(self):
         labels = profiles_ui.STYLE_LABELS["brevity"][1]
@@ -67,6 +74,70 @@ class Choices(DikteTest):
                 (german, "short", "Translating into German, keeping it short…")):
             with self.subTest(line=line):
                 self.assertEqual(stage(profiles.with_length(choice, length)), line)
+
+    def test_the_progress_line_names_the_formality_too(self):
+        plain = self.choice()   # reading a config sets the language
+        self.addCleanup(i18n.set_language, i18n.language())
+        for language, length, formality, line in (
+                ("en", "", "formal", "Cleaning up, in a formal tone…"),
+                ("en", "short", "casual", "Cleaning up, keeping it short, in a casual tone…"),
+                ("en", "", "", "Cleaning up…"),
+                ("tr", "", "formal", "Resmi bir dille temizleniyor…"),
+                ("tr", "short", "neutral", "Kısaltılarak, nötr bir dille temizleniyor…")):
+            with self.subTest(line=line):
+                i18n.set_language(language)
+                choice = profiles.with_formality(profiles.with_length(plain, length), formality)
+                self.assertEqual(worker.Pipeline._cleanup_stage(choice), line)
+
+    def test_a_formality_replaces_the_profiles_and_nothing_else(self):
+        choice = self.choice(profile_default={
+            "style": {"brevity": "complete", "formality": "formal"}})
+        prompt = self.prompt(profiles.with_formality(choice, "casual"))
+        self.assertIn("relaxed, conversational register", prompt)
+        self.assertNotIn("formal register", prompt)
+        self.assertIn(COMPLETE, prompt)
+        # None is a pick too, and not the same as not picking.
+        off = profiles.with_formality(choice, "")
+        self.assertEqual((off.formality, off.style), ("", {"brevity": "complete"}))
+        self.assertEqual(profiles.formality_of(choice), "formal")
+        self.assertEqual(profiles.formality_of(off), "")
+        for broken in (None, "rude", ["formal"], 3):
+            with self.subTest(formality=broken):
+                self.assertIs(profiles.with_formality(choice, broken), choice)
+
+    def test_translating_without_cleanup_follows_a_picked_formality(self):
+        choice = self.choice(cleanup_enabled=False, profile_default={
+            "style": {"brevity": "complete", "formality": "formal"}, "translate_to": "de"})
+        self.assertEqual(profiles.formality_of(choice, tidying=False), "")
+        self.assertEqual(self.prompt(profiles.with_formality(choice, "")), self.prompt(choice))
+        prompt = self.prompt(profiles.with_formality(choice, "casual"))
+        self.assertIn("relaxed, conversational register", prompt)
+        self.assertNotIn(COMPLETE, prompt)
+
+    def test_a_pick_is_written_into_its_own_profile(self):
+        conf = self.config(profile_default={"style": {"sentences": "short"}}, profiles=[
+            {"id": "aa", "name": "Chat", "apps": ["slack"], "style": {"brevity": "complete"}},
+            {"name": "Older"}])
+        older = profiles.by_name(conf, "Older")["id"]   # stored before there were ids
+        for ident, style in (("", {"brevity": "concise"}), ("aa", {"brevity": ""}),
+                             (older, {"formality": "formal"})):
+            self.assertTrue(profiles.keep(conf, ident, style))
+            self.assertFalse(profiles.keep(conf, ident, style))   # as it already is
+        self.assertFalse(profiles.keep(conf, "gone", {"brevity": "concise"}))
+        self.assertEqual(profiles.default_profile(conf)["style"],
+                         {"sentences": "short", "brevity": "concise"})
+        chat, old = profiles.named_profiles(conf)
+        self.assertEqual((chat["style"], chat["apps"]), ({}, ["slack"]))
+        self.assertEqual((old["style"], old["id"]), ({"formality": "formal"}, older))
+
+    def test_no_preference_wins_over_a_learned_one(self):
+        learned = {"brevity": "concise", "sentences": "short"}
+        for learning, left in ((True, {"sentences": "short"}), (False, learned)):
+            with self.subTest(learning=learning):
+                conf = self.config(style_learning=learning, profile_default={"learned": learned})
+                profiles.keep(conf, "", {"brevity": ""})
+                self.assertEqual(profiles.length_of(profiles.choose(conf)), "normal")
+                self.assertEqual(profiles.default_profile(conf)["learned"], left)
 
     def test_the_progress_line_is_one_sentence_in_turkish(self):
         stage = worker.Pipeline._cleanup_stage
@@ -143,9 +214,22 @@ class Row(ChainBase):
         self.assertEqual(row["length"], "short")
         self.assertEqual(profiles.again(self.conf, row).style, {"brevity": "concise"})
 
+    def test_a_retry_has_the_formality_picked_for_it(self):
+        self.conf["profile_default"] = {"style": {"formality": "formal"}}
+        for picked, style in (("casual", {"formality": "casual"}), ("", {})):
+            with self.subTest(picked=picked):
+                # A failed run takes the recording it was given with it.
+                self.wav = make_wav(self.path("clip.wav"), speech(2.0))
+                choice = profiles.with_formality(profiles.choose(self.conf), picked)
+                self.run_chain(profile=choice, transcribe_error=api.ApiError("bad key"))
+                row = cfg.read_history()[-1]
+                self.assertEqual(row["formality"], picked)
+                self.assertEqual(profiles.again(self.conf, row).style, style)
+
     def test_a_row_without_a_pick_is_the_row_it_always_was(self):
         self.run_chain(profile=profiles.choose(self.conf))
         self.assertNotIn("length", cfg.read_history()[0])
+        self.assertNotIn("formality", cfg.read_history()[0])
 
 
 class Bar(DikteTest):
@@ -158,8 +242,9 @@ class Bar(DikteTest):
         screen.name.return_value = "sample"
         screen.availableGeometry.return_value = self.area
         self.enterContext(mock.patch.object(widget, "_screen", return_value=screen))
-        self.picked = []
+        self.picked, self.toned = [], []
         widget.length_picked.connect(self.picked.append)
+        widget.formality_picked.connect(self.toned.append)
         widget.offer_lengths(length)
         return widget
 
@@ -218,12 +303,96 @@ class Bar(DikteTest):
         # The whole height of the bar counts, not only the control drawn in it.
         click(widget, long, y=2)
         self.assertEqual(self.picked, ["long"])
-        # So does the end of the bar, where a pointer aimed at the last word
-        # overshoots, and the gap before the first one.
+        # So does the gap before the first one, and the half of the gap before
+        # the formality that is nearer.
         click_length(widget, "normal")
-        click(widget, widget.width() - 1)
+        click(widget, widget._length_boxes()[-1][2].right() + overlay.STYLE_GAP / 2 - 1)
         click(widget, widget._length_boxes()[0][2].left() - 3)
         self.assertEqual(self.picked, ["long", "normal", "long", "short"])
+        self.assertEqual(self.toned, [])
+        # And the end of the bar, where a pointer aimed at the last word
+        # overshoots.
+        click(widget, widget._formality_boxes()[0][2].left() - overlay.STYLE_GAP / 2 + 1)
+        click(widget, widget.width() - 1)
+        self.assertEqual(self.toned, ["casual", "formal"])
+        # Which picks and never takes away: only the marked word itself does.
+        self.ask_tip(widget, widget.width() - 2)
+        self.assertEqual(widget._tip.text(), overlay.FORMALITY_TIPS["formal"])
+        click(widget, widget.width() - 1)
+        self.assertEqual((self.toned, widget.formality), (["casual", "formal"], "formal"))
+
+    def test_the_formality_is_one_of_three_or_none(self):
+        widget = self.bar("normal")
+        widget.show_recording()
+        self.assertEqual(widget.accessibleDescription(), "Text length: Normal")
+        for key, marked in (("casual", "casual"), ("formal", "formal"), ("formal", ""),
+                            ("neutral", "neutral")):
+            click_length(widget, key)
+            self.assertEqual((widget.formality, widget.length), (marked, "normal"))
+            widget.grab()
+        self.assertEqual((self.toned, self.picked), (["casual", "formal", "", "neutral"], []))
+        self.assertEqual(widget.accessibleDescription(),
+                         "Text length: Normal, Formality: Neutral")
+        self.assertEqual(widget.state, "recording")
+
+    def test_a_long_progress_line_stays_on_the_screen(self):
+        line = "Translating into Portuguese, keeping a normal length, in a neutral tone…"
+        for width in (1920, 540):
+            with self.subTest(width=width):
+                widget = self.bar(None, width=width)
+                widget.show_busy(line)
+                self.assertTrue(self.area.contains(widget.geometry()))
+                self.assertLessEqual(widget.width(), overlay.BUSY_WIDTH)
+        widget.show_done(line)
+        self.assertLessEqual(widget.width(), overlay.MAX_WIDTH)
+
+    def test_a_formality_clicked_off_looks_off_under_the_pointer(self):
+        def word(widget):
+            box = widget._formality_boxes()[1][2].toRect()
+            return widget.grab(box).toImage()
+
+        widget = self.bar("normal")
+        widget.show_recording()
+        widget._anim.stop()
+        plain = word(widget)
+        widget._hover("neutral")
+        lit = word(widget)
+        self.assertNotEqual(lit, plain)
+        click_length(widget, "neutral")
+        click_length(widget, "neutral")
+        self.assertEqual(word(widget), plain)
+        # The pointer coming back to it lights it as any other.
+        widget._hover("formal")
+        widget._hover("neutral")
+        self.assertEqual(word(widget), lit)
+
+    def test_a_double_click_does_not_take_it_off_again(self):
+        def twice(key):
+            click_length(widget, key)
+            boxes = widget._length_boxes() + widget._formality_boxes()
+            point = next(box for name, _word, box in boxes if name == key).center()
+            widget.mouseDoubleClickEvent(QMouseEvent(
+                QEvent.Type.MouseButtonDblClick, point, point, Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+        widget = self.bar("normal")
+        widget.show_recording()
+        twice("formal")
+        twice("short")
+        self.assertEqual((self.toned, self.picked), (["formal"], ["short"]))
+
+    def test_without_room_for_it_the_formality_stays_away(self):
+        widget = self.bar(width=340)
+        widget.show_recording()
+        self.assertEqual(widget._formality_boxes(), [])
+        click(widget, widget.width() - 1)
+        self.assertEqual((self.picked, self.toned), (["long"], []))
+        narrow = widget.width()
+        # And is there once the bar moves to a screen that has the room.
+        widget._screen().availableGeometry.return_value = QRect(100, 50, 1920, 1080)
+        widget._reposition()
+        self.assertGreater(widget.width(), narrow)
+        self.assertEqual(len(widget._formality_boxes()), 3)
+        self.assertGreater(widget.width(), widget._formality_boxes()[-1][2].right())
 
     def test_a_pause_keeps_them(self):
         widget = self.bar()
@@ -461,6 +630,12 @@ class Bar(DikteTest):
                 widget.offer_lengths("normal", tidied=False)
                 self.ask_tip(widget, box.center().x())
                 self.assertEqual(widget._tip.text(), overlay.PLAIN_NORMAL_TIP)
+        for key, _word, box in widget._formality_boxes():
+            self.ask_tip(widget, box.center().x())
+            self.assertEqual(widget._tip.text(), overlay.FORMALITY_TIPS[key])
+            click_length(widget, key)
+            self.ask_tip(widget, box.center().x())
+            self.assertEqual(widget._tip.text(), overlay.FORMALITY_OFF_TIP)
         self.ask_tip(widget, 26)   # the red dot has nothing to say
         self.assertFalse(widget._tip.isVisible())
 
@@ -551,7 +726,7 @@ class Bar(DikteTest):
         for corner in ("top-left", "top-right", "bottom-left", "bottom-right"):
             widget = self.bar(corner=corner)
             widget.show_recording()
-            for key, _word, box in widget._length_boxes():
+            for key, _word, box in widget._length_boxes() + widget._formality_boxes():
                 with self.subTest(corner=corner, key=key):
                     self.ask_tip(widget, box.center().x())
                     tip = widget._tip
@@ -594,7 +769,8 @@ class Bar(DikteTest):
             self.assertEqual(widget._opening_line(), i18n.t("Mic opening…"))
             widget.push_level(0.5)
             self.assertEqual(widget.geometry(), before)
-            self.assertLessEqual(widget.width(), overlay.MAX_WIDTH)
+            self.assertLessEqual(widget.width() - widget._formality_width(),
+                                 overlay.MAX_WIDTH)
 
     def test_every_corner_and_a_narrow_screen_keep_it_on_the_screen(self):
         i18n.set_language("tr")
@@ -699,6 +875,8 @@ class Recording(DikteTest):
         self.addCleanup(target.overlay.deleteLater)
         self.addCleanup(target.overlay.close)
         target.overlay.length_picked.connect(target._on_length_picked)
+        target.overlay.formality_picked.connect(target._on_formality_picked)
+        target.settings_window = None
         return target
 
     def job(self, target):
@@ -729,7 +907,6 @@ class Recording(DikteTest):
         for name, end in ends.items():
             with self.subTest(end=name):
                 target = self.dikte(profile_default={"style": {"brevity": "complete"}})
-                saved = dict(target.conf["profile_default"])
                 target.start()
                 self.assertEqual(target.overlay.length, "long")
                 click_length(target.overlay, "short")
@@ -738,11 +915,62 @@ class Recording(DikteTest):
                 end(target)
                 choice = self.job(target)
                 self.assertEqual((choice.length, choice.style), ("short", {"brevity": "concise"}))
-                # For this dictation alone: the profile and the next one keep
-                # what they had.
-                self.assertEqual(target.conf["profile_default"], saved)
+                # And the next one starts from it.
                 target.start()
-                self.assertEqual(target.overlay.length, "long")
+                self.assertEqual(target.overlay.length, "short")
+
+    def test_a_pick_is_there_again_next_time(self):
+        target = self.dikte()
+        target.start()
+        for key in ("short", "formal"):
+            click_length(target.overlay, key)
+        target.stop()
+        choice = self.job(target)
+        self.assertEqual(choice.style, {"brevity": "concise", "formality": "formal"})
+        # In the file, for a Dikte that is started again.
+        stored = cfg.Config()
+        self.assertEqual(profiles.choose(stored).style, choice.style)
+        target.start()
+        self.assertEqual((target.overlay.length, target.overlay.formality), ("short", "formal"))
+        # A mark that nobody touched is no pick of this dictation.
+        self.assertEqual(target.profile_before.peek().formality, None)
+        click_length(target.overlay, "normal")
+        click_length(target.overlay, "formal")   # off again
+        self.assertEqual(profiles.choose(cfg.Config()).style, {})
+
+    def test_each_profile_remembers_its_own(self):
+        target = self.dikte(profiles=[{"id": "aa", "name": "Chat"}, {"id": "bb", "name": "Mail"}],
+                            profile_override="Mail")
+        target.start()
+        click_length(target.overlay, "formal")
+        chat, mail = profiles.named_profiles(target.conf)
+        self.assertEqual((chat["style"], mail["style"]), ({}, {"formality": "formal"}))
+        self.assertEqual(profiles.default_profile(target.conf)["style"], {})
+
+    def test_where_the_style_is_not_applied_a_pick_changes_no_profile(self):
+        german = {"translate_to": "de"}
+        for values in ({"profile_style": False},
+                       {"cleanup_enabled": False, "profile_default": german}):
+            with self.subTest(values=values):
+                target = self.dikte(**values)
+                before = dict(target.conf.data)
+                target.start()
+                click_length(target.overlay, "short")
+                click_length(target.overlay, "formal")
+                self.assertEqual(target.conf.data, before)
+                target.stop()
+                self.assertEqual(self.job(target).style,
+                                 {"brevity": "concise", "formality": "formal"})
+
+    def test_a_pick_that_cannot_be_saved_still_counts_for_this_one(self):
+        target = self.dikte()
+        target.start()
+        with mock.patch.object(target.conf, "save", side_effect=OSError("full")), \
+                contextlib.redirect_stderr(io.StringIO()):
+            click_length(target.overlay, "short")
+        self.assertEqual(target.state, app.RECORDING)
+        target.stop()
+        self.assertEqual(self.job(target).length, "short")
 
     def test_the_indicator_is_told_the_line_a_pick_leads_to(self):
         target = self.dikte()
@@ -757,11 +985,11 @@ class Recording(DikteTest):
         # And never at the cost of the recording.
         target = self.dikte()
         target.start()
-        click_length(target.overlay, "short")
+        click_length(target.overlay, "long")
         with mock.patch.object(target.overlay, "expect", side_effect=ValueError("no")), \
                 contextlib.redirect_stderr(io.StringIO()):
             target.stop()
-        self.assertEqual(self.job(target).length, "short")
+        self.assertEqual(self.job(target).length, "long")
 
     def test_untouched_the_job_is_the_job_it_always_was(self):
         target = self.dikte()
@@ -834,6 +1062,90 @@ class Recording(DikteTest):
                 target.stop()
                 choice = self.job(target)
                 self.assertEqual((choice.name, choice.length), ("Chat", picked))
+                # Kept in the profile it turned out to be, and in no other.
+                self.assertEqual(profiles.named_profiles(target.conf)[0]["style"],
+                                 {"brevity": "complete" if picked else "concise"})
+                self.assertEqual(profiles.default_profile(target.conf)["style"], {})
+
+    def slow(self, gate, **chat):
+        """A dictation under a profile that is not found out before `gate`."""
+        self.addCleanup(gate.set)
+        target = self.dikte(profiles=[{"id": "aa", "name": "Chat", "apps": ["slack"], **chat}])
+        self.enterContext(mock.patch.object(
+            app.frontapp, "program_name", side_effect=lambda _f: gate.wait(5) and "slack"))
+        target.start()
+        return target
+
+    def test_a_pick_is_kept_though_the_recording_ended_before_the_profile_was_known(self):
+        gate = threading.Event()
+        target = self.slow(gate)
+        click_length(target.overlay, "short")
+        target.stop()
+        later = []
+        with mock.patch.object(app.QTimer, "singleShot",
+                               side_effect=lambda _ms, fn: later.append(fn)):
+            target._on_recorded("speech.wav", 5.0, [])
+            later.pop()()   # still not known
+            lookup = target.pipeline.run.call_args.kwargs["profile"]
+            gate.set()
+            lookup._thread.join(5)
+            later.pop()()
+        self.assertEqual(later, [])
+        self.assertEqual(profiles.named_profiles(cfg.Config())[0]["style"], {"brevity": "concise"})
+
+    def test_a_pick_kept_late_does_not_replace_a_newer_one(self):
+        gate = threading.Event()
+        target = self.slow(gate)
+        click_length(target.overlay, "short")
+        target.stop()
+        later = []
+        with mock.patch.object(app.QTimer, "singleShot",
+                               side_effect=lambda _ms, fn: later.append(fn)):
+            target._on_recorded("speech.wav", 5.0, [])
+            first = target.pipeline.run.call_args.kwargs["profile"]
+            gate.set()
+            first._thread.join(5)
+            target.start()
+            target.profile_before._thread.join(5)
+            target._tick()
+            click_length(target.overlay, "long")
+            later.pop()()
+        self.assertEqual(profiles.named_profiles(target.conf)[0]["style"], {"brevity": "complete"})
+
+    def test_a_click_taken_back_before_the_profile_is_known_is_no_pick(self):
+        gate = threading.Event()
+        target = self.slow(gate, style={"formality": "casual"})
+        click_length(target.overlay, "formal")
+        click_length(target.overlay, "formal")
+        gate.set()
+        target.profile_before._thread.join(5)
+        target._tick()
+        self.assertEqual(target.overlay.formality, "casual")
+        self.assertEqual(profiles.named_profiles(target.conf)[0]["style"], {"formality": "casual"})
+        target.stop()
+        self.assertEqual(self.job(target).style, {"formality": "casual"})
+
+    def test_a_click_writes_only_what_it_picked(self):
+        target = self.dikte()
+        target.start()
+        click_length(target.overlay, "formal")
+        target.conf["profile_default"] = {"style": {"formality": "casual"}}   # in Settings
+        click_length(target.overlay, "short")
+        self.assertEqual(profiles.default_profile(target.conf)["style"],
+                         {"formality": "casual", "brevity": "concise"})
+
+    def test_an_open_settings_window_hears_of_a_pick(self):
+        target = self.dikte()
+        target.settings_window = mock.Mock(spec=settings_ui.SettingsWindow)
+        target.start()
+        click_length(target.overlay, "short")
+        target.settings_window.adopt_picks.assert_called_once_with("", {"brevity": "concise"})
+        self.assertEqual(profiles.default_profile(cfg.Config())["style"], {"brevity": "concise"})
+        # It has to, even when the file could not be written: the config has it.
+        with mock.patch.object(target.conf, "save", side_effect=OSError("full")), \
+                contextlib.redirect_stderr(io.StringIO()):
+            click_length(target.overlay, "formal")
+        target.settings_window.adopt_picks.assert_called_with("", {"formality": "formal"})
 
     def test_trouble_with_the_lengths_never_costs_the_recording(self):
         target = self.dikte()
@@ -846,6 +1158,7 @@ class Recording(DikteTest):
         self.assertIsNotNone(self.job(target))
         # A click arriving after the hand-over has nothing left to change.
         target._on_length_picked("short")
+        target._on_formality_picked("formal")
 
 
 if __name__ == "__main__":

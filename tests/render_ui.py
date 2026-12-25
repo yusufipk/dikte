@@ -30,7 +30,7 @@ CASES = (
     ("settings-general", 720, 760),
     ("settings-api", 720, 760), ("settings-assistant", 720, 760),
     ("settings-shortcuts", 720, 640), ("overlay", 220, 48),
-    # The text lengths on the indicator: as each one, before the profile is
+    # The text lengths and the formality on the indicator: as each one, before the profile is
     # known, under the pointer, paused, opening, squeezed on a narrow screen,
     # just stopped, halfway through drawing in to its right corner, and gone
     # again while the text is being worked on. The tooltip of the first length
@@ -42,6 +42,9 @@ CASES = (
     ("overlay-stopped", 0, 0), ("overlay-cleaning", 0, 0), ("overlay-tooltip", 0, 0),
     ("overlay-tooltip-top", 0, 0),
     ("overlay-shrinking", 0, 0), ("overlay-english", 0, 0),
+    # With a formality marked, and the tooltip of the marked one.
+    ("overlay-formal", 0, 0), ("overlay-formal-paused", 0, 0),
+    ("overlay-casual-english", 0, 0), ("overlay-tooltip-formal", 0, 0),
     ("settings-general-lengths", 720, 760), ("settings-general-lengths-wide", 1500, 1000),
     ("settings-general-lengths-unused", 720, 760),
     ("settings-general-lengths-unused-wide", 1500, 1000), ("settings-profiles", 720, 760),
@@ -100,7 +103,9 @@ def show_lengths(indicator, case, conf):
     indicator.corner = {"overlay-shrinking": "bottom-right",
                         "overlay-tooltip-top": "top-right"}.get(case, "bottom-left")
     indicator.offer_lengths({"overlay-short": "short", "overlay-long": "long",
-                             "overlay-unknown": ""}.get(case, "normal"))
+                             "overlay-unknown": ""}.get(case, "normal"),
+                            formality="formal" if "formal" in case else
+                            "casual" if "casual" in case else "")
     with sample_screen(indicator, 320 if case == "overlay-narrow" else 1920):
         indicator.show_recording()
         indicator._anim.stop()
@@ -110,7 +115,7 @@ def show_lengths(indicator, case, conf):
             indicator.push_level(0.2)
         indicator.set_seconds(12)
         indicator.levels = [0.15, 0.3, 0.7, 0.4] * (overlay.BARS // 4) + [0.2] * (overlay.BARS % 4)
-        indicator.set_paused(case == "overlay-paused")
+        indicator.set_paused(case.endswith("-paused"))
         if case == "overlay-hover":
             indicator._hover("long")
         if case in ("overlay-stopped", "overlay-shrinking", "overlay-busy", "overlay-cleaning"):
@@ -136,9 +141,9 @@ def show_lengths(indicator, case, conf):
 
 
 def with_tooltip(indicator, index):
-    """The bar and the tooltip of one length, a window of its own, together as
+    """The bar and the tooltip of one choice, a window of its own, together as
     they lie on the screen."""
-    key, _word, box = indicator._length_boxes()[index]
+    key, _word, box = (indicator._length_boxes() + indicator._formality_boxes())[index]
     point = QPoint(round(box.center().x()), 24)
     indicator._hover(key)
     with sample_screen(indicator, 1920):
@@ -200,7 +205,7 @@ def capture_theme(name, output):
         harness.addCleanup(indicator.close)
         images = []
         for case, width, height in CASES:
-            i18n.set_language("en" if case == "overlay-english" else "tr")
+            i18n.set_language("en" if case.endswith("-english") else "tr")
             if case.startswith("settings-general-lengths"):
                 settings.show_page("general")
                 settings.overlay_lengths.setChecked(True)
@@ -231,7 +236,7 @@ def capture_theme(name, output):
                 width, height = indicator.width(), indicator.height()
             elif case.startswith("overlay-"):
                 show_lengths(indicator, case, conf)
-                widget = (with_tooltip(indicator, -1 if case.endswith("top") else 0)
+                widget = (with_tooltip(indicator, -1 if case.endswith(("top", "formal")) else 0)
                           if "tooltip" in case else indicator)
                 width, height = widget.width(), widget.height()
             else:
