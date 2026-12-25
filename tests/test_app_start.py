@@ -238,6 +238,17 @@ class Discarded(unittest.TestCase):
         self.target.restore_discarded()
         self.target._on_recorded.assert_not_called()
 
+    def test_one_that_no_sound_came_into_is_gone(self):
+        self.target.recorder.cancel.return_value = (b"", 0.0, [])
+        self.cancel(90)
+        self.assertFalse(self.target.discarded())
+
+    def test_a_microphone_that_does_not_open_leaves_it_to_be_taken_back(self):
+        self.cancel(90)
+        self.target.recorder.active = False
+        self.target._begin_recording(app.DICTATION)
+        self.assertTrue(self.target.discarded())
+
     def test_it_is_forgotten_after_a_while_and_by_the_next_recording(self):
         self.cancel(90)
         ms, forget = self.later[-1]
@@ -313,6 +324,19 @@ class StopTranscribing(unittest.TestCase):
         self.assertEqual(self.target.state, app.BUSY)
         self.assertNotIn(app.DICTATION, self.target.home_messages)
 
+    def test_the_run_before_it_does_not_end_the_stopping(self):
+        self.target._transcripts_pending = 2
+        self.target._queued_retries.append(False)
+        self.target.conf, self.target._last_paste = {"auto_paste": True}, True
+        self.target.stop_transcription()
+        # Its result was already on the way when the stop was pressed.
+        self.target._on_finished("one", "One.", "", "en")
+        self.assertTrue(self.target.stopping)
+        self.target._on_stage("Cleaning up…")
+        self.assertEqual(self.target.home_messages["dictation_stage"], "Stopping…")
+        self.target._on_dictation_stopped()
+        self.assertFalse(self.target.stopping)
+
     def test_a_recording_is_not_a_transcription(self):
         self.target.state = app.RECORDING
         self.target.stop_transcription()
@@ -323,12 +347,30 @@ class StoppedMinutes(unittest.TestCase):
     def test_the_page_is_free_again_and_whoever_waits_is_told(self):
         target = app.Dikte.__new__(app.Dikte)
         target.meeting_state, target.meeting_message = app.M_WORKING, "Writing the minutes…"
+        target.meeting_base = "20260801-100000"
         target._refresh_tray, answers = mock.Mock(), []
         target._waiters = {app.MEETING: [answers.append]}
         target._on_meeting_stopped("20260801-100000")
         self.assertEqual((target.meeting_state, target.meeting_message), (app.M_IDLE, ""))
-        self.assertEqual(answers, [
-            {"ok": False, "base": "20260801-100000", "error": "stopped"}])
+        self.assertEqual(answers, [{"ok": False, "cancelled": True,
+                                    "base": "20260801-100000", "error": "stopped"}])
+        self.assertEqual(target.home_messages[app.MEETING], "Stopped.")   # no failure
+
+    def test_an_older_meetings_minutes_leave_the_one_being_recorded_alone(self):
+        for state in (app.M_RECORDING, app.M_WORKING):
+            for end in (lambda t: t._on_meeting_stopped("20260731-090000"),
+                        lambda t: t._on_meeting_finished("20260731-090000", "Planning"),
+                        lambda t: t._on_meeting_failed("20260731-090000", "no credit")):
+                target = app.Dikte.__new__(app.Dikte)
+                target.meeting_state, target.meeting_base = state, "20260801-100000"
+                target.home_messages, answers = {app.MEETING: ""}, []
+                target._waiters = {app.MEETING: [answers.append]}
+                for name in ("_refresh_tray", "overlay", "tray", "home_window"):
+                    setattr(target, name, mock.Mock())
+                end(target)
+                self.assertEqual(target.meeting_state, state)
+                self.assertEqual((answers, target.home_messages), ([], {app.MEETING: ""}))
+                target.home_window.refresh_results.assert_called_once_with()
 
 
 class StartOver(unittest.TestCase):

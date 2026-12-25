@@ -954,10 +954,12 @@ class Setup(HomeFixture):
             self.assertFalse(dialog.test.isHidden())
             self.assertTrue(dialog.get_key.isHidden())
             dialog.key.clear()
+            self.assertFalse(dialog.go.isEnabled())
             with mock.patch.object(dialog, "_environment_key", return_value="sk-env"):
                 dialog._sync()
             self.assertFalse(dialog.test.isHidden())
             self.assertTrue(dialog.test.isEnabled())
+            self.assertTrue(dialog.go.isEnabled())
 
     def test_a_key_that_cleans_up_too_turns_cleanup_on_with_it(self):
         from dikte import setup_ui

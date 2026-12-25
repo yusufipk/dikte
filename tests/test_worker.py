@@ -1228,6 +1228,32 @@ class Abandoned(ChainBase):
             self.finish()
         self.assert_kept()
 
+    def test_a_silent_one_is_not_transcribed_after_the_stop(self):
+        def level(_rms):
+            if self.pipeline._active is not None:   # asked once before it runs, too
+                self.assertTrue(self.pipeline.abandon())
+                self.assertFalse(self.pipeline.abandon())   # once is enough
+            return -70.0
+        with mock.patch.object(self.pipeline, "_silence", side_effect=level), \
+                mock.patch.object(api, "transcribe") as asked:
+            self.run_one()
+            self.finish()
+        asked.assert_not_called()
+        self.assert_kept()
+
+    def test_no_cleanup_is_started_after_the_stop(self):
+        self.conf["cleanup_enabled"] = True
+
+        def heard(*_args, **_kwargs):
+            self.pipeline.abandon()
+            return "hello"
+        with mock.patch.object(api, "transcribe", side_effect=heard), \
+                mock.patch.object(worker.cleanup, "run") as cleaned:
+            self.run_one()
+            self.finish()
+        cleaned.assert_not_called()
+        self.assert_kept()
+
     def test_a_cleanup_that_comes_late_goes_nowhere(self):
         self.conf["cleanup_enabled"] = True
         with mock.patch.object(api, "transcribe", return_value="hello"), \

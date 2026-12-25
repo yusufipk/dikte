@@ -7,9 +7,12 @@ after the transcription and must not pay for it twice.
 """
 
 import contextlib
+import io
 import unittest
 import wave
 from unittest import mock
+
+from PyQt6.QtCore import Qt
 
 from dikte import api
 from dikte import cleanup
@@ -375,10 +378,28 @@ class Pipeline(DikteTest):
         self.assertEqual(cfg.read_meetings()[0]["status"], "done")
 
     def test_a_stopped_second_try_is_no_longer_a_failure(self):
+        self.conf["meeting_cleanup"] = False
         self.run_pipeline(cleanup_fails=True)
         self.assertEqual(cfg.read_meetings()[0]["status"], "failed")
-        self.stop_during("sound")
+        # From the transcript the first try wrote, not from the sound again.
+        self.assertEqual(self.stop_during("minutes"), [self.base])
+        self.assertEqual(cfg.read_meetings()[0]["status"], "transcribed")
+
+    def test_a_surprise_after_the_stop_is_no_failure(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.stop_during("sound", answer=ValueError("cut short")),
+                             [self.base])
         self.assertEqual(cfg.read_meetings()[0]["status"], "recorded")
+
+    def test_nothing_runs_any_more_when_it_says_how_it_went(self):
+        worker, seen = meeting.MeetingPipeline(self.conf), []
+        worker.finished.connect(lambda *_: seen.append((worker.busy, worker.running_base)),
+                                Qt.ConnectionType.DirectConnection)
+        with mock.patch.object(api, "transcribe_segments", return_value=[(0.0, 1.0, "hello")]), \
+                mock.patch.object(api, "cleanup", return_value="# Kickoff"):
+            self.assertTrue(worker.run(cfg.read_meetings()[0]))
+            worker.wait(10)
+        self.assertEqual(seen, [(False, "")])
 
     def test_minutes_already_being_written_are_not_stopped(self):
         worker = meeting.MeetingPipeline(self.conf)

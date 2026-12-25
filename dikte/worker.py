@@ -243,7 +243,7 @@ class Pipeline(QObject):
         is already on its way out."""
         with self._jobs_lock:
             run = self._active
-            if run is None or run.delivered:
+            if run is None or run.delivered or run.abandoned:
                 return False
             run.abandoned = True
         run.waits.set()
@@ -431,6 +431,10 @@ class Pipeline(QObject):
         run = self._active or _Run(wav_path)
 
         if retry is not None and not is_kept_recording(wav_path):
+            if not self._deliver(run):
+                self.stopped_row = None
+                self.cancelled.emit()
+                return
             self.failed.emit(t("The recording is no longer there: {path}",
                                path=wav_path))
             return
@@ -440,7 +444,10 @@ class Pipeline(QObject):
         # its recording passed this check the first time.
         if retry is None:
             level = self._silence(rms_values)
-            if level is not None and self._deliver(run):
+            if level is not None:
+                if not self._deliver(run):
+                    self._stopped(wav_path, duration, ask, retry, profile)
+                    return
                 self._discard(wav_path)
                 self.failed.emit(t("No speech detected ({level} dB)",
                                    level=round(level)))
@@ -534,6 +541,8 @@ class Pipeline(QObject):
             # a second or two lighter.
             if (conf["assistant_cleanup"] if ask
                     else conf["cleanup_enabled"] or translating):
+                # A model or a program that is not started need not be stopped.
+                run.aborter.check()
                 stage = self._cleanup_stage(profile)
                 self.stage.emit(stage)
                 cleaned = True

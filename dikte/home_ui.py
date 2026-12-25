@@ -2068,7 +2068,8 @@ class HomeWindow(QWidget):
             title += "  " + widgets.clock(seconds)
         elif busy:
             # Its seconds are in the button's place (CaptureButton).
-            title = words = messages.get("dictation_stage") or t("Transcribing…")
+            title = words = (t("Stopping…") if getattr(app, "stopping", False) is True
+                             else messages.get("dictation_stage") or t("Transcribing…"))
         self.capture_status.setText(title)
         self._warn(self.capture_status, recording and deaf)
         self._announce(self.capture_status, words)

@@ -77,10 +77,12 @@ class MeetingPipeline(QObject):
         self._lock = threading.Lock()
         self._abort = api.Aborter()
         self._written = False
+        # Set as a run says how it went, which its thread outlives by a moment.
+        self._over = False
 
     @property
     def busy(self):
-        return self._thread is not None and self._thread.is_alive()
+        return not self._over and self._thread is not None and self._thread.is_alive()
 
     @property
     def running_base(self):
@@ -93,6 +95,7 @@ class MeetingPipeline(QObject):
         self._stop.clear()
         self._abort = api.Aborter()      # the last one is spent
         self._written = False
+        self._over = False
         self._base = entry.get("base", "")
         self._thread = threading.Thread(target=self._work, args=(dict(entry),),
                                         daemon=True)
@@ -141,6 +144,7 @@ class MeetingPipeline(QObject):
         doc_path, wav_path = cfg.meeting_paths(base)
         workdir = None
         kept = False        # whether the transcript is on disk
+        outcome = ()        # the signal to send once the run has let go
         try:
             transcript = self._stored_transcript(entry, doc_path)
             kept = bool(transcript)
@@ -176,38 +180,47 @@ class MeetingPipeline(QObject):
             cfg.update_meeting(base, status="done", error="", title=title,
                                model=model)
             self._discard_audio(wav_path)
-            self.finished.emit(base, title)
+            outcome = (self.finished, base, title)
 
         except (Cancelled, api.Aborted):
-            self._give_up(base, kept)
+            outcome = self._give_up(base, kept)
         except (api.ApiError, OSError, subprocess.SubprocessError, wave.Error) as exc:
             if self._stop.is_set():
                 # What could not be cut off failed after all.
-                self._give_up(base, kept)
-                return
-            # The audio stays put no matter what the keep setting says: it is the
-            # only copy of the meeting, and the run can be tried again from it.
-            cfg.update_meeting(base, status="failed", error=str(exc))
-            self.failed.emit(base, str(exc))
+                outcome = self._give_up(base, kept)
+            else:
+                # The audio stays put no matter what the keep setting says: it is
+                # the only copy of the meeting, and the run can be tried again
+                # from it.
+                cfg.update_meeting(base, status="failed", error=str(exc))
+                outcome = (self.failed, base, str(exc))
         except Exception as exc:
             traceback.print_exc()
-            message = t("Unexpected error: {error}", error=exc)
-            cfg.update_meeting(base, status="failed", error=message)
-            self.failed.emit(base, message)
+            if self._stop.is_set() and not self._written:
+                outcome = self._give_up(base, kept)
+            else:
+                message = t("Unexpected error: {error}", error=exc)
+                cfg.update_meeting(base, status="failed", error=message)
+                outcome = (self.failed, base, message)
         finally:
             if workdir:
                 shutil.rmtree(workdir, ignore_errors=True)
+            self._over = True
+            if outcome:
+                outcome[0].emit(*outcome[1:])
 
     def _give_up(self, base, kept):
         """The end of a run that was stopped: no failure, whatever an earlier
         try was. The row offers to write the minutes, from the transcript
         where there is one."""
         cfg.update_meeting(base, status="transcribed" if kept else "recorded", error="")
-        self.stopped.emit(base)
+        return (self.stopped, base)
 
     def _stored_transcript(self, entry, doc_path):
-        """The transcript an earlier run already paid for, or ''."""
-        if entry.get("status") not in ("transcribed", "done"):
+        """The transcript an earlier run already paid for, or ''. A run that
+        failed after it was written has it too; one that failed before it has
+        no document."""
+        if entry.get("status") not in ("transcribed", "done", "failed"):
             return ""
         try:
             return read_transcript(doc_path.read_text(encoding="utf-8"))

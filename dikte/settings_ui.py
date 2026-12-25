@@ -5393,14 +5393,19 @@ class SettingsWindow(QDialog):
             return
         self.file_path = path
         self.file_label.setText(os.path.basename(path))
-        self.file_drop.set_length()
-        if os.path.isfile(path):
-            threading.Thread(target=self._measure_file, args=(path,), daemon=True).start()
+        self.measure_file()
         if path != self.file_result_source or self.file_failure:
             self._file_say("")
         self._sync_file_actions()
         self.conf["file_last_dir"] = os.path.dirname(path)
         self._remember_file_choices()
+
+    def measure_file(self):
+        """Find out how long the chosen file is and say so under its name."""
+        self.file_drop.set_length()
+        path = getattr(self, "file_path", "") or ""
+        if os.path.isfile(path):
+            threading.Thread(target=self._measure_file, args=(path,), daemon=True).start()
 
     def _measure_file(self, path):
         """Off the interface thread: ffmpeg opens the file to tell."""
