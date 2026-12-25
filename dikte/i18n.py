@@ -863,6 +863,33 @@ TR = {
     "Sound": "Ses",
     "Same as dictation": "Diktedekiyle aynı",
     "Current output": "Geçerli çıkış",
+    "Windows meeting recording needs soundcard and numpy. Run pip install soundcard==0.4.6 numpy.":
+        "Windows'ta toplantı kaydı için soundcard ve numpy gerekiyor. "
+        "pip install soundcard==0.4.6 numpy komutunu çalıştır.",
+    "Select a connected microphone in Settings → Meeting.":
+        "Ayarlar → Toplantı'dan bağlı bir mikrofon seç.",
+    "Select a connected output in Settings → Meeting.":
+        "Ayarlar → Toplantı'dan bağlı bir ses çıkışı seç.",
+    "Audio device disconnected.": "Ses aygıtının bağlantısı kesildi.",
+    "The audio device's format is not supported.":
+        "Ses aygıtının biçimi desteklenmiyor.",
+    "Microphone disconnected. The gap will be marked.":
+        "Mikrofonun bağlantısı kesildi. Eksik süre tutanakta işaretlenecek.",
+    "Speaker output disconnected or changed. The gap will be marked.":
+        "Ses çıkışının bağlantısı kesildi ya da çıkış değişti. "
+        "Eksik süre tutanakta işaretlenecek.",
+    "The output Windows uses for calls disconnected or cannot be recorded. If "
+    "your call plays there, part of the other side will be missing.":
+        "Windows'un aramalar için kullandığı ses çıkışının bağlantısı kesildi ya "
+        "da çıkış kaydedilemiyor. Görüşmen oradan çalıyorsa karşı tarafın bir "
+        "bölümü eksik olacak.",
+    "Microphone disconnected. Record with {name} instead? "
+    "Otherwise Dikte will wait for the original microphone.":
+        "Mikrofonun bağlantısı kesildi. Kayda {name} ile devam edilsin mi? "
+        "Hayır dersen Dikte ilk mikrofonun yeniden bağlanmasını bekler.",
+    "Recording gap ({channel}) from {start} to {end}.":
+        "{start} ile {end} arasında kayıt eksik ({channel}).",
+    "Speaker output": "Ses çıkışı",
     "The other participants": "Karşı tarafın sesi",
     "macOS does not offer what the speakers are playing as something to "
     "record. Install BlackHole or Loopback, send the meeting's sound through "

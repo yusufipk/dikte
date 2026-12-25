@@ -53,7 +53,8 @@ analysis = Analysis(                            # noqa: F821
     hiddenimports=["PyQt6.QtNetwork"],
     # tkinter is the other GUI toolkit CPython ships and would be dead weight;
     # dikte's own tests have no business in a build at all.
-    excludes=UNUSED_QT + ["tkinter", "tests"],
+    excludes=UNUSED_QT + ["tkinter", "tests"] + (
+        [] if WINDOWS else ["soundcard", "numpy"]),
     noarchive=False,
 )
 
