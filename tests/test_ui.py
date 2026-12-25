@@ -2036,6 +2036,68 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class StartAtLogin(DikteTest):
+    """The one box whose truth is the system's login entry, not the config."""
+
+    def setUp(self):
+        super().setUp()
+        self.entry = False
+        for name in ("_load_transcribe_models", "_load_models",
+                     "_load_codex_models", "_load_agy_models",
+                     "_load_hosted_models", "_refresh_processing_devices"):
+            self.enterContext(mock.patch.object(settings_ui.SettingsWindow, name))
+        self.enterContext(mock.patch.object(settings_ui.LocalModelBox, "_fetch_models"))
+        self.enterContext(mock.patch.object(audio, "list_sources", return_value=[]))
+        self.enterContext(mock.patch.object(QMessageBox, "information"))
+        self.warning = self.patch_attr(QMessageBox, "warning", mock.Mock())
+        self.patch_attr(settings_ui.integrate, "starts_at_login", lambda: self.entry)
+        self.set = self.patch_attr(settings_ui.integrate, "set_start_at_login",
+                                   mock.Mock(side_effect=self._set))
+
+    def _set(self, on):
+        self.entry = on
+
+    def window(self, packaged=True):
+        self.patch_attr(settings_ui.integrate, "packaged", lambda: packaged)
+        window = settings_ui.SettingsWindow(cfg.Config())
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        return window
+
+    def test_a_checkout_has_no_box_and_never_writes(self):
+        window = self.window(packaged=False)
+        self.assertTrue(window.start_at_login.isHidden())
+        window._save()
+        self.set.assert_not_called()
+
+    def test_saving_something_else_leaves_the_entry_alone(self):
+        self.entry = True
+        window = self.window()
+        self.assertFalse(window.start_at_login.isHidden())
+        self.assertTrue(window.start_at_login.isChecked())
+        window.start_in_tray.setChecked(True)
+        window._save()
+        self.set.assert_not_called()
+
+    def test_a_moved_box_is_written_once(self):
+        window = self.window()
+        window.start_at_login.setChecked(True)
+        self.assertTrue(window.apply_button.isEnabled())
+        window._save()
+        window._save()
+        self.set.assert_called_once_with(True)
+
+    def test_a_refusal_is_said_and_the_rest_is_still_saved(self):
+        self.set.side_effect = PermissionError("denied")
+        window = self.window()
+        window.start_at_login.setChecked(True)
+        window.start_in_tray.setChecked(True)
+        window._save()
+        self.assertIn("denied", self.warning.call_args.args[2])
+        self.assertFalse(window.start_at_login.isChecked())
+        self.assertTrue(cfg.Config()["start_in_tray"])
+
+
 class LocalModels(DikteTest):
     """The download boxes, without a network and without either program."""
 
