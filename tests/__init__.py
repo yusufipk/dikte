@@ -10,9 +10,15 @@ behave the way a desktop does.
 import atexit
 import os
 import shutil
+import sys
 import tempfile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if sys.platform == "win32":
+    # That platform looks for fonts in a folder PyQt does not ship. Without any,
+    # every letter is measured as one and the same box, and what fits is a guess.
+    os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(
+        os.environ.get("SystemRoot", r"C:\Windows"), "Fonts"))
 
 _SANDBOX = tempfile.mkdtemp(prefix="dikte-tests-")
 os.environ["XDG_CONFIG_HOME"] = os.path.join(_SANDBOX, "config")
