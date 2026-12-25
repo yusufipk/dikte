@@ -605,6 +605,17 @@ class Settings(DikteTest):
         self.assertEqual((conf["evdev_hotkey"], conf["profile_override"], conf["file_speakers"]),
                          (False, "", False))
 
+    def test_a_site_being_typed_can_be_applied(self):
+        conf = self.config(profiles=[{"name": "Work"}])
+        window = self.window(conf)
+        window.profiles_editor.select(1)
+        self.assertFalse(window.apply_button.isEnabled())
+        window.profiles_editor.site_edit.setText("Gmail")
+        self.assertTrue(window.apply_button.isEnabled())
+        window._save(quiet=True)
+        self.assertEqual(conf["profiles"][0]["sites"], ["Gmail"])
+        self.assertFalse(window.apply_button.isEnabled())
+
     def test_apply_takes_in_what_is_still_being_typed(self):
         """On a Mac a click on Apply does not leave the field."""
         conf = self.config(cleanup_provider="custom", assistant_provider="custom",
@@ -4228,6 +4239,13 @@ class Round6(Settings):
                 box.interpretText()
                 self.assertEqual(box.value(), seconds)
                 self.assertEqual(box.text(), box.textFromValue(seconds))
+        # An arrow goes on from what is typed, not from its first digits.
+        for typed, seconds in (("30 x", 360), ("90", 3600), ("7", 480)):
+            box.setValue(300)
+            type_in(typed)
+            box.stepBy(1)
+            self.assertEqual(box.value(), seconds, typed)
+        box.setValue(300)
         # The same by leaving the field with Enter, twice in a row.
         for typed, seconds in (("8", 480), ("8 x", 480)):
             type_in(typed)

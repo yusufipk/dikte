@@ -3331,6 +3331,7 @@ class DurationBox(QSpinBox):
         return QValidator.State.Intermediate, text, position
 
     def stepBy(self, steps):
+        self.interpretText()  # from what is typed, not from its first digits
         value = self.value()
         for _ in range(abs(steps)):
             if steps > 0:

@@ -825,6 +825,8 @@ class ProfilesEditor(QWidget):
         self.site_edit.setPlaceholderText(t("e.g. WhatsApp, Gmail, YouTube"))
         # As with a program's name; Enter ends the typing too.
         self.site_edit.editingFinished.connect(self._leave_site_edit)
+        for field in (self.app_edit, self.site_edit):
+            field.textChanged.connect(lambda *_: self.changed.emit())
         self.add_site_button = QPushButton(t("Add"))
         self.add_site_button.setAccessibleName(t("Add the site"))
         self.add_site_button.clicked.connect(self._add_typed_site)
@@ -1166,6 +1168,10 @@ class ProfilesEditor(QWidget):
     def _leave_site_edit(self):
         if QApplication.focusWidget() is not self.read_site_button:
             self._add_typed_site()
+
+    def typing(self):
+        """What is in the two fields and not added yet: an edit as well."""
+        return self.app_edit.text().strip(), self.site_edit.text().strip()
 
     def take_typed(self):
         """Add the program and the site still in their fields: saving counts

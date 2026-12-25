@@ -1715,6 +1715,8 @@ class SettingsWindow(QDialog):
                 box.toggled.connect(self._show_dirty)
             else:
                 box.valueChanged.connect(self._show_dirty)
+                # Typed back to what it was ("300 s"), a value has not changed.
+                box.editingFinished.connect(self._show_dirty)
         self.local_threads.valueChanged.connect(self._local_threads_was_changed)
         self.dictionary_editor.changed.connect(self._show_dirty)
         self.profiles_editor.changed.connect(self._show_dirty)
@@ -1830,6 +1832,7 @@ class SettingsWindow(QDialog):
             ("editing", self.local_llm.custom_binary),
             ("editing", self.dictionary_editor.values()),
             ("profiles", self.profiles_editor.values()),
+            ("profiles", self.profiles_editor.typing()),
         ))
         return entries
 
