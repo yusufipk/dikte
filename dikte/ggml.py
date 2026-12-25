@@ -2089,6 +2089,10 @@ def _llm_args(settings):
     # All of them, or as many as fit: llama.cpp stops offloading when the card
     # is full rather than failing, and a build with no GPU backend ignores it.
     args += ["-ngl", "99" if settings["gpu"] else "0"]
+    if not settings["gpu"]:
+        # No layers is not the same as no card: a GPU build still opens it and
+        # keeps buffers there, which is memory the user asked to have back.
+        args += ["-dev", "none"]
     if int(settings["threads"]) > 0:
         args += ["-t", str(int(settings["threads"]))]
     return args
