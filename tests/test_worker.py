@@ -185,6 +185,22 @@ class Chain(ChainBase):
         # has to be written back into it: the record tells the whole truth.
         self.assertIn("not trusted", rows[0]["cleanup_error"])
 
+    def test_a_history_that_cannot_be_written_does_not_cost_the_transcript(self):
+        self.conf["restore_clipboard"] = True
+        full = OSError(errno.ENOSPC, "No space left on device")
+        for ask, text in ((False, "Book it for Thursday."), (True, "Booked.")):
+            for paste_error in (None, paste.PasteError("not trusted")):
+                with self.subTest(ask=ask, paste_error=paste_error), \
+                        mock.patch.object(cfg, "append_history", side_effect=full):
+                    self.wav = make_wav(self.path("clip.wav"), speech(2.0))
+                    run = self.run_chain(ask=ask, paste_error=paste_error)
+                    self.assertEqual(run["failures"], [])
+                    run["copy"].assert_called_once_with(text)
+                    run["press"].assert_called_once()
+                    self.assertIn("No space left", run["done"][0][2])
+                    # The clipboard is the only other place the text is.
+                    run["copy_bytes"].assert_not_called()
+
     def test_a_failed_transcription_keeps_the_audio(self):
         """Speech the user cannot repeat from memory must survive the failure."""
         run = self.run_chain(transcribe_error=api.ApiError("server down"))

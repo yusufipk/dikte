@@ -576,10 +576,21 @@ class Pipeline(QObject):
             if retry is not None:
                 # Listed where it was spoken, not where it was retried.
                 record["ts"] = retry.get("ts") or record["ts"]
-                written = cfg.replace_history(retry, record)
-            if written is None:
-                cfg.append_history(record)
-                written = record
+            try:
+                if retry is not None:
+                    written = cfg.replace_history(retry, record)
+                if written is None:
+                    cfg.append_history(record)
+                    written = record
+            except OSError as exc:
+                # A full disk costs the row, not the text: it is still
+                # delivered, with the reason it is not in the history.
+                print(f"dikte: could not write the history: {exc}", file=sys.stderr)
+                warning = "\n".join(x for x in (
+                    warning,
+                    t("The transcript could not be saved to the history: {error}",
+                      error=exc),
+                ) if x)
             try:
                 cfg.trim_history(conf["history_limit"])
             except OSError as exc:
@@ -617,10 +628,12 @@ class Pipeline(QObject):
                         ) if x)
                         # The row above was written before the paste, so it
                         # has to be told what the paste then did.
-                        record = cfg.amend_history(
-                            record, cleanup_error=warning) or record
-                        written = record
-                if previous is not None:
+                        if written is not None:
+                            record = cfg.amend_history(
+                                record, cleanup_error=warning) or record
+                            written = record
+                # Not in the history, the text has to stay on the clipboard.
+                if previous is not None and written is not None:
                     # Let the focused application consume the temporary
                     # transcription before putting every old clipboard type
                     # back.
