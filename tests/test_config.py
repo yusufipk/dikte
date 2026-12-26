@@ -492,6 +492,19 @@ class History(DikteTest):
         self.assertEqual([row["text"] for row in cfg.read_history()],
                          ["good", "also good"])
 
+    def test_a_row_cut_off_mid_write_does_not_take_the_next_one_with_it(self):
+        """A full disk or a power cut can end the file anywhere, the middle of
+        a Turkish letter included. Only the row it cut is lost."""
+        cfg.append_history(self.entry("good"))
+        with open(cfg.HISTORY_FILE, "ab") as fh:
+            fh.write('{"text": "görüş'.encode("utf-8")[:-1])
+        cfg.append_history(self.entry("Öğleden sonra."))
+        self.assertEqual([row["text"] for row in cfg.read_history()],
+                         ["good", "Öğleden sonra."])
+        cfg.trim_history(1)
+        self.assertEqual([row["text"] for row in cfg.read_history()],
+                         ["Öğleden sonra."])
+
     def test_turkish_survives_the_round_trip(self):
         cfg.append_history(self.entry("Öğleden sonra görüşürüz."))
         self.assertEqual(cfg.read_history()[0]["text"], "Öğleden sonra görüşürüz.")

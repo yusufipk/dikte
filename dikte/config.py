@@ -1124,8 +1124,14 @@ def default_assistant_prompt():
 def append_history(entry):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     with _FILES_LOCK:
-        with open(HISTORY_FILE, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        with open(HISTORY_FILE, "a+b") as fh:
+            # A write cut short by a full disk or a power cut leaves half a row
+            # with no line end, and this row must not be glued onto it.
+            if fh.seek(0, os.SEEK_END):
+                fh.seek(-1, os.SEEK_END)
+                if fh.read(1) != b"\n":
+                    fh.write(b"\n")
+            fh.write((json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
 def read_history(limit=None):
@@ -1140,7 +1146,8 @@ def read_history(limit=None):
 def _read_history(limit=None):
     """The body of read_history, for callers already holding the lock."""
     try:
-        with open(HISTORY_FILE, encoding="utf-8") as fh:
+        # A row cut inside a letter is one bad row, not an unreadable file.
+        with open(HISTORY_FILE, encoding="utf-8", errors="replace") as fh:
             lines = fh.readlines()
     except OSError:
         return []
@@ -1174,7 +1181,7 @@ def trim_history(limit):
     # two is not erased by a rewrite that never saw it.
     with _FILES_LOCK:
         try:
-            with open(HISTORY_FILE, encoding="utf-8") as fh:
+            with open(HISTORY_FILE, encoding="utf-8", errors="replace") as fh:
                 lines = fh.readlines()
         except OSError:
             return
