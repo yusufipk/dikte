@@ -1268,6 +1268,8 @@ TR = {
     "Could not write the recording: {error}": "Kayıt dosyası yazılamadı: {error}",
     "Copied, but pasting failed: {error}":
         "Kopyalandı ama yapıştırma başarısız: {error}",
+    "The transcript could not be saved to the history: {error}":
+        "Metin geçmişe kaydedilemedi: {error}",
     "The recording was kept: {path}": "Kayıt saklandı: {path}",
     "The recording stopped on its own; transcribing what was captured.":
         "Kayıt kendi kendine durdu; yakalanan kısım yazıya dökülüyor.",

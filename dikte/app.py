@@ -2469,12 +2469,14 @@ def _warning_line(raw, text, warning, pasted):
 
     A cleanup that failed is the common case, and the warning itself is the
     service's error; what the user needs in the corner is what happened to
-    their words. Translation and paste failures already say that themselves.
+    their words. The other failures already say that themselves.
     """
     first = warning.splitlines()[0] if warning else ""
     own = (t("Translation failed, so the original transcript was copied and not "
              "pasted: {error}", error="").split(":")[0],
-           t("Copied, but pasting failed: {error}", error="").split(":")[0])
+           t("Copied, but pasting failed: {error}", error="").split(":")[0],
+           t("The transcript could not be saved to the history: {error}",
+             error="").split(":")[0])
     if text == raw and first and not any(first.startswith(part) for part in own):
         # A paste that failed as well leaves the text on the clipboard only.
         pasted = pasted and not any(line.startswith(own[1])

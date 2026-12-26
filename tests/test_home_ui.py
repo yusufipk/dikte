@@ -984,6 +984,9 @@ class Indicator(DikteTest):
                          "Cleanup failed. Copied the raw text.")
         self.assertIn("Completed with a warning",
                       app._warning_line("hi", "Hi.", "Copied, but pasting failed: x", True))
+        unsaved = "The transcript could not be saved to the history: disk full"
+        self.assertIn("saved to the history",
+                      app._warning_line("hi", "hi", unsaved, True))
 
     def test_the_overlay_names_its_state_on_transitions(self):
         from dikte import overlay
