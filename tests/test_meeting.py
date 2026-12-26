@@ -360,6 +360,18 @@ class Pipeline(DikteTest):
             _, failures = self.run_pipeline()
         self.assertIn("speech", failures[0][1])
 
+    def test_a_side_with_noise_but_no_words_does_not_fail_the_meeting(self):
+        """A microphone that only caught a cough or a keyboard passes the
+        silence check, and the model writes nothing down for it."""
+        self.conf["meeting_cleanup"] = False
+        with mock.patch.object(api, "_transcribe_request",
+                               side_effect=[{"text": "", "segments": []},
+                                            {"text": "next week is better"}]), \
+                mock.patch.object(api, "cleanup", return_value="# Kickoff\n\nAgreed."):
+            meeting.MeetingPipeline(self.conf)._work(cfg.read_meetings()[0])
+        self.assertEqual(cfg.read_meetings()[0]["status"], "done")
+        self.assertIn("next week is better", self.doc.read_text(encoding="utf-8"))
+
     def test_the_transcript_is_attributed_by_channel(self):
         self.conf["meeting_self_name"] = "Yusuf"
         self.conf["meeting_other_name"] = "Ayşe"

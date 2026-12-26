@@ -224,6 +224,11 @@ class ApiError(Exception):
         self.retryable = status in RETRY_STATUS if retryable is None else retryable
 
 
+class EmptyTranscript(ApiError):
+    """The model answered, and heard no words: a failure for a dictation, but
+    only a stretch without speech for one piece of a longer recording."""
+
+
 class Aborted(Exception):
     """A request that was cut off from another thread rather than answered."""
 
@@ -1253,7 +1258,7 @@ def transcribe(target, audio_path, language="", prompt="", timeout=300, aborter=
         text = _local_text(text)
     text = text.strip()
     if not text:
-        raise ApiError(t("Transcript came back empty."))
+        raise EmptyTranscript(t("Transcript came back empty."))
     return text
 
 
@@ -1285,7 +1290,7 @@ def transcribe_detected(target, audio_path, language="", prompt="", timeout=300,
         )
         text = _local_text(_expect_str(data.get("text"))).strip()
         if not text:
-            raise ApiError(t("Transcript came back empty."))
+            raise EmptyTranscript(t("Transcript came back empty."))
         detected = data.get("detected_language")
         code = _DETECTED_TO_CODE.get(
             detected.strip().lower(), "") if isinstance(detected, str) else ""
@@ -1341,7 +1346,7 @@ def transcribe_segments(target, audio_path, language="", prompt="", timeout=300,
             text = _local_text(text)
         text = text.strip()
         if not text:
-            raise ApiError(t("Transcript came back empty."))
+            raise EmptyTranscript(t("Transcript came back empty."))
         out = [(0.0, 0.0, text)]
     return out
 
@@ -1374,7 +1379,7 @@ def transcribe_speakers(target, audio_path, language="", prompt="", timeout=300,
     if not out:
         text = _expect_str(data.get("text")).strip()
         if not text:
-            raise ApiError(t("Transcript came back empty."))
+            raise EmptyTranscript(t("Transcript came back empty."))
         out = [(0.0, 0.0, text, None)]
     return out
 

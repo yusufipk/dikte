@@ -177,6 +177,7 @@ class FileTranscriber(QObject):
             chunks = self._chunks(wav_path, workdir, target, timestamps, speakers)
             heard_before = []
             voices = 0
+            empty = None
             # Read once for every chunk: the same file, the same dictionary.
             hint = conf.dictionary_hint()
             if len(chunks) > 1:
@@ -188,45 +189,52 @@ class FileTranscriber(QObject):
                            index=index, count=len(chunks))
                          if len(chunks) > 1 else t("Transcribing…"))
                 self.progress.emit(stage)
-                if speakers:
-                    heard = self._attempt(lambda: api.transcribe_speakers(
-                        target,
-                        chunk_path,
-                        language=conf["language"],
-                        prompt=hint,
-                        timeout=HOSTED_TIMEOUT,
-                        aborter=self._abort,
-                    ), stage)
-                    heard = link_speakers(heard_before, [
-                        (start + offset, end + offset, line, who)
-                        for start, end, line, who in heard
-                    ], voices)
-                    heard_before = heard
-                    voices = max([voices] + [who + 1 for *_, who in heard])
-                    segments = stitch(segments, heard)
-                elif timestamps:
-                    heard = self._attempt(lambda: api.transcribe_segments(
-                        target,
-                        chunk_path,
-                        language=conf["language"],
-                        prompt=hint,
-                        timeout=HOSTED_TIMEOUT,
-                        aborter=self._abort,
-                    ), stage)
-                    segments = stitch(segments, [
-                        (start + offset, end + offset, line)
-                        for start, end, line in heard
-                    ])
-                else:
-                    pieces.append(self._attempt(lambda: api.transcribe(
-                        target,
-                        chunk_path,
-                        language=conf["language"],
-                        prompt=hint,
-                        timeout=HOSTED_TIMEOUT,
-                        aborter=self._abort,
-                    ), stage))
+                try:
+                    if speakers:
+                        heard = self._attempt(lambda: api.transcribe_speakers(
+                            target,
+                            chunk_path,
+                            language=conf["language"],
+                            prompt=hint,
+                            timeout=HOSTED_TIMEOUT,
+                            aborter=self._abort,
+                        ), stage)
+                        heard = link_speakers(heard_before, [
+                            (start + offset, end + offset, line, who)
+                            for start, end, line, who in heard
+                        ], voices)
+                        heard_before = heard
+                        voices = max([voices] + [who + 1 for *_, who in heard])
+                        segments = stitch(segments, heard)
+                    elif timestamps:
+                        heard = self._attempt(lambda: api.transcribe_segments(
+                            target,
+                            chunk_path,
+                            language=conf["language"],
+                            prompt=hint,
+                            timeout=HOSTED_TIMEOUT,
+                            aborter=self._abort,
+                        ), stage)
+                        segments = stitch(segments, [
+                            (start + offset, end + offset, line)
+                            for start, end, line in heard
+                        ])
+                    else:
+                        pieces.append(self._attempt(lambda: api.transcribe(
+                            target,
+                            chunk_path,
+                            language=conf["language"],
+                            prompt=hint,
+                            timeout=HOSTED_TIMEOUT,
+                            aborter=self._abort,
+                        ), stage))
+                except api.EmptyTranscript as exc:
+                    # Music or a quiet stretch in this chunk: the speech goes
+                    # on in the next one.
+                    empty = exc
 
+            if empty is not None and not pieces and not segments:
+                raise empty
             text, cues = _result(pieces, segments, timestamps, speakers)
 
             if do_cleanup and text:

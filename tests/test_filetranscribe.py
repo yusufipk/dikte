@@ -557,6 +557,31 @@ class Transcriber(DikteTest):
         self.assertEqual(done[0][0], "first half")
         self.assertIn("502", failures[0])
 
+    def test_a_chunk_without_words_does_not_end_the_file(self):
+        """Ten minutes of music in the middle, and the speech goes on after."""
+        for timestamps in (False, True):
+            replies = [{"text": "first"}, {"text": ""}, {"text": "last"}]
+            done, failures = [], []
+            worker = ft.FileTranscriber(self.conf)
+            worker.finished.connect(lambda *args: done.append(args))
+            worker.failed.connect(failures.append)
+            with self.subTest(timestamps=timestamps), \
+                    mock.patch.object(ft, "_to_wav", return_value=self.source), \
+                    mock.patch.object(ft.shutil, "which", return_value="ffmpeg"), \
+                    mock.patch.object(ft.FileTranscriber, "_chunks", return_value=[
+                        (self.source, 0.0), (self.source, 10.0), (self.source, 20.0)]), \
+                    mock.patch.object(api, "_transcribe_request", side_effect=replies):
+                worker._work(self.source, timestamps, False)
+                self.assertEqual(failures, [])
+                self.assertEqual(done[0][0], "[00:00] first\n[00:20] last"
+                                 if timestamps else "first last")
+
+    def test_a_file_without_any_words_is_still_a_failure(self):
+        done, failures, _, _ = self.run_chain(
+            fail=api.EmptyTranscript("Transcript came back empty."))
+        self.assertEqual(done, [])
+        self.assertEqual(failures, ["Transcript came back empty."])
+
     def test_nothing_heard_at_all_is_a_plain_failure(self):
         call = mock.Mock(side_effect=api.ApiError("rejected the API key", 401))
         with mock.patch.object(ft.FileTranscriber, "_wait"):
