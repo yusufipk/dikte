@@ -192,13 +192,18 @@ class MeetingPipeline(QObject):
                 # would cost money to be told so, and can invent a sentence.
                 if self._silent(chunk_path):
                     continue
+                try:
+                    found = api.transcribe_segments(
+                        target, chunk_path, language=language, prompt=hint)
+                except api.EmptyTranscript:
+                    # Loud enough to be sent, a cough or a keyboard, but
+                    # nobody spoke: the rest of the meeting still counts.
+                    continue
                 # The chunks overlap, so what the cut fell in the middle of is
                 # in two of them; stitch keeps the one that heard it whole.
                 heard = filetranscribe.stitch(heard, [
                     (start + offset, end + offset, text)
-                    for start, end, text in api.transcribe_segments(
-                        target, chunk_path, language=language, prompt=hint
-                    )
+                    for start, end, text in found
                 ])
             segments.extend((start, end, text, speaker) for start, end, text in heard)
         if not segments:
