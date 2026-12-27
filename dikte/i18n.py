@@ -552,6 +552,12 @@ TR = {
     "Saved: {path}": "Kaydedildi: {path}",
 
     # --- settings: shortcut ------------------------------------------------
+    "Shortcut {number}": "Kısayol {number}",
+    "Add shortcut": "Kısayol ekle",
+    "Delete shortcut {number}": "{number}. kısayolu sil",
+    "Unregister": "Kaydı kaldır",
+    "{shortcut} is already in use. Choose another shortcut.":
+        "{shortcut} zaten kullanımda. Başka bir kısayol seçin.",
     "Install as a {desktop} shortcut": "{desktop} kısayolu olarak kur",
     "Install as a global shortcut": "Global kısayol olarak kur",
     "Remove": "Kaldır",
@@ -598,11 +604,14 @@ TR = {
         "yerleşik dinleyiciyi kullanabilirsin.",
     "The shortcut starts working as soon as it is installed.":
         "Kısayol kurulur kurulmaz çalışmaya başlar.",
-    "Dikte asks macOS for these combinations itself, while it is running. "
-    "Nothing is installed, and no other application receives them in the "
-    "meantime.":
-        "Dikte bu kombinasyonları çalışırken macOS'tan kendisi ister. Hiçbir şey "
-        "kurulmaz ve o sırada başka hiçbir uygulama bu tuşları almaz.",
+    "Dikte asks macOS for these combinations while it runs. "
+    "Fn works when you release it on its own. It needs Input "
+    "Monitoring. If Fn also opens emoji or changes the input "
+    "source, choose Do Nothing for Fn in Keyboard settings.":
+        "Dikte çalışırken bu kısayolları macOS'tan ister. Fn'ye tek başına "
+        "basıp bıraktığında kısayol çalışır. Bunun için Giriş İzleme izni "
+        "gerekir. Fn emoji panelini açıyorsa veya giriş kaynağını değiştiriyorsa "
+        "Klavye ayarlarında Fn için Hiçbir Şey Yapma'yı seç.",
     "Dikte asks Windows for these combinations itself, while it is running. "
     "Nothing is installed, and no other application receives them in the "
     "meantime.":
@@ -658,6 +667,14 @@ TR = {
         "kaydedilir kaydedilmez çalışır.",
     "Could not reach the macOS shortcut service: {error}":
         "macOS kısayol servisine ulaşılamadı: {error}",
+    "To use Fn, allow Dikte in System Settings → Privacy & "
+    "Security → Input Monitoring.\n"
+    "If Dikte is already on, remove it from the list and add it again.":
+        "Fn tuşunu kullanmak için Sistem Ayarları → Gizlilik ve Güvenlik → "
+        "Giriş İzleme bölümünde Dikte'ye izin ver.\n"
+        "İzin zaten açıksa Dikte'yi listeden kaldırıp yeniden ekle.",
+    "Could not listen for Fn.": "Dikte Fn tuşunu algılayamadı.",
+    "Fn is already assigned in Dikte.": "Fn başka bir kısayola atanmış.",
     "macOS would not give Dikte {shortcut}; another application already holds it.":
         "macOS {shortcut} kombinasyonunu Dikte'ye vermedi; başka bir uygulama "
         "onu şimdiden tutuyor.",

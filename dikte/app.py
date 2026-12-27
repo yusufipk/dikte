@@ -702,6 +702,8 @@ class Dikte:
         handler()
 
     def _on_evdev(self, name):
+        if name in hotkey.DICTATION_SLOTS:
+            name = "toggle"
         timer = self.last_evdev.get(name)
         if timer is None:
             timer = self.last_evdev[name] = QElapsedTimer()
@@ -902,8 +904,11 @@ class Dikte:
             # there is no registry to read: a combination is held by this
             # process and by nothing else, so this is the only process that
             # can say whether it is.
-            "shortcuts": {name: hotkey.shortcut_status(spec.desktop_id)
-                          for name, spec in hotkey.SHORTCUTS.items()},
+            "shortcuts": {
+                name: hotkey.shortcut_status(
+                    hotkey.shortcut_spec(name).desktop_id)
+                for name in hotkey.configured_shortcuts(self.conf)
+            },
         }
 
     def _local_state(self):
@@ -2372,8 +2377,7 @@ class Dikte:
 
     def _bindings(self):
         """{name: combination} for the listener to hold."""
-        bindings = {name: self.conf[spec.setting]
-                    for name, spec in hotkey.SHORTCUTS.items()}
+        bindings = hotkey.configured_shortcuts(self.conf)
         # Switched off, the selection key is not listened for at all.
         if not self.conf["selection_assist"]:
             bindings.pop("assist", None)

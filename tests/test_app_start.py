@@ -126,6 +126,47 @@ class Present(unittest.TestCase):
 
 
 class Wiring(DikteTest):
+    def start_with_shortcuts(self):
+        self.config(shortcut="Ctrl+Space", shortcut_extras=["", "Ctrl+F8"],
+                    evdev_hotkey=True, selection_assist=False).save()
+        listener = mock.Mock(running=True)
+        with mock.patch.object(app.hotkey, "listener", return_value=listener), \
+                only_these_tools():
+            dikte = app.Dikte(_app)
+        self.addCleanup(dikte.tray.hide)
+        self.addCleanup(dikte.update_ticker.stop)
+        return dikte
+
+    def test_listener_keeps_the_first_key_and_skips_removed_keys(self):
+        dikte = self.start_with_shortcuts()
+        bindings = dikte.evdev.start.call_args.args[0]
+        self.assertEqual(bindings["toggle"], "Ctrl+Space")
+        self.assertEqual(bindings["toggle_3"], "Ctrl+F8")
+        self.assertNotIn("toggle_2", bindings)
+        self.assertNotIn("assist", bindings)
+
+    def test_desktop_echo_of_an_extra_key_does_not_toggle_twice(self):
+        with mock.patch.object(app.hotkey, "installs_shortcuts",
+                               return_value=True):
+            dikte = self.start_with_shortcuts()
+        press = dikte.evdev.triggered.connect.call_args.args[0]
+        with mock.patch.object(dikte, "_toggle") as toggle, \
+                mock.patch.object(dikte, "tray"):
+            press("toggle_3")
+            dikte.toggle()
+        toggle.assert_called_once_with()
+        dikte.evdev.stop.assert_called_once_with()
+
+    def test_status_reports_only_active_extra_slots(self):
+        dikte = self.start_with_shortcuts()
+        replies = []
+        with mock.patch.object(app.hotkey, "shortcut_status",
+                               {"dikte-toggle-3.desktop": "Ctrl+F8"}.get):
+            dikte.handle({"cmd": "status"}, replies.append)
+        shortcuts = replies[0]["shortcuts"]
+        self.assertEqual(shortcuts["toggle_3"], "Ctrl+F8")
+        self.assertNotIn("toggle_2", shortcuts)
+
     def test_a_key_listener_failure_has_a_handler_of_its_own(self):
         """Not _on_error, which would idle a recording; see _on_listener_error."""
         listener = mock.Mock()

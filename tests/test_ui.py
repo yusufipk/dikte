@@ -1033,6 +1033,81 @@ class Settings(DikteTest):
         self.assertEqual(stored["speech_margin_db"], 15.0)
         self.assertEqual(stored["openrouter_base_url"], "http://localhost:1234/v1")
 
+    def test_applied_shortcuts_show_what_the_listener_now_holds(self):
+        window = self.window(self.config(shortcut_extras=["Ctrl+J"]))
+        box, label, _ = window._shortcut_extras["toggle_2"]
+        held = {"dikte-toggle-2.desktop": "Ctrl+J"}
+        window.applied.connect(lambda: held.update({
+            "dikte-toggle-2.desktop": window.conf["shortcut_extras"][0]}))
+        with mock.patch.object(hotkey, "shortcut_status", held.get), \
+                mock.patch.object(hotkey, "remove_shortcut"):
+            box.setCurrentText("Ctrl+L")
+            window._save()
+            self.assertIn("Ctrl+L", label.text())
+
+    def test_apply_keeps_other_shortcuts_added_while_settings_were_open(self):
+        conf = self.config(shortcut_extras=["Ctrl+J"])
+        window = self.window(conf)
+        window._shortcut_extras["toggle_2"][0].setCurrentText("Ctrl+L")
+        conf["shortcut_extras"] = ["Ctrl+J", "", "Ctrl+K"]
+        with mock.patch.object(hotkey, "remove_shortcut") as remove:
+            window._save()
+            self.assertEqual(conf["shortcut_extras"], ["Ctrl+L", "", "Ctrl+K"])
+            self.assertNotIn(mock.call("dikte-toggle-4.desktop"),
+                             remove.call_args_list)
+
+    def test_add_dictation_shortcuts_until_ten_then_reload(self):
+        conf = self.config()
+        window = self.window(conf)
+        shortcuts = [f"Ctrl+Alt+{digit}" for digit in range(1, 10)]
+        for slot, shortcut in enumerate(shortcuts, 2):
+            self.assertTrue(window.shortcut_add.isEnabled())
+            window.shortcut_add.click()
+            box = window._shortcut_extras[f"toggle_{slot}"][0]
+            self.assertFalse(box.parentWidget().isHidden())
+            box.setCurrentText(shortcut)
+        self.assertFalse(window.shortcut_add.isEnabled())
+        self.assertIn("shortcuts", window._dirty_pages)
+        window._save()
+        self.assertEqual(cfg.Config()["shortcut_extras"], shortcuts)
+        self.assertEqual(box.currentText(), shortcuts[-1])
+
+    def test_delete_shortcut_keeps_later_slots_and_waits_for_apply(self):
+        conf = self.config(shortcut_extras=["Ctrl+J", "Ctrl+K"])
+        window = self.window(conf)
+        first = window._shortcut_extras["toggle_2"][0]
+        delete, = [button for button in first.parentWidget().findChildren(
+            settings_ui.QPushButton) if button.text() == "Delete"]
+        with mock.patch.object(hotkey, "remove_shortcut") as remove:
+            delete.click()
+            window._discard_changes()
+            self.assertEqual(first.currentText(), "Ctrl+J")
+            self.assertFalse(first.parentWidget().isHidden())
+            delete.click()
+            self.assertTrue(first.parentWidget().isHidden())
+            remove.assert_not_called()
+            window._save()
+            self.assertEqual(conf["shortcut_extras"], ["", "Ctrl+K"])
+            if hotkey.installs_shortcuts():
+                remove.assert_called_once_with("dikte-toggle-2.desktop")
+            else:
+                remove.assert_not_called()
+            window.shortcut_add.click()
+            self.assertFalse(first.parentWidget().isHidden())
+
+    def test_invalid_or_duplicate_extra_keeps_saved_shortcuts(self):
+        conf = self.config(shortcut_extras=["Ctrl+J", "Ctrl+K"],
+                           pause_shortcut="Ctrl+P")
+        window = self.window(conf)
+        box = window._shortcut_extras["toggle_2"][0]
+        for combo in ("Ctrl+Unknown", "Control+P", "Control+K"):
+            with self.subTest(combo=combo):
+                box.setCurrentText(combo)
+                window._save()
+                self.assertEqual(conf["shortcut_extras"], ["Ctrl+J", "Ctrl+K"])
+                self.assertEqual(box.currentText(), combo)
+                self.assertIn("shortcuts", window._dirty_pages)
+
     def test_every_global_shortcut_has_a_row_of_its_own(self):
         window = self.window(cfg.Config())
         self.assertEqual(set(window._shortcut_rows), set(hotkey.SHORTCUTS))
@@ -1488,6 +1563,16 @@ class MacSettings(Settings):
     platform = "darwin"
     changed: ClassVar[dict] = {**CHANGED, "paste_shortcut": "cmd+shift+v"}
 
+    def test_fn_is_offered_for_each_action_and_saved_like_other_keys(self):
+        conf = self.config()
+        window = self.window(conf)
+        for box, _, _ in window._shortcut_rows.values():
+            self.assertGreaterEqual(box.findText("Fn"), 0)
+        window._shortcut_rows["pause"][0].setCurrentText("Fn")
+        window._save()
+        self.assertEqual(conf["pause_shortcut"], "Fn")
+        self.assertIn("Input Monitoring", self.shortcut_tab_text(window))
+
     def test_there_is_no_install_button_where_nothing_is_installed(self):
         window = self.window(cfg.Config())
         # The feature pages' links to the Shortcuts page are not installers.
@@ -1540,6 +1625,97 @@ class KdeSettings(Settings):
         # Here it is a choice: a possible wait for the next login, or the key press
         # reaching the focused application as well.
         self.assertFalse(window.evdev_enabled.isHidden())
+
+    def test_editing_an_extra_keeps_the_installed_key_until_install(self):
+        for action in ("edit", "discard", "install"):
+            with self.subTest(action=action), \
+                    mock.patch.object(hotkey, "shortcut_status",
+                                      return_value="Ctrl+J") as registered, \
+                    mock.patch.object(hotkey, "remove_shortcut") as remove:
+                window = self.window(self.config(shortcut_extras=["Ctrl+J"]))
+                box, label, _ = window._shortcut_extras["toggle_2"]
+                if action != "edit":
+                    window._delete_shortcut("toggle_2")
+                if action == "discard":
+                    window._discard_changes()
+                if action == "install":
+                    window.shortcut_add.click()
+                    box.setCurrentText("Ctrl+L")
+                    with mock.patch.object(hotkey, "conflicting_shortcuts",
+                                           return_value=[]), \
+                            mock.patch.object(hotkey, "install_shortcut",
+                                              return_value=(True, "saved")):
+                        window._install_shortcut("toggle_2")
+                    registered.return_value = "Ctrl+L"
+                box.setCurrentText("Ctrl+P")
+                window._save()
+                remove.assert_not_called()
+                self.assertIn(registered.return_value, label.text())
+                self.assertEqual(window.conf["shortcut_extras"], ["Ctrl+P"])
+
+    def test_reused_slot_retires_only_its_old_desktop_registration(self):
+        window = self.window(self.config(shortcut_extras=["Ctrl+J", "Ctrl+K"]))
+        window._delete_shortcut("toggle_2")
+        window.shortcut_add.click()
+        window._shortcut_extras["toggle_2"][0].setCurrentText("Ctrl+L")
+        window._shortcut_extras["toggle_3"][0].setCurrentText("Ctrl+P")
+        registered = {"dikte-toggle-2.desktop": "Ctrl+J",
+                      "dikte-toggle-3.desktop": "Control+P"}
+        with mock.patch.object(hotkey, "shortcut_status", registered.get), \
+                mock.patch.object(hotkey, "remove_shortcut") as remove:
+            window._save()
+            remove.assert_called_once_with("dikte-toggle-2.desktop")
+
+    def test_newly_installed_shortcut_can_be_deleted_before_apply(self):
+        window = self.window(self.config())
+        applied = []
+        window.applied.connect(lambda: applied.append(cfg.Config()["shortcut_extras"]))
+        window.shortcut_add.click()
+        actions = window._shortcut_actions["toggle_2"]
+        self.assertFalse(actions.isEnabled())
+        box = window._shortcut_extras["toggle_2"][0]
+        box.setCurrentText("Ctrl+J")
+        with mock.patch.object(hotkey, "conflicting_shortcuts", return_value=[]), \
+                mock.patch.object(hotkey, "install_shortcut",
+                                  return_value=(True, "saved")):
+            window._install_shortcut("toggle_2")
+        self.assertEqual(applied, [["Ctrl+J"]])
+        self.assertFalse(window.apply_button.isEnabled())
+        window._delete_shortcut("toggle_2")
+        self.assertTrue(window.apply_button.isEnabled())
+        with mock.patch.object(hotkey, "remove_shortcut") as remove:
+            window.apply_button.click()
+            remove.assert_called_once_with("dikte-toggle-2.desktop")
+        self.assertEqual(cfg.Config()["shortcut_extras"], [])
+
+    def test_installing_an_extra_at_narrow_width_uses_only_its_slot(self):
+        conf = self.config(shortcut_extras=["", "Ctrl+K"])
+        window = self.window(conf)
+        window.resize(520, 700)
+        window.show()
+        window.show_page("shortcuts")
+        _app.processEvents()
+        actions = window._shortcut_actions["toggle_3"]
+        self.assertEqual(window.tabs.currentWidget().horizontalScrollBar().maximum(), 0)
+        install, unregister = actions.findChildren(settings_ui.QPushButton)
+        self.assertTrue(actions.isVisible())
+        self.assertLessEqual(actions.minimumSizeHint().width(),
+                             window.tabs.currentWidget().viewport().width())
+        box, label, _ = window._shortcut_extras["toggle_3"]
+        box.setCurrentText("Ctrl+J")
+        with mock.patch.object(hotkey, "conflicting_shortcuts", return_value=[]), \
+                mock.patch.object(hotkey, "shortcut_status", return_value="Ctrl+J"), \
+                mock.patch.object(hotkey, "install_shortcut",
+                                  return_value=(True, "saved")) as register, \
+                mock.patch.object(hotkey, "remove_shortcut") as remove:
+            install.click()
+            self.assertEqual(register.call_args.kwargs["desktop_id"],
+                             "dikte-toggle-3.desktop")
+            self.assertEqual(register.call_args.args[1], ipc.command_for("toggle"))
+            self.assertIn("Ctrl+J", label.text())
+            self.assertEqual(cfg.Config()["shortcut_extras"], ["", "Ctrl+J"])
+            unregister.click()
+            remove.assert_called_once_with("dikte-toggle-3.desktop")
 
     def test_a_key_the_session_refuses_is_not_offered_to_install_anyway(self):
         self.path("kglobalshortcutsrc").write_text(
