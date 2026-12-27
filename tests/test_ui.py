@@ -1056,6 +1056,30 @@ class Settings(DikteTest):
             self.assertNotIn(mock.call("dikte-toggle-4.desktop"),
                              remove.call_args_list)
 
+    @mock.patch.object(hotkey, "can_read_input", return_value=True)
+    def test_dictation_modes_survive_apply_and_discard_but_not_deletion(self, access):
+        window = self.window(self.config(shortcut="Ctrl+Space", shortcut_extras=["Ctrl+J"]))
+        modes = window._shortcut_modes
+        self.assertEqual(tuple(modes), hotkey.DICTATION_SLOTS)
+        modes["toggle"].setCurrentText("Push to talk")
+        modes["toggle_2"].setCurrentText("Hybrid")
+        self.assertIn("shortcuts", window._dirty_pages)
+        with mock.patch.object(hotkey, "remove_shortcut"):
+            window._save()
+        self.assertEqual(cfg.Config()["shortcut_modes"],
+                         {"toggle": "hold", "toggle_2": "hybrid"})
+        modes["toggle"].setCurrentText("Hybrid")
+        window._delete_shortcut("toggle_2")
+        window._discard_changes()
+        self.assertEqual(modes["toggle"].currentData(), "hold")
+        self.assertEqual(modes["toggle_2"].currentData(), "hybrid")
+        window._delete_shortcut("toggle_2")
+        with mock.patch.object(hotkey, "remove_shortcut"):
+            window._save()
+        self.assertEqual(cfg.Config()["shortcut_modes"], {"toggle": "hold"})
+        window.shortcut_add.click()
+        self.assertEqual(modes["toggle_2"].currentData(), "toggle")
+
     def test_add_dictation_shortcuts_until_ten_then_reload(self):
         conf = self.config()
         window = self.window(conf)
@@ -1665,6 +1689,69 @@ class KdeSettings(Settings):
                 mock.patch.object(hotkey, "remove_shortcut") as remove:
             window._save()
             remove.assert_called_once_with("dikte-toggle-2.desktop")
+
+    def test_unusable_hold_keeps_the_desktop_shortcut(self):
+        conf = self.config(shortcut="Ctrl+F7")
+        window = self.window(conf)
+        window._shortcut_modes["toggle"].setCurrentText("Push to talk")
+        with mock.patch.object(hotkey, "remove_shortcut") as remove, \
+                mock.patch.object(hotkey.glob, "glob", return_value=[]):
+            for combo, warning in (("Ctrl+F13", "Ctrl+F13"), ("Ctrl+F7", "/dev/input")):
+                window._shortcut_rows["toggle"][0].setCurrentText(combo)
+                window._save()
+                remove.assert_not_called()
+                self.assertEqual(conf["shortcut_modes"], {})
+                self.assertIn(warning, QMessageBox.information.call_args.args[2])
+        window._discard_changes()
+
+    @mock.patch.object(hotkey, "can_read_input", return_value=True)
+    def test_only_a_saved_mode_change_removes_desktop_shortcuts(self, access):
+        conf = self.config(shortcut="Ctrl+Space", shortcut_extras=["Ctrl+J"])
+        window = self.window(conf)
+        with mock.patch.object(hotkey, "remove_shortcut") as remove, \
+                mock.patch.object(hotkey, "install_shortcut") as install, \
+                mock.patch.object(hotkey, "conflicting_shortcuts", return_value=[]):
+            for slot, title in (("toggle", "Push to talk"), ("toggle_2", "Hybrid")):
+                window._shortcut_modes[slot].setCurrentText(title)
+                self.assertTrue(window._shortcut_actions[slot].isHidden())
+                window._install_shortcut(slot)
+            install.assert_not_called()
+            window._discard_changes()
+            self.assertFalse(window._shortcut_actions["toggle"].isHidden())
+            window._shortcut_modes["toggle"].setCurrentText("Hybrid")
+            window._shortcut_modes["toggle_2"].setCurrentText("Push to talk")
+            with mock.patch.object(conf, "save", side_effect=OSError), \
+                    mock.patch.object(QMessageBox, "warning"):
+                window._save()
+            remove.assert_not_called()
+            self.assertEqual(conf["shortcut_modes"], {})
+            window._save()
+            self.assertCountEqual(remove.call_args_list, [
+                mock.call("dikte-toggle.desktop"),
+                mock.call("dikte-toggle-2.desktop")])
+
+    def test_held_shortcut_shows_the_listener_instead_of_desktop_actions(self):
+        conf = self.config(shortcut_extras=["Ctrl+J"],
+                           shortcut_modes={"toggle_2": "hold"})
+        with mock.patch.object(hotkey, "listener_shortcut", return_value="Ctrl+J"):
+            window = self.window(conf)
+        self.assertTrue(window._shortcut_actions["toggle_2"].isHidden())
+        box, status, _ = window._shortcut_extras["toggle_2"]
+        self.assertFalse(status.isHidden())
+        self.assertIn("Held by Dikte while it runs: Ctrl+J", status.text())
+        window.resize(520, 700)
+        window.show()
+        window.show_page("shortcuts")
+        _app.processEvents()
+        mode = window._shortcut_modes["toggle_2"]
+        delete, = box.parentWidget().findChildren(settings_ui.QPushButton)
+        self.assertTrue(mode.isVisible())
+        self.assertTrue(delete.isVisible())
+        self.assertFalse(mode.geometry().intersects(delete.geometry()))
+        self.assertEqual(mode.geometry().center().y(), delete.geometry().center().y())
+        mode.setCurrentText("Start and stop")
+        window._save()
+        self.assertTrue(window._shortcut_actions["toggle_2"].isVisible())
 
     def test_newly_installed_shortcut_can_be_deleted_before_apply(self):
         window = self.window(self.config())

@@ -94,6 +94,22 @@ class DictationShortcuts(DikteTest):
                              "Ctrl+F2")
             self.assertIsNone(hotkey.shortcut_status("dikte-toggle-3.desktop"))
 
+    def test_held_shortcut_is_live_without_a_desktop_registration(self):
+        listener = hotkey.EvdevHotkey()
+        self.addCleanup(listener.stop)
+        with mock.patch.object(listener, "_open_devices", return_value={}), \
+                mock.patch.object(hotkey, "backend", return_value=hotkey.KDE):
+            self.assertFalse(listener.start({"toggle_2": "Ctrl+F2"},
+                                            held={"toggle_2"}))
+            self.assertIsNone(hotkey.listener_shortcut("toggle_2"))
+        with mock.patch.object(listener, "_open_devices", return_value={"kbd": 99}), \
+                mock.patch.object(hotkey.threading, "Thread"):
+            self.assertTrue(listener.start({"toggle_2": "Ctrl+F2"},
+                                           held={"toggle_2"}))
+            self.assertEqual(hotkey.listener_shortcut("toggle_2"), "Ctrl+F2")
+            listener.stop()
+            self.assertIsNone(hotkey.listener_shortcut("toggle_2"))
+
     def test_aliases_and_modifier_order_identify_one_shortcut(self):
         for platform, combos in (
             ("darwin", ("Option+Cmd+D", "command + Alt + d")),
@@ -290,6 +306,74 @@ class EvdevUnplug(DikteTest):
         self.addCleanup(os.close, fd)
         self.press(fd, 67)
         self.assertTrue(self.heard.wait(2))
+
+
+class EvdevRelease(DikteTest):
+    def listen(self, combo, events):
+        listener = hotkey.EvdevHotkey()
+        self.patch_attr(listener, "_open_devices", lambda *args: {"a": 1, "b": 2})
+        self.patch_attr(listener, "_close", lambda fd: None)
+        finished = threading.Event()
+
+        def ready(*args):
+            if events:
+                return [events[0][0]], [], []
+            finished.set()
+            time.sleep(0.01)
+            return [], [], []
+
+        def read(fd, size):
+            _, code, state, *kind = events.pop(0)
+            if code is None:
+                return b""
+            event_type = kind[0] if kind else hotkey.EV_KEY
+            return struct.pack(listener.EVENT_FMT, 0, 0, event_type, code, state)
+
+        heard = []
+        for signal in ("triggered", "released", "interrupted"):
+            getattr(listener, signal).connect(
+                lambda name, *_, kind=signal: heard.append((kind, name, len(events))),
+                Qt.ConnectionType.DirectConnection)
+        with mock.patch.object(select, "select", ready), mock.patch.object(os, "read", read):
+            try:
+                self.assertTrue(listener.start({"toggle": combo}, held={"toggle"}))
+                self.assertTrue(finished.wait(2))
+            finally:
+                listener.stop()
+        return heard
+
+    def test_dropped_events_interrupt_and_ignore_stale_keys_until_report(self):
+        dropped, report = (1, 3, 0, 0), (1, 0, 0, 0)
+        heard = self.listen("Ctrl+Space", [
+            (1, 29, 1), (2, 57, 1), dropped, (1, 29, 1), (1, 57, 1),
+            report, (1, 57, 1), (1, 29, 1), (1, 57, 1), dropped, report])
+        self.assertEqual(heard, [
+            ("triggered", "toggle", 9), ("interrupted", "toggle", 8),
+            ("triggered", "toggle", 2), ("interrupted", "toggle", 1)])
+
+    def test_dropped_events_leave_the_other_keyboard_live(self):
+        heard = self.listen("Space", [
+            (2, 57, 1), (1, 3, 0, 0), (2, 57, 0), (1, 57, 1),
+            (1, 0, 0, 0), (1, 57, 1), (1, 57, 0)])
+        self.assertEqual(heard, [
+            ("triggered", "toggle", 6), ("released", "toggle", 4),
+            ("triggered", "toggle", 1), ("released", "toggle", 0)])
+
+    def test_holding_d_alone_never_starts_meta_d_dictation(self):
+        heard = self.listen("Meta+D", [
+            (1, 32, 1), (1, 32, 0), (1, 125, 1), (1, 32, 1), (1, 125, 0)])
+        self.assertEqual(heard, [
+            ("triggered", "toggle", 1), ("released", "toggle", 0)])
+
+    def test_only_the_matching_keyboard_releases_and_unplug_interrupts(self):
+        heard = self.listen("Ctrl+Space", [
+            (1, 29, 1), (2, 57, 1), (2, 57, 2), (1, 57, 0),
+            (1, 29, 0), (2, 57, 0), (1, 29, 1), (2, 57, 1),
+            (2, 57, 0), (2, 57, 1), (1, None, None)])
+        self.assertEqual(heard, [
+            ("triggered", "toggle", 9), ("released", "toggle", 6),
+            ("triggered", "toggle", 3), ("released", "toggle", 2),
+            ("triggered", "toggle", 1), ("interrupted", "toggle", 0)])
 
 
 @linux_only
@@ -1290,9 +1374,22 @@ class FakeCarbon:
         return 7000
 
     def InstallEventHandler(self, target, callback, count, spec, data, out):
+        self.callback = callback
+        self.kinds = [spec[index].eventKind for index in range(count)]
         if self.install == 0:
             out._obj.value = 8000
         return self.install
+
+    def GetEventKind(self, event):
+        return event or 5
+
+    def GetEventTime(self, event):
+        return 9.0 if event == 5 else 10.25
+
+    def send(self, identifier, kind):
+        self.pressed_id = identifier
+        if kind in self.kinds:
+            self.callback(None, kind, None)
 
     def RegisterEventHotKey(self, key, modifiers, identifier, target, options, out):
         if self.register != 0:
@@ -1346,6 +1443,26 @@ class CarbonListener(DikteTest):
         self.heard = []
         self.listener.triggered.connect(self.heard.append)
 
+    def test_queued_shortcuts_keep_their_original_press_duration(self):
+        self.listener.start({"toggle": "Cmd+Space"}, held={"toggle"})
+        durations = []
+        self.listener.released.connect(
+            lambda slot, duration=None: durations.append(duration))
+        self.carbon.send(1, 5)
+        self.carbon.send(1, 6)
+        self.assertEqual(durations, [1.25])
+
+    def test_carbon_pairs_only_watched_presses_and_releases(self):
+        self.listener.start({"toggle": "Cmd+Space", "ask": "Cmd+A"},
+                            held={"toggle"})
+        pressed, released = [], []
+        self.listener.triggered.connect(pressed.append)
+        self.listener.released.connect(released.append)
+        for identifier, kind in [(1, 5), (1, 5), (2, 5), (2, 6), (1, 6), (1, 6)]:
+            self.carbon.send(identifier, kind)
+        self.assertEqual(pressed, ["toggle", "ask"])
+        self.assertEqual(released, ["toggle"])
+
     def send_key(self, code, flags, kind=12, repeat=False):
         mask, callback = self.events.CGEventTapCreate.call_args.args[3:5]
         if kind < 64 and not mask & (1 << kind):
@@ -1355,7 +1472,60 @@ class CarbonListener(DikteTest):
         self.events.CGEventGetIntegerValueField.side_effect = (
             lambda event, field: code if field == 9 else repeat)
         self.events.CGEventGetFlags.return_value = flags
+        self.events.CGEventGetTimestamp.return_value = 10_000_000_000
         self.assertEqual(callback(None, kind, 1, None), 1)
+
+    def test_held_fn_interrupts_on_delete_or_tap_loss_and_recovers(self):
+        self.fn_services()
+        released, interrupted = [], []
+        self.listener.released.connect(released.append)
+        self.listener.interrupted.connect(interrupted.append)
+        self.listener.start({"toggle_2": "Fn"}, held={"toggle_2"})
+        self.send_key(63, 0x840000)
+        self.send_key(63, 0x40000)
+        self.send_key(63, 0x800000)
+        self.assertEqual(self.heard, ["toggle_2"])
+        self.send_key(117, 0x800000, kind=10)
+        self.send_key(117, 0x800000, kind=11)
+        self.send_key(63, 0)
+        self.send_key(63, 0x800000)
+        self.send_key(0, 0, kind=0xFFFFFFFE)
+        self.send_key(63, 0)
+        self.assertEqual(interrupted, ["toggle_2", "toggle_2"])
+        self.assertEqual(released, [])
+        self.send_key(63, 0x800000)
+        self.send_key(63, 0)
+        self.assertEqual(self.heard, ["toggle_2"] * 3)
+        self.assertEqual(released, ["toggle_2"])
+
+    def test_brightness_interrupts_held_fn_without_sending_the_recording(self):
+        self.fn_services()
+        interrupted, released = [], []
+        self.listener.interrupted.connect(interrupted.append)
+        self.listener.released.connect(released.append)
+        self.listener.start({"toggle": "Fn"}, held={"toggle"})
+        self.send_key(63, 0x800000)
+        self.send_key(0, 0x800000, kind=14)
+        self.send_key(63, 0x800000)
+        self.send_key(63, 0)
+        self.assertEqual(self.heard, ["toggle"])
+        self.assertEqual(interrupted, ["toggle"])
+        self.assertEqual(released, [])
+
+    def test_lost_carbon_release_does_not_interrupt_a_held_fn(self):
+        self.fn_services()
+        interrupted, released = [], []
+        self.listener.interrupted.connect(interrupted.append)
+        self.listener.released.connect(released.append)
+        self.listener.start({"toggle": "Fn", "toggle_2": "Cmd+A"},
+                            held={"toggle", "toggle_2"})
+        self.carbon.send(2, 5)
+        self.send_key(63, 0x800000)
+        self.carbon.parameter_result = -50
+        self.carbon.send(2, 6)
+        self.assertEqual(interrupted, ["toggle_2"])
+        self.send_key(63, 0)
+        self.assertEqual(released, ["toggle"])
 
     def test_fn_reports_and_fires_the_extra_slot(self):
         self.fn_services()
@@ -1672,6 +1842,8 @@ class FakeWinHotkeys:
         self.refused = set()    # (modifiers, key) another program holds
         self.unregistered = []
         self.queue = queue.Queue()
+        self.down = set()
+        self.checked = set()
 
     # --- user32
     def RegisterHotKey(self, hwnd, identifier, modifiers, key):
@@ -1686,7 +1858,11 @@ class FakeWinHotkeys:
         return 1
 
     def PeekMessageW(self, reference, hwnd, low, high, remove):
-        return 0
+        return not self.queue.empty()
+
+    def GetAsyncKeyState(self, code):
+        self.checked.add(code)
+        return 0x8000 if code in self.down else 1
 
     def GetMessageW(self, reference, hwnd, low, high):
         kind, wparam = self.queue.get()
@@ -1733,6 +1909,32 @@ class WinListener(DikteTest):
         while len(seen) < count and time.monotonic() < deadline:
             time.sleep(0.01)
         return seen
+
+    def test_only_active_windows_chords_are_checked_until_release(self):
+        pressed, released, interrupted = [], [], []
+        direct = Qt.ConnectionType.DirectConnection
+        self.listener.triggered.connect(pressed.append, direct)
+        self.listener.released.connect(released.append, direct)
+        self.listener.interrupted.connect(interrupted.append, direct)
+        self.listener.start({"toggle_2": "Ctrl+Space", "ask": "F9"},
+                            held={"toggle_2"})
+        self.api.press(2)
+        self.assertEqual(self.settles(pressed), ["ask"])
+        self.assertFalse(self.api.checked)
+        for index, code in enumerate((0x11, 0x20), 1):
+            self.api.down = {0x11, 0x20}
+            self.api.press(1)
+            self.assertEqual(self.settles(pressed, index + 1)[-1], "toggle_2")
+            self.assertEqual(self.settles(self.api.checked, 2), {0x11, 0x20})
+            self.assertEqual(len(released), index - 1)
+            self.api.down.remove(code)
+            self.assertEqual(self.settles(released, index), ["toggle_2"] * index)
+        self.api.down = {0x11, 0x20}
+        self.api.press(1)
+        self.assertEqual(len(self.settles(pressed, 4)), 4)
+        self.listener.stop()
+        self.assertEqual(interrupted, ["toggle_2"])
+        self.assertEqual(self.api.registered, {})
 
     def test_windows_reports_the_extra_slot(self):
         self.assertTrue(self.listener.start({"toggle_2": "Ctrl+F2"}))

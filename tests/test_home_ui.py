@@ -660,6 +660,39 @@ class Round6(HomeFixture):
         self.controller.recording = True
         self.window.refresh()
 
+    def test_the_hint_follows_the_mode_and_the_keys_actually_held(self):
+        self.conf["shortcut"] = "ctrl+space"
+        self.conf["shortcut_extras"] = ["Ctrl+J"]
+        self.conf["shortcut_modes"] = {"toggle": "hybrid", "toggle_2": "hold"}
+        self.conf["auto_paste"] = True
+        self.window.refresh()
+        self.assertEqual(self.window.capture_hint.text(),
+                         "Tap or hold Ctrl + Space to dictate and paste")
+        self.controller.held_dictation = "toggle_2"
+        self.record(from_button=False)
+        self.assertEqual(self.window.capture_hint.text(),
+                         "Release Ctrl + J to stop and paste")
+        self.controller.held_dictation = None
+        self.record(from_button=True)
+        self.assertEqual(self.window.capture_hint.text(), "Ctrl + Space to stop and copy")
+        self.controller.state = "idle"
+        self.controller.recording = False
+        self.conf["shortcut_modes"] = {"toggle": "hold"}
+        self.conf["auto_paste"] = False
+        self.window.refresh()
+        self.assertEqual(self.window.capture_hint.text(),
+                         "Hold Ctrl + Space to talk, release to copy")
+
+    def test_hybrid_hint_keeps_the_release_time_in_turkish(self):
+        i18n.set_language("tr")
+        self.conf["shortcut"] = "Fn"
+        self.conf["shortcut_modes"] = {"toggle": "hybrid"}
+        self.conf["auto_paste"] = True
+        self.controller.held_dictation = "toggle"
+        self.record(from_button=False)
+        self.assertEqual(self.window.capture_hint.text(),
+                         "Fn tuşunu 1 saniye sonra bırakınca metin yapıştırılır")
+
     def test_the_hint_says_how_the_shortcut_stops_this_recording(self):
         self.conf["shortcut"] = "ctrl+space"
         self.conf["auto_paste"] = True

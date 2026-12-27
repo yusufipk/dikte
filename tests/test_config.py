@@ -26,6 +26,20 @@ from tests.support import DikteTest, posix_only
 
 
 class Loading(DikteTest):
+    def test_only_dictation_slots_keep_non_default_modes(self):
+        self.write_config({"shortcut_modes": []})
+        self.assertEqual(cfg.Config()["shortcut_modes"], {})
+        self.write_config({"shortcut_modes": {
+            "toggle": "hold", "toggle_2": "toggle", "toggle_3": [],
+            "toggle_10": "hybrid", "toggle_11": "hold", "ask": "hold",
+        }})
+        conf = cfg.Config()
+        conf.save()
+        self.assertEqual(cfg.Config()["shortcut_modes"],
+                         {"toggle": "hold", "toggle_10": "hybrid"})
+        self.assertEqual(cfg.hotkey.shortcut_mode(conf, "toggle_10"), "hybrid")
+        self.assertEqual(cfg.hotkey.shortcut_mode(conf, "toggle_3"), "toggle")
+
     def test_only_nine_extra_slots_survive_malformed_settings(self):
         self.write_config({"shortcut_extras": "Ctrl+F1"})
         self.assertEqual(cfg.Config()["shortcut_extras"], [])

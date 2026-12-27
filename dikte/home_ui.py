@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
     QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
-from . import api, assistant, audio, cleanup, config as cfg, ggml, overlay, profiles
+from . import api, assistant, audio, cleanup, config as cfg, ggml, hotkey, overlay, profiles
 from .i18n import t
 from .settings_ui import (CLEANUP_PROVIDERS, _retryable, agent_name, history_brief, history_context,
                           history_kind, history_title)
@@ -1502,10 +1502,11 @@ class HomeWindow(QWidget):
         if label.accessibleName() != words:
             label.setAccessibleName(words)
 
-    def _shortcut_words(self):
+    def _shortcut_words(self, slot="toggle"):
         # As a keyboard says it, whatever case it was stored in.
+        shortcut = hotkey.dictation_shortcuts(self.conf).get(slot, "")
         return " + ".join(part.strip()[:1].upper() + part.strip()[1:]
-                          for part in self.conf["shortcut"].split("+") if part.strip())
+                          for part in shortcut.split("+") if part.strip())
 
     def refresh(self, *_):
         app, conf = self.controller, self.conf
@@ -1618,9 +1619,9 @@ class HomeWindow(QWidget):
         elif not live and self._meter_timer.isActive():
             self._meter_timer.stop()
 
-    def _keys(self):
+    def _keys(self, slot="toggle"):
         """The dictation shortcut as the keys printed on a keyboard."""
-        return [part for part in self._shortcut_words().split(" + ") if part]
+        return [part for part in self._shortcut_words(slot).split(" + ") if part]
 
     def _destination(self, shortcut, recording=False, pastes=None):
         """What the shortcut does, in the words after its keycaps: how it
@@ -1637,8 +1638,26 @@ class HomeWindow(QWidget):
     def _show_hint(self, invite=False, recording=False, pastes=None):
         """The line under the record button: the shortcut and where its text
         goes, or, just after setup, the invitation to try it."""
-        keys = self._keys()
-        if invite and keys:
+        held = getattr(self.controller, "held_dictation", None) if recording else None
+        slot = held or "toggle"
+        keys = self._keys(slot)
+        mode = hotkey.shortcut_mode(self.conf, slot)
+        if keys and mode != "toggle" and (held or not recording):
+            if held and mode == "hybrid":
+                hint = (t("Release {shortcut} after 1 second to paste") if pastes
+                        else t("Release {shortcut} after 1 second to copy"))
+            elif held:
+                hint = (t("Release {shortcut} to stop and paste") if pastes
+                        else t("Release {shortcut} to stop and copy"))
+            elif mode == "hold":
+                hint = (t("Hold {shortcut} to talk, release to paste") if pastes
+                        else t("Hold {shortcut} to talk, release to copy"))
+            else:
+                hint = (t("Tap or hold {shortcut} to dictate and paste") if pastes
+                        else t("Tap or hold {shortcut} to dictate and copy"))
+            before, _, after = hint.partition("{shortcut}")
+            self.capture_hint.set(keys, after.strip(), before=before.strip())
+        elif invite and keys:
             self.capture_hint.set(keys, t("in any program and start talking."),
                                   before=t("All set. Press"))
         else:

@@ -245,6 +245,23 @@ class ConfigCommands(DikteTest):
             code = func(Options(**values))
         return code, out.getvalue(), err.getvalue()
 
+    def test_only_saved_held_modes_remove_desktop_toggles(self):
+        self.config(shortcut="Ctrl+F7", shortcut_extras=["Ctrl+J"]).save()
+        modes = '{"toggle":"hold","toggle_2":"hybrid"}'
+        with mock.patch.object(hotkey, "backend", return_value=hotkey.GNOME), \
+                mock.patch.object(hotkey.glob, "glob", return_value=["fake"]), \
+                mock.patch.object(hotkey.os, "access", return_value=True), \
+                mock.patch.object(hotkey, "remove_shortcut") as remove, \
+                mock.patch.object(ipc, "send"):
+            with mock.patch.object(cfg.Config, "save", side_effect=OSError):
+                self.run_cmd(cli.cmd_config_set, key="shortcut_modes", value=modes)
+            remove.assert_not_called()
+            code, _, error = self.run_cmd(cli.cmd_config_set, key="shortcut_modes",
+                                          value=modes)
+            self.assertEqual(code, 0, error)
+            self.assertCountEqual(remove.call_args_list, [
+                mock.call("dikte-toggle.desktop"), mock.call("dikte-toggle-2.desktop")])
+
     def test_reading_a_setting(self):
         code, out, _ = self.run_cmd(cli.cmd_config_get, key="cleanup_model")
         self.assertEqual(code, 0)
@@ -525,6 +542,26 @@ class ShortcutStatus(DikteTest):
                     *(mock.call(f"dikte-toggle-{slot}.desktop")
                       for slot in range(2, 11)),
                 ])
+
+    def test_offline_desktop_shortcut_cannot_report_a_live_hold(self):
+        self.config(shortcut_modes={"toggle": "hold"}).save()
+        with mock.patch.object(hotkey, "shortcut_status", return_value="Ctrl+F7"):
+            _, answer, _ = self.status(None)
+        self.assertIsNone(answer["shortcuts"]["toggle"]["registered"])
+
+    def test_installer_cannot_turn_a_held_key_into_a_desktop_toggle(self):
+        for desktop, mode in ((hotkey.KDE, "hold"), (hotkey.GNOME, "hybrid")):
+            self.config(shortcut="Ctrl+F7", shortcut_modes={"toggle": mode}).save()
+            with mock.patch.object(hotkey, "backend", return_value=desktop), \
+                    mock.patch.object(hotkey, "conflicting_shortcuts", return_value=[]), \
+                    mock.patch.object(hotkey, "install_shortcut", return_value=(True, "")) as install, \
+                    mock.patch.object(ipc, "send"):
+                code, _, error = self.run_cmd(
+                    cli.cmd_shortcut, shortcut="install", which="toggle",
+                    combo="Ctrl+F7", force=True)
+            install.assert_not_called()
+            self.assertNotEqual(code, 0)
+            self.assertIn(mode, error)
 
     def test_fn_can_be_saved_as_a_mac_shortcut(self):
         with mock.patch.object(hotkey.sys, "platform", "darwin"), \

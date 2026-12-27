@@ -554,6 +554,15 @@ TR = {
     # --- settings: shortcut ------------------------------------------------
     "Shortcut {number}": "Kısayol {number}",
     "Add shortcut": "Kısayol ekle",
+    "{shortcut} mode": "{shortcut} modu",
+    "Push to talk": "Bas-konuş",
+    "Hybrid": "Karma",
+    "In Hybrid mode, tap once to start and again to stop. Hold for "
+    "at least 1 second to stop on release.":
+        "Karma modda başlatmak için bir kez, bitirmek için tekrar bas. "
+        "En az 1 saniye basılı tutarsan tuşu bırakınca kayıt biter.",
+    "Push to talk and Hybrid need permission to read /dev/input.":
+        "Bas-konuş ve Karma modları için /dev/input okuma izni gerekir.",
     "Delete shortcut {number}": "{number}. kısayolu sil",
     "Unregister": "Kaydı kaldır",
     "{shortcut} is already in use. Choose another shortcut.":
@@ -605,11 +614,11 @@ TR = {
     "The shortcut starts working as soon as it is installed.":
         "Kısayol kurulur kurulmaz çalışmaya başlar.",
     "Dikte asks macOS for these combinations while it runs. "
-    "Fn works when you release it on its own. It needs Input "
+    "Use Fn on its own. It needs Input "
     "Monitoring. If Fn also opens emoji or changes the input "
     "source, choose Do Nothing for Fn in Keyboard settings.":
         "Dikte çalışırken bu kısayolları macOS'tan ister. Fn'ye tek başına "
-        "basıp bıraktığında kısayol çalışır. Bunun için Giriş İzleme izni "
+        "bas. Bunun için Giriş İzleme izni "
         "gerekir. Fn emoji panelini açıyorsa veya giriş kaynağını değiştiriyorsa "
         "Klavye ayarlarında Fn için Hiçbir Şey Yapma'yı seç.",
     "Dikte asks Windows for these combinations itself, while it is running. "
@@ -1816,6 +1825,22 @@ TR = {
     "More information": "Daha fazla bilgi",
     "Clean up with {service}": "{service} ile temizle",
     "Please wait": "Lütfen bekleyin",
+    "Release {shortcut} after 1 second to paste":
+        "{shortcut} tuşunu 1 saniye sonra bırakınca metin yapıştırılır",
+    "Release {shortcut} after 1 second to copy":
+        "{shortcut} tuşunu 1 saniye sonra bırakınca metin kopyalanır",
+    "Release {shortcut} to stop and paste":
+        "Bitirip yapıştırmak için {shortcut} tuşunu bırak",
+    "Release {shortcut} to stop and copy":
+        "Bitirip kopyalamak için {shortcut} tuşunu bırak",
+    "Hold {shortcut} to talk, release to paste":
+        "{shortcut} tuşunu basılı tut, yapıştırmak için bırak",
+    "Hold {shortcut} to talk, release to copy":
+        "{shortcut} tuşunu basılı tut, kopyalamak için bırak",
+    "Tap or hold {shortcut} to dictate and paste":
+        "Dikte edip yapıştırmak için {shortcut} tuşuna kısa bas veya basılı tut",
+    "Tap or hold {shortcut} to dictate and copy":
+        "Dikte edip kopyalamak için {shortcut} tuşuna kısa bas veya basılı tut",
     "to stop and paste": "durdurup yapıştırmak için",
     "to stop and copy": "durdurup kopyalamak için",
     "Picks a profile by the program in front.": "Profili öndeki programa göre seçer.",

@@ -666,10 +666,14 @@ def cmd_config_set(opts):
         return fail(opts, exc, 2)
 
     conf = cfg.Config()
+    before = dict(conf.data)
     _set_config_value(conf, opts.key, value)
     try:
-        conf.save()
-    except OSError as exc:
+        if opts.key == "shortcut_modes":
+            hotkey.save_shortcuts(conf, before)
+        else:
+            conf.save()
+    except (OSError, ValueError) as exc:
         return fail(opts, exc)
     _tell_instance_to_reload()
     return out(opts, {"ok": True, "key": opts.key, "value": value},
@@ -867,6 +871,8 @@ def cmd_shortcut(opts):
         for name, combo in hotkey.configured_shortcuts(conf).items():
             if name in registered:
                 held = registered[name]
+            elif hotkey.shortcut_mode(conf, name) != "toggle":
+                held = None
             else:
                 spec = hotkey.shortcut_spec(name)
                 held = hotkey.shortcut_status(spec.desktop_id)
@@ -890,6 +896,10 @@ def cmd_shortcut(opts):
         return out(opts, {"ok": True, "removed": opts.which}, message)
 
     spec = hotkey.SHORTCUTS[opts.which]
+    mode = hotkey.shortcut_mode(conf, opts.which)
+    if mode != "toggle" and hotkey.installs_shortcuts():
+        return fail(opts, f"Dikte handles {mode} mode while running. "
+                    "Switch to toggle mode to install a desktop shortcut.")
     combo = (opts.combo or conf[spec.setting]
              or hotkey.default_combo(opts.which)).strip()
     if not combo:

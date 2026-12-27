@@ -126,9 +126,10 @@ class Present(unittest.TestCase):
 
 
 class Wiring(DikteTest):
-    def start_with_shortcuts(self):
+    def start_with_shortcuts(self, modes=None, fallback=True):
         self.config(shortcut="Ctrl+Space", shortcut_extras=["", "Ctrl+F8"],
-                    evdev_hotkey=True, selection_assist=False).save()
+                    shortcut_modes=modes or {}, evdev_hotkey=fallback,
+                    selection_assist=False).save()
         listener = mock.Mock(running=True)
         with mock.patch.object(app.hotkey, "listener", return_value=listener), \
                 only_these_tools():
@@ -136,6 +137,196 @@ class Wiring(DikteTest):
         self.addCleanup(dikte.tray.hide)
         self.addCleanup(dikte.update_ticker.stop)
         return dikte
+
+    def recording_with_shortcuts(self, modes):
+        dikte = self.start_with_shortcuts(modes)
+        for name in ("recorder", "overlay", "ticker", "cues", "_the_front",
+                     "_the_profile", "_give_the_front_back", "_unmute", "_cue",
+                     "_offer_lengths", "_expect_cleanup", "_refresh_tray"):
+            setattr(dikte, name, mock.Mock())
+        return dikte
+
+    def test_hold_stops_once_on_release_despite_repeat(self):
+        dikte = self.recording_with_shortcuts({"toggle_3": "hold"})
+        press = dikte.evdev.triggered.connect.call_args.args[0]
+        press("toggle_3")
+        press("toggle_3")
+        self.assertEqual(dikte.state, app.RECORDING)
+        self.assertEqual(dikte.held_dictation, "toggle_3")
+        release = dikte.evdev.released.connect.call_args.args[0]
+        release("toggle_3", 0.25)
+        release("toggle_3", 0.25)
+        self.assertIsNone(dikte.held_dictation)
+        dikte.recorder.stop.assert_called_once_with()
+
+    def test_hybrid_tap_stays_open_until_another_press(self):
+        for duration, recording in ((0.999, True), (1.0, False)):
+            dikte = self.recording_with_shortcuts({"toggle": "hybrid"})
+            press = dikte.evdev.triggered.connect.call_args.args[0]
+            release = dikte.evdev.released.connect.call_args.args[0]
+            with mock.patch.object(app.time, "monotonic", return_value=10):
+                press("toggle")
+                release("toggle", duration)
+            self.assertEqual(dikte.state == app.RECORDING, recording)
+            self.assertIsNone(dikte.held_dictation)
+            if recording:
+                press("toggle")
+                release("toggle", 0.25)
+            dikte.recorder.stop.assert_called_once_with()
+            self.assertEqual(dikte.recorder.start.call_count, 1)
+
+    def test_interruption_discards_only_the_run_that_key_started(self):
+        dikte = self.recording_with_shortcuts({"toggle": "hold"})
+        press = dikte.evdev.triggered.connect.call_args.args[0]
+        press("toggle")
+        interrupt = dikte.evdev.interrupted.connect.call_args.args[0]
+        interrupt("toggle")
+        dikte.recorder.cancel.assert_called_once_with()
+        dikte.recorder.stop.assert_not_called()
+        press("toggle")
+        dikte.cancel()
+        dikte.start()
+        interrupt("toggle")
+        self.assertEqual(dikte.state, app.RECORDING)
+        self.assertIsNone(dikte.held_dictation)
+
+    def test_only_standalone_fn_release_stops_an_open_recording(self):
+        for mode in ("hold", "hybrid"):
+            dikte = self.recording_with_shortcuts({"toggle": mode})
+            dikte.conf["shortcut"] = "Fn"
+            with only_these_tools():
+                dikte._apply_settings()
+            press = dikte.evdev.triggered.connect.call_args.args[0]
+            release = dikte.evdev.released.connect.call_args.args[0]
+            interrupt = dikte.evdev.interrupted.connect.call_args.args[0]
+            dikte.start()
+            press("toggle")
+            interrupt("toggle")
+            self.assertEqual(dikte.state, app.RECORDING)
+            dikte.recorder.cancel.assert_not_called()
+            press("toggle")
+            dikte.recorder.stop.assert_not_called()
+            release("toggle", 0.25)
+            dikte.recorder.stop.assert_called_once_with()
+            press("toggle")
+            interrupt("toggle")
+            dikte.recorder.cancel.assert_called_once_with()
+            dikte.start()
+            press("toggle")
+            press("toggle_3")
+            self.assertEqual(dikte.recorder.stop.call_count, 2)
+            dikte.start()
+            release("toggle", 0.25)
+            self.assertEqual(dikte.state, app.RECORDING)
+
+    def test_another_shortcut_stops_once_and_old_release_spares_next_run(self):
+        dikte = self.recording_with_shortcuts({"toggle": "hold"})
+        press = dikte.evdev.triggered.connect.call_args.args[0]
+        press("toggle")
+        press("toggle_3")
+        dikte.recorder.stop.assert_called_once_with()
+        dikte.start()
+        dikte.evdev.released.connect.call_args.args[0]("toggle", 0.25)
+        self.assertEqual(dikte.state, app.RECORDING)
+        dikte.recorder.stop.assert_called_once_with()
+
+    @mock.patch.object(app.hotkey, "installs_shortcuts", return_value=True)
+    def test_desktop_keeps_held_keys_after_retiring_fallback(self, registry):
+        for fallback in (True, False):
+            dikte = self.start_with_shortcuts({"toggle_3": "hold"}, fallback)
+            if fallback:
+                with mock.patch.object(dikte, "_toggle"):
+                    dikte.evdev.triggered.connect.call_args.args[0]("toggle")
+                    dikte.toggle()
+            dikte.evdev.start.assert_called_with(
+                {"toggle_3": "Ctrl+F8"}, held={"toggle_3"})
+            with mock.patch.dict(app.hotkey._REGISTERED,
+                                 {"dikte-toggle-3.desktop": "Ctrl+F8"}), \
+                    mock.patch.object(app.hotkey, "shortcut_status",
+                                      return_value="Ctrl+F9"):
+                shortcuts = dikte.status()["shortcuts"]
+            self.assertEqual(shortcuts["toggle_3"], "Ctrl+F8")
+            self.assertEqual(shortcuts["toggle"], "Ctrl+F9")
+
+    @mock.patch.object(app.hotkey, "installs_shortcuts", return_value=True)
+    def test_stale_desktop_toggle_does_not_end_a_held_run(self, registry):
+        dikte = self.recording_with_shortcuts({"toggle_3": "hold"})
+        dikte.evdev.triggered.connect.call_args.args[0]("toggle_3")
+        with mock.patch.object(app.hotkey, "shortcut_status",
+                               {"dikte-toggle-3.desktop": "Ctrl+F8"}.get):
+            dikte.toggle()
+        dikte.recorder.stop.assert_not_called()
+        dikte.evdev.released.connect.call_args.args[0]("toggle_3", 0.25)
+        dikte.recorder.stop.assert_called_once_with()
+
+    @mock.patch.object(app.hotkey, "installs_shortcuts", return_value=True)
+    def test_pause_echo_keeps_a_held_recording(self, registry):
+        dikte = self.recording_with_shortcuts({"toggle": "hold"})
+        press = dikte.evdev.triggered.connect.call_args.args[0]
+        press("toggle")
+        press("pause")
+        dikte.toggle_pause()
+        dikte.recorder.cancel.assert_not_called()
+        self.assertTrue(dikte.paused)
+        dikte.evdev.released.connect.call_args.args[0]("toggle", 0.25)
+        dikte.recorder.stop.assert_called_once_with()
+
+    @mock.patch.object(app.hotkey, "installs_shortcuts", return_value=True)
+    def test_late_desktop_echo_neither_restarts_nor_ends_dictation(self, registry):
+        for mode in ("hold", "hybrid"):
+            dikte = self.recording_with_shortcuts({"toggle_3": mode})
+            dikte.evdev.triggered.connect.call_args.args[0]("toggle_3")
+            dikte.evdev.released.connect.call_args.args[0]("toggle_3", 0.25)
+            with mock.patch.object(app.hotkey, "shortcut_status",
+                                   {"dikte-toggle-3.desktop": "Ctrl+F8"}.get):
+                dikte.toggle()
+            self.assertEqual(dikte.recorder.start.call_count, 1)
+            self.assertEqual(dikte.state == app.RECORDING, mode == "hybrid")
+
+    def test_reapply_retries_only_when_a_shortcut_is_missing(self):
+        dikte = self.start_with_shortcuts()
+        dikte.conf["shortcut"] = "Fn"
+        with only_these_tools():
+            dikte._apply_settings()
+            registered = dict(dikte.evdev.start.call_args.args[0])
+            registered.pop("toggle")
+            with mock.patch.object(app.hotkey, "listener_shortcut", registered.get):
+                dikte.evdev.start.reset_mock()
+                dikte._apply_settings()
+                dikte.evdev.start.assert_called_once()
+                registered["toggle"] = "Fn"
+                dikte._apply_settings()
+                dikte.evdev.start.assert_called_once()
+
+    def test_only_a_changed_binding_interrupts_and_drops_queued_events(self):
+        dikte = self.recording_with_shortcuts({"toggle": "hold"})
+        old_press = dikte.evdev.triggered.connect.call_args.args[0]
+        old_release = dikte.evdev.released.connect.call_args.args[0]
+        old_press("toggle")
+        with only_these_tools():
+            dikte._apply_settings()
+            dikte.evdev.start.assert_called_once()
+            dikte.recorder.cancel.assert_not_called()
+            dikte.conf["shortcut"] = "Ctrl+F5"
+            dikte._apply_settings()
+        dikte.recorder.cancel.assert_called_once_with()
+        old_press("toggle")
+        self.assertEqual(dikte.state, app.IDLE)
+        dikte.evdev.triggered.connect.call_args.args[0]("toggle")
+        old_release("toggle", 0.25)
+        self.assertEqual(dikte.state, app.RECORDING)
+        dikte.recorder.stop.assert_not_called()
+
+    @mock.patch.object(app.hotkey, "installs_shortcuts", return_value=True)
+    def test_failed_fallback_save_keeps_the_listener(self, registry):
+        dikte = self.start_with_shortcuts({"toggle_3": "hold"})
+        with mock.patch.object(dikte, "_toggle"), mock.patch.object(dikte, "tray"), \
+                mock.patch.object(dikte.conf, "save", side_effect=OSError("full")):
+            dikte.evdev.triggered.connect.call_args.args[0]("toggle")
+            dikte.toggle()
+        self.assertTrue(dikte.conf["evdev_hotkey"])
+        dikte.evdev.start.assert_called_once()
+        dikte.evdev.stop.assert_not_called()
 
     def test_listener_keeps_the_first_key_and_skips_removed_keys(self):
         dikte = self.start_with_shortcuts()

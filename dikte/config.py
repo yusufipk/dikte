@@ -575,6 +575,7 @@ DEFAULTS = {
     # so there Dikte starts on a combination a stock system leaves free.
     "shortcut": "Ctrl+Option+Space" if _MACOS else "Ctrl+Space",
     "shortcut_extras": [],
+    "shortcut_modes": {},
     # Ctrl+Alt+Space rather than Escape: the combination the recording started
     # with, one modifier along. Escape belongs to whatever window has focus, and
     # while you are dictating something else usually has it. On a Mac that same
@@ -721,6 +722,7 @@ def _replace_with_retry(tmp, target):
 # rather than reaching code that would trip over it.
 _SHAPES = {
     "shortcut_extras": list,
+    "shortcut_modes": dict,
     "openrouter_mai_clean": bool,
     "overlay_lengths": bool,
     "dictionary_learning": bool,
@@ -807,6 +809,10 @@ class Config:
             combo.strip() if isinstance(combo, str) else ""
             for combo in self.data["shortcut_extras"][:hotkey.DICTATION_LIMIT - 1]
         ]
+        self.data["shortcut_modes"] = {
+            slot: mode for slot in hotkey.DICTATION_SLOTS
+            if (mode := hotkey.shortcut_mode(self, slot)) != "toggle"
+        }
         stored_prompt = self.data["cleanup_prompt"].strip()
         if stored_prompt and _fingerprint(stored_prompt) in LEGACY_PROMPTS:
             self.data["cleanup_prompt"] = ""
