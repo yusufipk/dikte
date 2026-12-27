@@ -13,7 +13,6 @@ from . import api
 from .presets import ALIASES, PRESETS, model_setting
 from . import ggml
 from . import hardware
-from . import hotkey
 from . import i18n
 from . import paste
 from . import paths
@@ -22,6 +21,9 @@ from .i18n import t
 
 
 _MACOS = sys.platform == "darwin"
+DICTATION_LIMIT = 10
+DICTATION_SLOTS = ("toggle", *(f"toggle_{slot}"
+                               for slot in range(2, DICTATION_LIMIT + 1)))
 
 # In paths.py rather than here, because ggml.py needs the same answer and
 # cannot ask this module: the import already runs the other way.
@@ -805,7 +807,7 @@ class Config:
                 self.data[key] = type(DEFAULTS[key])(DEFAULTS[key])
         self.data["shortcut_extras"] = [
             combo.strip() if isinstance(combo, str) else ""
-            for combo in self.data["shortcut_extras"][:hotkey.DICTATION_LIMIT - 1]
+            for combo in self.data["shortcut_extras"][:DICTATION_LIMIT - 1]
         ]
         stored_prompt = self.data["cleanup_prompt"].strip()
         if stored_prompt and _fingerprint(stored_prompt) in LEGACY_PROMPTS:

@@ -9,6 +9,7 @@ config and now shadows the default.
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import threading
 import time
@@ -26,6 +27,12 @@ from tests.support import DikteTest, posix_only
 
 
 class Loading(DikteTest):
+    def test_android_can_read_the_prompts_without_desktop_packages(self):
+        subprocess.run(
+            [sys.executable, "-B", "-S", "-c", "from dikte import config"],
+            cwd=pathlib.Path(__file__).resolve().parents[1], check=True,
+        )
+
     def test_only_nine_extra_slots_survive_malformed_settings(self):
         self.write_config({"shortcut_extras": "Ctrl+F1"})
         self.assertEqual(cfg.Config()["shortcut_extras"], [])
