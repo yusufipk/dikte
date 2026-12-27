@@ -552,6 +552,12 @@ TR = {
     "Saved: {path}": "Kaydedildi: {path}",
 
     # --- settings: shortcut ------------------------------------------------
+    "Shortcut {number}": "Kısayol {number}",
+    "Add shortcut": "Kısayol ekle",
+    "Delete shortcut {number}": "{number}. kısayolu sil",
+    "Unregister": "Kaydı kaldır",
+    "{shortcut} is already in use. Choose another shortcut.":
+        "{shortcut} zaten kullanımda. Başka bir kısayol seçin.",
     "Install as a {desktop} shortcut": "{desktop} kısayolu olarak kur",
     "Install as a global shortcut": "Global kısayol olarak kur",
     "Remove": "Kaldır",

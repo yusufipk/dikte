@@ -13,6 +13,7 @@ from . import api
 from .presets import ALIASES, PRESETS, model_setting
 from . import ggml
 from . import hardware
+from . import hotkey
 from . import i18n
 from . import paste
 from . import paths
@@ -573,6 +574,7 @@ DEFAULTS = {
     # input-source switch and Cmd+Space for Spotlight: neither is ours to take,
     # so there Dikte starts on a combination a stock system leaves free.
     "shortcut": "Ctrl+Option+Space" if _MACOS else "Ctrl+Space",
+    "shortcut_extras": [],
     # Ctrl+Alt+Space rather than Escape: the combination the recording started
     # with, one modifier along. Escape belongs to whatever window has focus, and
     # while you are dictating something else usually has it. On a Mac that same
@@ -718,6 +720,7 @@ def _replace_with_retry(tmp, target):
 # A value of another type (an edit by hand, a fork) falls back to the default
 # rather than reaching code that would trip over it.
 _SHAPES = {
+    "shortcut_extras": list,
     "openrouter_mai_clean": bool,
     "overlay_lengths": bool,
     "dictionary_learning": bool,
@@ -800,6 +803,10 @@ class Config:
         for key, kind in _SHAPES.items():
             if not isinstance(self.data[key], kind):
                 self.data[key] = type(DEFAULTS[key])(DEFAULTS[key])
+        self.data["shortcut_extras"] = [
+            combo.strip() if isinstance(combo, str) else ""
+            for combo in self.data["shortcut_extras"][:hotkey.DICTATION_LIMIT - 1]
+        ]
         stored_prompt = self.data["cleanup_prompt"].strip()
         if stored_prompt and _fingerprint(stored_prompt) in LEGACY_PROMPTS:
             self.data["cleanup_prompt"] = ""

@@ -71,6 +71,61 @@ class ParseShortcut(unittest.TestCase):
         self.assertEqual(hotkey.parse_shortcut(None), (None, None))
 
 
+class DictationShortcuts(DikteTest):
+    def test_configured_shortcuts_extend_the_original_six(self):
+        conf = {"shortcut": "Ctrl+Space", "cancel_shortcut": "Ctrl+D"}
+        expected = {"toggle": "Ctrl+Space", "cancel": "Ctrl+D", "pause": "",
+                    "ask": "", "meeting": "", "assist": ""}
+        self.assertEqual(hotkey.configured_shortcuts(conf), expected)
+        conf["shortcut_extras"] = ["", "Ctrl+F3"]
+        self.assertEqual(hotkey.configured_shortcuts(conf),
+                         {**expected, "toggle_3": "Ctrl+F3"})
+
+    def test_linux_reports_only_parsed_slots(self):
+        listener = hotkey.EvdevHotkey()
+        self.addCleanup(listener.stop)
+        with mock.patch.object(listener, "_open_devices", return_value=[99]), \
+                mock.patch.object(hotkey.threading, "Thread"), \
+                mock.patch.object(hotkey, "backend", return_value=hotkey.LISTENER):
+            self.assertTrue(listener.start({"toggle_2": "Ctrl+F2",
+                                            "toggle_3": "Ctrl+F13",
+                                            "custom": "Ctrl+F4"}))
+            self.assertEqual(hotkey.shortcut_status("dikte-toggle-2.desktop"),
+                             "Ctrl+F2")
+            self.assertIsNone(hotkey.shortcut_status("dikte-toggle-3.desktop"))
+
+    def test_aliases_and_modifier_order_identify_one_shortcut(self):
+        for platform, combos in (
+            ("darwin", ("Option+Cmd+D", "command + Alt + d")),
+            ("win32", ("Win+Ctrl+D", "Control+Meta+D")),
+            ("linux", ("Meta+Ctrl+D", "Control+Super+D")),
+        ):
+            with self.subTest(platform=platform), mock.patch.object(
+                    hotkey.sys, "platform", platform):
+                identities = {hotkey.shortcut_identity(c) for c in combos}
+                self.assertEqual(len(identities), 1)
+                self.assertNotIn(None, identities)
+                self.assertNotIn(hotkey.shortcut_identity("D"), identities)
+                self.assertIsNone(hotkey.shortcut_identity("Ctrl+Alt"))
+
+    def test_clearing_a_slot_keeps_the_other_desktop_entries(self):
+        conf = self.config(shortcut="Ctrl+Space",
+                           shortcut_extras=["Ctrl+F2", "Ctrl+F3"])
+        self.assertEqual(list(hotkey.dictation_shortcuts(conf)),
+                         ["toggle", "toggle_2", "toggle_3"])
+        conf["shortcut_extras"][0] = ""
+        self.assertEqual(hotkey.dictation_shortcuts(conf),
+                         {"toggle": "Ctrl+Space", "toggle_3": "Ctrl+F3"})
+        self.assertEqual(hotkey.shortcut_spec("toggle_3"), hotkey.Shortcut(
+            "toggle", "dikte-toggle-3.desktop", hotkey.SHORTCUTS["toggle"].name,
+            "shortcut_extras", ""))
+        self.assertIs(hotkey.shortcut_spec("toggle"), hotkey.SHORTCUTS["toggle"])
+        self.assertEqual(hotkey.shortcut_spec("toggle_10").desktop_id,
+                         "dikte-toggle-10.desktop")
+        self.assertIsNone(hotkey.shortcut_spec("toggle_11"))
+        self.assertIsNone(hotkey.shortcut_spec("toggle_../name"))
+
+
 class Table(unittest.TestCase):
     """The one list of global shortcuts. The command line, the settings window
     and install.sh read it instead of keeping a copy each, so what it has to
@@ -1302,6 +1357,17 @@ class CarbonListener(DikteTest):
         self.events.CGEventGetFlags.return_value = flags
         self.assertEqual(callback(None, kind, 1, None), 1)
 
+    def test_fn_reports_and_fires_the_extra_slot(self):
+        self.fn_services()
+        self.assertTrue(self.listener.start({"toggle": "Ctrl+Space",
+                                             "toggle_10": "Fn"}))
+        with mock.patch.object(hotkey.sys, "platform", "darwin"):
+            self.assertEqual(hotkey.shortcut_status("dikte-toggle-10.desktop"),
+                             "Fn")
+        self.send_key(63, 0x800000)
+        self.send_key(63, 0)
+        self.assertEqual(self.heard, ["toggle_10"])
+
     def test_fn_fires_on_its_own_release_without_claiming_a_carbon_key(self):
         self.fn_services()
         self.assertTrue(self.listener.start({"ask": "Fn"}))
@@ -1667,6 +1733,12 @@ class WinListener(DikteTest):
         while len(seen) < count and time.monotonic() < deadline:
             time.sleep(0.01)
         return seen
+
+    def test_windows_reports_the_extra_slot(self):
+        self.assertTrue(self.listener.start({"toggle_2": "Ctrl+F2"}))
+        with mock.patch.object(hotkey.sys, "platform", "win32"):
+            self.assertEqual(hotkey.shortcut_status("dikte-toggle-2.desktop"),
+                             "Ctrl+F2")
 
     def test_every_binding_is_registered_with_its_modifiers(self):
         self.assertTrue(self.listener.start({"toggle": "Ctrl+Space",

@@ -26,6 +26,20 @@ from tests.support import DikteTest, posix_only
 
 
 class Loading(DikteTest):
+    def test_only_nine_extra_slots_survive_malformed_settings(self):
+        self.write_config({"shortcut_extras": "Ctrl+F1"})
+        self.assertEqual(cfg.Config()["shortcut_extras"], [])
+        self.write_config({"shortcut_extras": [None, 42] + [" Ctrl+F3 "] * 8})
+        self.assertEqual(cfg.Config()["shortcut_extras"],
+                         ["", ""] + ["Ctrl+F3"] * 7)
+
+    def test_shortcut_extras_keep_empty_slots_across_saves(self):
+        conf = cfg.Config()
+        conf["shortcut_extras"].extend(["", "Ctrl+F3"])
+        self.assertEqual(cfg.Config()["shortcut_extras"], [])
+        conf.save()
+        self.assertEqual(cfg.Config()["shortcut_extras"], ["", "Ctrl+F3"])
+
     def test_nothing_stored_yet(self):
         conf = cfg.Config()
         self.assertEqual(conf["cleanup_model"], cfg.DEFAULTS["cleanup_model"])
