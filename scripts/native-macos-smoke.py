@@ -238,8 +238,8 @@ def production_dispatch(source, root, bundle, entry, env, artifact, results):
     processes = []
     evidence = []
 
-    def request(command):
-        answer = ipc.send(command)
+    def request(command, **kwargs):
+        answer = ipc.send(command, **kwargs)
         assert answer and answer.get('ok'), (command, answer)
         return answer
 
@@ -307,7 +307,9 @@ def production_dispatch(source, root, bundle, entry, env, artifact, results):
                     evidence[-1]['repeat_manual_pid'] = repeated['pid']
                     evidence[-1]['repeat_autostart_quiet'] = True
                     if kind == 'native':
-                        policy = request('smoke-collection-policy')
+                        # Restoring and capturing both windows can take longer
+                        # than the ordinary 800 ms command acknowledgement.
+                        policy = request('smoke-collection-policy', wait=True, timeout=5)
                         assert not policy.get('legacy'), policy
                         assert [check['window'] for check in policy.get('checks', [])] == ['home', 'settings'], policy
                         assert policy['pid'] == pid, policy
