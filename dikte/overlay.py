@@ -221,6 +221,7 @@ class Overlay(QWidget):
         self.opening = False
         self.state = "idle"
         self.message = ""
+        self.preview = ""
         self.note = ""   # a line under a recording; see set_note
         self.levels = [0.0] * BARS
         self.levels2 = [0.0] * BARS   # the other side, while a meeting records
@@ -309,6 +310,7 @@ class Overlay(QWidget):
         recorded is a command for Claude rather than something to paste."""
         self.state = "asking" if asking else "recording"
         self.message = ""
+        self.preview = ""
         self.note = ""
         self.seconds = 0.0
         self.levels = [0.0] * BARS
@@ -354,6 +356,14 @@ class Overlay(QWidget):
         """Whether the lengths are on the bar."""
         return self.state == "recording" and self.length is not None
 
+    def set_preview(self, text):
+        """Show live draft transcript lines below the ribbon."""
+        self.preview = text or ""
+        if (self.state in LIVE or self.state == "busy") and not self._concealed:
+            self._resize_to_content()
+            self._reposition()
+        self.update()
+
     def set_note(self, note):
         """A short line under the recording's ribbon, gone with the recording.
 
@@ -370,6 +380,7 @@ class Overlay(QWidget):
         """Both channels at once: your voice up, the other side down."""
         self.state = "meeting"
         self.message = ""
+        self.preview = ""
         self.seconds = 0.0
         self.levels = [0.0] * BARS
         self.levels2 = [0.0] * BARS
@@ -407,6 +418,7 @@ class Overlay(QWidget):
         """An outcome always shows, even one that was told to be quiet: waving
         the progress away asks not to be watched, not to be kept in the dark."""
         self.muted = False
+        self.preview = ""
         self.state = state
         self.message = message
         self._appear()
@@ -716,6 +728,7 @@ class Overlay(QWidget):
         self._hover("")   # a window hidden under the pointer is not always told it left
         self._hide_tip()
         self._next_line = ""
+        self.preview = ""
         self.state = "hidden"
         self._concealed = True
         self.hide()
@@ -749,6 +762,13 @@ class Overlay(QWidget):
             if self.state == "busy" and words + extra > MAX_WIDTH:
                 room = self._screen().availableGeometry().width() - 2 * MARGIN
                 width = max(width, min(BUSY_WIDTH, room, words + extra))
+        if not self.note and (self.state in LIVE or self.state == "busy"):
+            bottom = self._bottom_lines()
+            if bottom:
+                note_metrics = QFontMetrics(self._note_font())
+                width = max(width, min(MAX_WIDTH, 32 + max(
+                    note_metrics.horizontalAdvance(line) for line in bottom)))
+                height += NOTE_HEIGHT * len(bottom)
         if self.choosing:
             self._measure_choices()
             self._bare = width + LENGTH_GAP + self._lengths_width() + LENGTH_EDGE
@@ -1036,8 +1056,6 @@ class Overlay(QWidget):
                 self._draw_time(painter)
             if self.choosing:
                 self._draw_choices(painter)
-            if self.note:
-                self._draw_note(painter)
         else:
             self._draw_message(painter)
             faded = self._fading()
@@ -1049,6 +1067,8 @@ class Overlay(QWidget):
                 painter.restore()
             if self._can_dismiss:
                 self._draw_dismiss(painter)
+        if self.state in LIVE or self.state == "busy":
+            self._draw_bottom_lines(painter)
 
     @property
     def _held(self):
@@ -1284,11 +1304,47 @@ class Overlay(QWidget):
                                             Qt.TextElideMode.ElideRight, room))
         return lines
 
-    def _draw_note(self, painter):
+    def _preview_lines(self):
+        """Wrap preview text into at most NOTE_LINES trailing lines."""
+        text = " ".join(self.preview.split())
+        if not text:
+            return []
+        metrics = QFontMetrics(self._note_font())
+        room = MAX_WIDTH - 32
+        lines, words = [], text.split(" ")
+        while words:
+            line = words.pop(0)
+            while words and metrics.horizontalAdvance(f"{line} {words[0]}") <= room:
+                line += " " + words.pop(0)
+            if metrics.horizontalAdvance(line) > room:
+                line = metrics.elidedText(line, Qt.TextElideMode.ElideRight, room)
+            lines.append(line)
+        if len(lines) <= NOTE_LINES:
+            return lines
+        tail = lines[-NOTE_LINES:]
+        tail[0] = metrics.elidedText(
+            f"\u2026 {tail[0]}", Qt.TextElideMode.ElideRight, room
+        )
+        return tail
+
+    def _bottom_lines(self):
+        if self.preview:
+            return self._preview_lines()
+        if self.state in LIVE and self.note:
+            return self._note_lines()
+        return []
+
+    def _draw_bottom_lines(self, painter):
+        lines = self._bottom_lines()
+        if not lines:
+            return
         painter.setFont(self._note_font())
         painter.setPen(self.colors["muted"])
         flags = int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-        for index, line in enumerate(self._note_lines()):
+        for index, line in enumerate(lines):
             box = QRectF(16, HEIGHT - 8 + index * NOTE_HEIGHT,
                          self.width() - 32, NOTE_HEIGHT)
             painter.drawText(box, flags, line)
+
+    def _draw_note(self, painter):
+        self._draw_bottom_lines(painter)

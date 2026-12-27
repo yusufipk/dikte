@@ -2163,6 +2163,15 @@ def _whisper_args(settings):
     return args
 
 
+def _whisper_draft_args(settings):
+    threads = int(settings.get("threads") or 0)
+    if threads <= 0:
+        threads = min(4, max(1, (os.cpu_count() or 2) // 2))
+    else:
+        threads = min(4, threads)
+    return _whisper_args(dict(settings, gpu=False, device="cpu", threads=threads))
+
+
 def _llm_args(settings):
     binary = program_path(LLAMA, settings["binary"])
     if not binary:
@@ -2193,6 +2202,14 @@ whisper = Server(WHISPER, _whisper_args, {
     "binary": "",
 })
 
+whisper_draft = Server(WHISPER, _whisper_draft_args, {
+    "model": "",
+    "threads": 0,
+    "gpu": False,
+    "device": "cpu",
+    "binary": "",
+})
+
 llm = Server(LLAMA, _llm_args, {
     "model": "",
     "threads": 0,
@@ -2204,7 +2221,7 @@ llm = Server(LLAMA, _llm_args, {
     "context": 8192,
 })
 
-SERVERS = (whisper, llm)
+SERVERS = (whisper, whisper_draft, llm)
 
 
 def sweep():
