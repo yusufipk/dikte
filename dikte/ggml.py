@@ -1621,6 +1621,7 @@ class Server:
         self._idle = 0.0
         self._used = 0.0
         self._busy = 0
+        self._warmed_key = None
         # The settings on which the card Automatic picked could not load the
         # model, or went down with it. Starts on the same settings leave the
         # choice to whisper.cpp until they change or Dikte is restarted.
@@ -1669,6 +1670,34 @@ class Server:
     def running(self):
         with self._lock:
             return self._proc is not None and self._proc.poll() is None
+
+    def touch(self):
+        """Refresh the idle clock when the server is running."""
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                self._used = time.monotonic()
+                return True
+            return False
+
+    def claim_warm_key(self, key):
+        """Claim once-per-process prompt warm-up for `key`.
+
+        Returns True when this caller should prefill the prompt, or False when
+        the server is not running, is busy, or was already warmed for `key`.
+        """
+        with self._lock:
+            up = self._proc is not None and self._proc.poll() is None
+            if not up or self._busy > 0 or self._warmed_key == key:
+                return False
+            self._warmed_key = key
+            self._used = time.monotonic()
+            return True
+
+    def clear_warm_key(self, key):
+        """Release a claimed warm-up key if it is still the active one."""
+        with self._lock:
+            if self._warmed_key == key:
+                self._warmed_key = None
 
     def base_url(self):
         with self._lock:
@@ -1739,6 +1768,7 @@ class Server:
             with self._lock:
                 self._proc, self._port, self._log, self._key = proc, port, log, key
                 self._accel, self._live = accel, settings
+                self._warmed_key = None
                 self._binary = program_path(self.program,
                                             settings.get("binary", ""))
                 # Only the clock. The count is not this launch's to reset: a
@@ -1985,6 +2015,7 @@ class Server:
             self._port, self._log, self._key = 0, "", None
             self._accel, self._live = NO_ACCEL, {}
             self._binary = ""
+            self._warmed_key = None
         self._kill(proc, gently=True)
         if proc is not None:
             self._forget()

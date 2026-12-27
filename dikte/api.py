@@ -1607,6 +1607,7 @@ def cleanup(text, api_key, model, system_prompt, reasoning="",
     if provider == "local-llm":
         payload["max_tokens"] = local_ceiling(text, reasoning, context,
                                               system_prompt)
+        payload["cache_prompt"] = True
     _thinking(payload, provider, reasoning, preset)
 
     def think_anyway():
@@ -1680,6 +1681,34 @@ def cleanup(text, api_key, model, system_prompt, reasoning="",
         # the better of the two.
         raise ApiError(t("The cleanup model was cut off before it finished."))
     return read_edit(content) if marked else content
+
+
+def warm_local_prompt(base_url, model, system_prompt, reasoning="none", timeout=15.0):
+    """Prefill llama.cpp's prompt cache for `system_prompt`."""
+    if not base_url or not system_prompt:
+        return False
+    system_prompt, user, _ = cleanup_turns("ok", system_prompt, model, "")
+    payload = {
+        "model": model,
+        "temperature": 0,
+        "max_tokens": 1,
+        "cache_prompt": True,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user},
+        ],
+    }
+    _thinking(payload, "local-llm", reasoning)
+    try:
+        _request(
+            f"{base_url.rstrip('/')}/chat/completions",
+            json.dumps(payload).encode("utf-8"),
+            _headers("local-llm", "", "application/json"),
+            timeout=timeout,
+        )
+        return True
+    except ApiError:
+        return False
 
 
 def chat(messages, api_key, model, system_prompt, reasoning="",
