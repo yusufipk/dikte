@@ -13,7 +13,6 @@ from . import api
 from .presets import ALIASES, PRESETS, model_setting
 from . import ggml
 from . import hardware
-from . import hotkey
 from . import i18n
 from . import paste
 from . import paths
@@ -22,6 +21,10 @@ from .i18n import t
 
 
 _MACOS = sys.platform == "darwin"
+DICTATION_LIMIT = 10
+DICTATION_SLOTS = ("toggle", *(f"toggle_{slot}"
+                               for slot in range(2, DICTATION_LIMIT + 1)))
+SHORTCUT_MODES = ("toggle", "hold", "hybrid")
 
 # In paths.py rather than here, because ggml.py needs the same answer and
 # cannot ask this module: the import already runs the other way.
@@ -745,6 +748,15 @@ _CORNER_MIGRATION = {
 }
 
 
+def shortcut_mode(conf, name: str) -> str:
+    modes = conf.get("shortcut_modes", {})
+    if name in DICTATION_SLOTS and isinstance(modes, dict):
+        mode = modes.get(name)
+        if mode in SHORTCUT_MODES:
+            return mode
+    return "toggle"
+
+
 def _local_thread_count(value):
     """A stored whole manual count, or Automatic for malformed values."""
     if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
@@ -807,11 +819,11 @@ class Config:
                 self.data[key] = type(DEFAULTS[key])(DEFAULTS[key])
         self.data["shortcut_extras"] = [
             combo.strip() if isinstance(combo, str) else ""
-            for combo in self.data["shortcut_extras"][:hotkey.DICTATION_LIMIT - 1]
+            for combo in self.data["shortcut_extras"][:DICTATION_LIMIT - 1]
         ]
         self.data["shortcut_modes"] = {
-            slot: mode for slot in hotkey.DICTATION_SLOTS
-            if (mode := hotkey.shortcut_mode(self, slot)) != "toggle"
+            slot: mode for slot in DICTATION_SLOTS
+            if (mode := shortcut_mode(self, slot)) != "toggle"
         }
         stored_prompt = self.data["cleanup_prompt"].strip()
         if stored_prompt and _fingerprint(stored_prompt) in LEGACY_PROMPTS:

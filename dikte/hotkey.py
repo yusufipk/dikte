@@ -32,6 +32,7 @@ import time
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from . import mac_window
+from .config import DICTATION_SLOTS, SHORTCUT_MODES, shortcut_mode
 from .i18n import t
 
 DESKTOP_ID = "dikte-toggle.desktop"
@@ -70,15 +71,12 @@ SHORTCUTS = {
                        "selection_assist_shortcut", ""),
 }
 
-DICTATION_LIMIT = 10
 _DICTATION_EXTRAS = {
-    f"toggle_{slot}": SHORTCUTS["toggle"]._replace(
-        desktop_id=f"dikte-toggle-{slot}.desktop",
+    slot: SHORTCUTS["toggle"]._replace(
+        desktop_id=f"dikte-toggle-{number}.desktop",
         setting="shortcut_extras", fallback="")
-    for slot in range(2, DICTATION_LIMIT + 1)
+    for number, slot in enumerate(DICTATION_SLOTS[1:], 2)
 }
-DICTATION_SLOTS = ("toggle", *_DICTATION_EXTRAS)
-SHORTCUT_MODES = ("toggle", "hold", "hybrid")
 
 # The fallbacks above are Linux's. macOS holds Ctrl+Space for the input-source
 # switch, so asking for it there gets a combination that either loses to the
@@ -1071,15 +1069,6 @@ def shortcut_spec(which: str) -> Shortcut | None:
 def listener_shortcut(name: str) -> str | None:
     spec = shortcut_spec(name)
     return _REGISTERED.get(spec.desktop_id) if spec else None
-
-
-def shortcut_mode(conf, name: str) -> str:
-    modes = conf.get("shortcut_modes", {})
-    if name in DICTATION_SLOTS and isinstance(modes, dict):
-        mode = modes.get(name)
-        if mode in SHORTCUT_MODES:
-            return mode
-    return "toggle"
 
 
 def dictation_shortcuts(conf) -> dict[str, str]:
