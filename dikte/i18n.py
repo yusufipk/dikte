@@ -661,10 +661,12 @@ TR = {
         "kaydedilir kaydedilmez çalışır.",
     "Could not reach the macOS shortcut service: {error}":
         "macOS kısayol servisine ulaşılamadı: {error}",
-    "Allow Dikte in System Settings → Privacy & Security → Input Monitoring "
-    "to use Fn.":
+    "To use Fn, allow Dikte in System Settings → Privacy & "
+    "Security → Input Monitoring.\n"
+    "If Dikte is already on, remove it from the list and add it again.":
         "Fn tuşunu kullanmak için Sistem Ayarları → Gizlilik ve Güvenlik → "
-        "Giriş İzleme bölümünde Dikte'ye izin ver.",
+        "Giriş İzleme bölümünde Dikte'ye izin ver.\n"
+        "İzin zaten açıksa Dikte'yi listeden kaldırıp yeniden ekle.",
     "Could not listen for Fn.": "Dikte Fn tuşunu algılayamadı.",
     "Fn is already assigned in Dikte.": "Fn başka bir kısayola atanmış.",
     "macOS would not give Dikte {shortcut}; another application already holds it.":

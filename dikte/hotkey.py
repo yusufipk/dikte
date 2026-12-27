@@ -31,6 +31,7 @@ import time
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
+from . import mac_window
 from .i18n import t
 
 DESKTOP_ID = "dikte-toggle.desktop"
@@ -307,6 +308,7 @@ HOTKEY_ID_PARAMETER = "hkid"
 MAC_KEY_DOWN = 10
 MAC_KEY_UP = 11
 MAC_FLAGS_CHANGED = 12
+MAC_SYSTEM_DEFINED = 14
 MAC_FN_FLAG = 1 << 23
 MAC_MODIFIER_FLAGS = 0x1E0000
 MAC_KEYCODE_FIELD = 9
@@ -382,15 +384,20 @@ class _FnShortcut:
     def __init__(self, trigger):
         self._events, self._loop, modes = _fn_services()
         if not self._events.CGPreflightListenEventAccess():
-            raise OSError(t("Allow Dikte in System Settings → Privacy & "
-                            "Security → Input Monitoring to use Fn."))
+            raise OSError(t(
+                "To use Fn, allow Dikte in System Settings → Privacy & "
+                "Security → Input Monitoring.\n"
+                "If Dikte is already on, remove it from the list and add it again."))
         self._trigger = trigger
+        self._fn_down = False
         self._pressed = False
         self._keys_down = 0
+        self._media_down = set()
         pointer = ctypes.c_void_p
         self._callback = ctypes.CFUNCTYPE(
             pointer, pointer, ctypes.c_uint32, pointer, pointer)(self._event)
-        mask = (1 << MAC_FLAGS_CHANGED) | (1 << MAC_KEY_DOWN) | (1 << MAC_KEY_UP)
+        mask = sum(1 << kind for kind in (
+            MAC_FLAGS_CHANGED, MAC_KEY_DOWN, MAC_KEY_UP, MAC_SYSTEM_DEFINED))
         self._tap = self._events.CGEventTapCreate(
             MAC_SESSION_TAP, 0, MAC_LISTEN_ONLY, mask, self._callback, None)
         if not self._tap:
@@ -411,8 +418,20 @@ class _FnShortcut:
     def _event(self, _proxy, kind, event, _context):
         if kind in MAC_TAP_DISABLED:
             self._pressed = False
+            self._fn_down = False
             self._keys_down = 0
+            self._media_down.clear()
             self._events.CGEventTapEnable(self._tap, True)
+            return event
+        if kind == MAC_SYSTEM_DEFINED:
+            media = mac_window.media_key(event)
+            if media:
+                code, down = media
+                if down:
+                    self._media_down.add(code)
+                else:
+                    self._media_down.discard(code)
+                self._pressed = False
             return event
         field = self._events.CGEventGetIntegerValueField
         if kind in (MAC_KEY_DOWN, MAC_KEY_UP):
@@ -426,8 +445,13 @@ class _FnShortcut:
             self._pressed = False
             return event
         flags = self._events.CGEventGetFlags(event)
-        alone = not self._keys_down and not flags & MAC_MODIFIER_FLAGS
-        if flags & MAC_FN_FLAG:
+        alone = not (self._keys_down or self._media_down
+                     or flags & MAC_MODIFIER_FLAGS)
+        down = bool(flags & MAC_FN_FLAG)
+        if self._fn_down == down:
+            return event
+        self._fn_down = down
+        if down:
             self._pressed = alone
         elif self._pressed:
             self._pressed = False
