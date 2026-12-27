@@ -264,7 +264,7 @@ SHORTCUTS = [
 # Cmd+Space is Spotlight and Ctrl+Space switches input sources, so a Mac gets
 # its own shortlist. Option is what Alt is called on that keyboard.
 MAC_SHORTCUTS = [
-    "Ctrl+Option+Space", "Cmd+Shift+Space", "Ctrl+Shift+Space",
+    "Ctrl+Option+Space", "Fn", "Cmd+Shift+Space", "Ctrl+Shift+Space",
     "Ctrl+Option+A", "Ctrl+Option+D", "Ctrl+Option+M",
     "Cmd+Option+A", "Cmd+Option+D", "Cmd+Option+M",
 ]
@@ -1305,6 +1305,9 @@ class SettingsWindow(QDialog):
         # global shortcuts. One dictionary is what lets install, remove and the
         # status line be written once instead of once per key.
         self._shortcut_rows = {}
+        self._shortcut_extras = {}
+        self._shortcut_modes = {}
+        self._shortcut_actions = {}
         self._shortcut_forms = {}
         self._shortcut_tips = {}
         # Each provider keeps its own transcription model, so switching the
@@ -1478,7 +1481,7 @@ class SettingsWindow(QDialog):
         # A long entry (a model file and its "not downloaded" note) would
         # otherwise set the box's minimum width and push the page sideways.
         for box in self.tabs.findChildren(QComboBox):
-            if box not in compact:
+            if box not in compact and box not in self._shortcut_modes.values():
                 box.setSizeAdjustPolicy(
                     QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
                 meeting_model_control = (box is self.meeting_provider
@@ -1543,7 +1546,7 @@ class SettingsWindow(QDialog):
         width: every fixed list but the ones naming a device or a model file,
         whose entries are as long as somebody else decided."""
         stretch = {self.mic, self.meeting_mic, self.meeting_system, self.local_device,
-                   self.meeting_provider}
+                   self.meeting_provider, *self._shortcut_modes.values()}
         boxes = []
         for box in self.tabs.findChildren((QComboBox, QSpinBox)):
             if box in stretch or isinstance(box.parentWidget(), QSpinBox):
@@ -1577,7 +1580,7 @@ class SettingsWindow(QDialog):
             widget = widget.parentWidget()
         return ""
 
-    def _form_entries(self):
+    def _form_entries(self, saved_shortcut=None):
         """Every value the form holds, each with the page it is on."""
         entries = []
         pages = getattr(self, "_box_pages", None) or [""] * len(self._form_boxes)
@@ -1595,6 +1598,9 @@ class SettingsWindow(QDialog):
                 entries.append((page, box.isChecked()))
             else:
                 entries.append((page, box.value()))
+            if saved_shortcut is not None and box in (
+                    saved_shortcut, saved_shortcut.lineEdit()):
+                self._saved_form[len(entries) - 1] = entries[-1][1]
         models = dict(self._models)
         provider = self.transcribe_provider.currentData()
         if provider in models:
@@ -3382,8 +3388,22 @@ class SettingsWindow(QDialog):
         # key and link here.
         keys, form = self._section(t("Dictation"))
         self._shortcut_row(
-            form, "toggle", t("Start and stop"), placeholder="Ctrl+Space",
+            form, "toggle", t("Shortcut {number}", number=1), placeholder="Ctrl+Space",
         )
+        for number, slot in enumerate(hotkey.DICTATION_SLOTS[1:], 2):
+            self._shortcut_row(form, slot, t("Shortcut {number}", number=number))
+        self.shortcut_add = QPushButton(t("Add shortcut"))
+        self.shortcut_add.setObjectName("link")
+        self.shortcut_add.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.shortcut_add.setAutoDefault(False)
+        self.shortcut_add.clicked.connect(self._add_shortcut)
+        form.addRow("", self._row(self.shortcut_add))
+        form.addRow(_note(t(
+            "In Hybrid mode, tap once to start and again to stop. Hold for "
+            "at least 1 second to stop on release.")))
+        if hotkey.backend() not in (hotkey.MACOS, hotkey.WINDOWS):
+            form.addRow(_note(t(
+                "Push to talk and Hybrid need permission to read /dev/input.")))
         # The point of holding a recording is that something else came up, and
         # something else is exactly when a hand is not free for a menu.
         self._shortcut_row(
@@ -3462,9 +3482,10 @@ class SettingsWindow(QDialog):
         elif hotkey.backend() in (hotkey.MACOS, hotkey.WINDOWS):
             line = t("Dikte holds these combinations while it runs.")
             explanation = t(
-                "Dikte asks macOS for these combinations itself, while it is "
-                "running. Nothing is installed, and no other application receives "
-                "them in the meantime."
+                "Dikte asks macOS for these combinations while it runs. "
+                "Use Fn on its own. It needs Input "
+                "Monitoring. If Fn also opens emoji or changes the input "
+                "source, choose Do Nothing for Fn in Keyboard settings."
             ) if hotkey.backend() == hotkey.MACOS else t(
                 "Dikte asks Windows for these combinations itself, while it is "
                 "running. Nothing is installed, and no other application receives "
@@ -3792,16 +3813,51 @@ class SettingsWindow(QDialog):
         box = self._shortcut_box(placeholder or t("Not assigned"))
         if tooltip:
             box.setToolTip(tooltip)
-        form.addRow(label, self._row(box, *self._install_buttons(
+        buttons = self._install_buttons(
             lambda: self._install_shortcut(which),
             lambda: self._remove_shortcut(which),
-        )))
+        )
+        extra = which not in hotkey.SHORTCUTS
+        if which in hotkey.DICTATION_SLOTS:
+            row = QWidget()
+            layout = FlowLayout(row, centred=True)
+            layout.addWidget(box)
+            mode = self._shortcut_modes[which] = QComboBox()
+            mode.setAccessibleName(t("{shortcut} mode", shortcut=label))
+            labels = (t("Start and stop"), t("Push to talk"), t("Hybrid"))
+            for name, title in zip(hotkey.SHORTCUT_MODES, labels):
+                mode.addItem(title, name)
+            layout.addWidget(mode)
+            if extra:
+                delete = QPushButton(t("Delete"))
+                delete.setAccessibleName(t("Delete shortcut {number}",
+                                           number=hotkey.DICTATION_SLOTS.index(which) + 1))
+                delete.clicked.connect(lambda: self._delete_shortcut(which))
+                layout.addWidget(delete)
+            form.addRow(label, row)
+            if buttons:
+                if extra:
+                    buttons[1].setText(t("Unregister"))
+                self._shortcut_actions[which] = self._row(*buttons)
+                self._shortcut_actions[which].setEnabled(False)
+                form.addRow(self._shortcut_actions[which])
+                mode.currentIndexChanged.connect(
+                    lambda: self._refresh_shortcut_status(which))
+        elif buttons:
+            row = QWidget()
+            layout = FlowLayout(row, centred=True)
+            for control in (box, *buttons):
+                layout.addWidget(control)
+            form.addRow(label, row)
+        else:
+            form.addRow(label, self._row(box))
         status = QLabel("")
         status.setObjectName("muted")
         status.setWordWrap(True)
         form.addRow("", status)
         form.setRowVisible(status, False)
-        self._shortcut_rows[which] = (box, status, missing)
+        rows = self._shortcut_extras if extra else self._shortcut_rows
+        rows[which] = (box, status, missing)
         self._shortcut_forms[which] = form
         self._shortcut_tips[which] = missing_tip
         box.currentTextChanged.connect(lambda *_: self._refresh_shortcut_status(which))
@@ -4056,6 +4112,16 @@ class SettingsWindow(QDialog):
 
         for which, (box, _status, _missing) in self._shortcut_rows.items():
             box.setCurrentText(conf[hotkey.SHORTCUTS[which].setting])
+        self._shortcut_deletions = set()
+        shortcuts = hotkey.dictation_shortcuts(conf)
+        for slot, mode in self._shortcut_modes.items():
+            self._select_data(mode, hotkey.shortcut_mode(conf, slot)
+                              if slot in shortcuts else "toggle")
+        for slot, (box, _, _) in self._shortcut_extras.items():
+            self._show_shortcut(slot, slot in shortcuts)
+            box.setCurrentText(shortcuts.get(slot, ""))
+            if slot in shortcuts:
+                self._refresh_shortcut_status(slot)
         self.evdev_enabled.setChecked(conf["evdev_hotkey"])
 
         self.history_limit.setValue(max(0, int(conf["history_limit"])))
@@ -4254,6 +4320,21 @@ class SettingsWindow(QDialog):
             spec = hotkey.SHORTCUTS[which]
             conf[spec.setting] = (box.currentText().strip()
                                   or hotkey.default_combo(which))
+        loaded = hotkey.dictation_shortcuts(self._loaded_config)
+        shortcuts = hotkey.dictation_shortcuts(before)
+        for slot, (box, _, _) in self._shortcut_extras.items():
+            combo = box.currentText().strip()
+            if combo != loaded.get(slot, ""):
+                shortcuts[slot] = combo
+        conf["shortcut_extras"] = self._extra_combos(shortcuts)
+        modes = {}
+        for slot in hotkey.dictation_shortcuts(conf):
+            mode = self._shortcut_modes[slot].currentData()
+            if mode == hotkey.shortcut_mode(self._loaded_config, slot):
+                mode = hotkey.shortcut_mode(before, slot)
+            if mode != "toggle":
+                modes[slot] = mode
+        conf["shortcut_modes"] = modes
         conf["evdev_hotkey"] = self.evdev_enabled.isChecked()
         conf["history_limit"] = self.history_limit.value()
         # A retained form may predate a CLI reload. Only its edits take priority;
@@ -4266,8 +4347,17 @@ class SettingsWindow(QDialog):
                 continue
             if conf.data.get(key) == self._loaded_config.get(key):
                 conf.data[key] = value
+        shortcut_error = self._shortcut_error(conf.data)
+        if shortcut_error:
+            conf.data = before
+            QMessageBox.information(self, t("Shortcut"), shortcut_error)
+            return
         try:
-            conf.save()
+            switched = hotkey.save_shortcuts(conf, before)
+        except ValueError as exc:
+            conf.data = before
+            QMessageBox.information(self, t("Shortcut"), str(exc))
+            return
         except OSError as exc:
             # An antivirus or a sync tool holding the file for a beat is a
             # message, not an exit: an exception out of a Qt slot takes the
@@ -4277,6 +4367,22 @@ class SettingsWindow(QDialog):
                                 t("Could not save the settings: {error}",
                                   error=exc))
             return
+        if hotkey.installs_shortcuts():
+            for slot, previous in hotkey.dictation_shortcuts(before).items():
+                if slot in switched:
+                    continue
+                combo = shortcuts.get(slot)
+                if slot not in self._shortcut_extras or previous == combo:
+                    continue
+                desktop_id = hotkey.shortcut_spec(slot).desktop_id
+                if combo:
+                    if slot not in self._shortcut_deletions:
+                        continue
+                    registered = hotkey.shortcut_status(desktop_id)
+                    if not registered or (hotkey.shortcut_identity(registered)
+                                          == hotkey.shortcut_identity(combo)):
+                        continue
+                hotkey.remove_shortcut(desktop_id)
         # After config.json, so that a failed save above leaves the file still
         # agreeing with the setting (see dictionary.save).
         try:
@@ -4299,11 +4405,11 @@ class SettingsWindow(QDialog):
                 QMessageBox.warning(self, "Dikte",
                                     t("Could not change starting at login: {error}",
                                       error=exc))
+        self.applied.emit()
         # Also puts the box back to what the system actually says.
         self._load()
         self._saved_form = self._form_values()
         self._show_dirty()
-        self.applied.emit()
         # conf.save() has switched the language t() speaks, so the message box
         # already answers in the new one; the labels around it were translated
         # when the window was built and stay behind. Asking for the rebuild
@@ -4893,13 +4999,80 @@ class SettingsWindow(QDialog):
 
     # ---- shortcuts -------------------------------------------------------
 
+    def _shortcut_error(self, settings):
+        assigned = set()
+        for slot, combo in hotkey.configured_shortcuts(settings).items():
+            if not combo or (slot == "assist" and not settings["selection_assist"]):
+                continue
+            identity = hotkey.shortcut_identity(combo)
+            if slot in self._shortcut_extras:
+                if identity is None:
+                    return t("Could not parse the shortcut: {shortcut}",
+                             shortcut=combo)
+                if identity in assigned:
+                    return t("{shortcut} is already in use. Choose another shortcut.",
+                             shortcut=combo)
+            assigned.add(identity)
+        return ""
+
+    def _extra_combos(self, shortcuts):
+        combos = [shortcuts.get(slot, "") for slot in self._shortcut_extras]
+        while combos and not combos[-1]:
+            combos.pop()
+        return combos
+
+    def _show_shortcut(self, slot, visible):
+        box, status, _ = self._shortcut_extras[slot]
+        form = self._shortcut_forms[slot]
+        form.setRowVisible(box.parentWidget(), visible)
+        if slot in self._shortcut_actions:
+            self._refresh_shortcut_status(slot)
+        if not visible:
+            form.setRowVisible(status, False)
+        self.shortcut_add.setEnabled(any(
+            editor.parentWidget().isHidden()
+            for editor, _, _ in self._shortcut_extras.values()))
+
+    def _delete_shortcut(self, slot):
+        self._shortcut_deletions.add(slot)
+        self._select_data(self._shortcut_modes[slot], "toggle")
+        self._shortcut_extras[slot][0].setCurrentText("")
+        self._show_shortcut(slot, False)
+        self.shortcut_add.setFocus()
+
+    def _add_shortcut(self):
+        for slot, (box, _, _) in self._shortcut_extras.items():
+            if box.parentWidget().isHidden():
+                self._show_shortcut(slot, True)
+                box.setFocus()
+                return
+
+    def _can_install_shortcut(self, which):
+        mode = self._shortcut_modes.get(which)
+        return mode is None or (mode.currentData() == "toggle"
+                                and hotkey.shortcut_mode(self.conf, which) == "toggle")
+
     def _install_shortcut(self, which):
-        spec = hotkey.SHORTCUTS[which]
-        box, _status, _missing = self._shortcut_rows[which]
+        if not self._can_install_shortcut(which):
+            return
+        spec = hotkey.shortcut_spec(which)
+        box, _, _ = self._shortcut_rows.get(which) or self._shortcut_extras[which]
         combo = box.currentText().strip() or hotkey.default_combo(which)
         if not combo:
             QMessageBox.information(self, t("Shortcut"),
                                     t("Type a key combination first."))
+            return
+        previous = self.conf[spec.setting]
+        if which in self._shortcut_extras:
+            saved = hotkey.dictation_shortcuts(self.conf)
+            saved[which] = combo
+            replacement = self._extra_combos(saved)
+        else:
+            replacement = combo
+        shortcut_error = self._shortcut_error(
+            {**self.conf.data, spec.setting: replacement})
+        if shortcut_error:
+            QMessageBox.information(self, t("Shortcut"), shortcut_error)
             return
         clashes = hotkey.conflicting_shortcuts(combo, spec.desktop_id)
         if clashes:
@@ -4920,24 +5093,36 @@ class SettingsWindow(QDialog):
         note.exec()
         note.deleteLater()
         if ok:
-            self.conf[spec.setting] = combo
+            self.conf[spec.setting] = replacement
             try:
                 self.conf.save()
+                if which in self._shortcut_extras:
+                    self._shortcut_deletions.discard(which)
+                    loaded = hotkey.dictation_shortcuts(self._loaded_config)
+                    loaded[which] = combo
+                    self._loaded_config[spec.setting] = self._extra_combos(loaded)
+                else:
+                    self._loaded_config[spec.setting] = replacement
+                self._form_entries(saved_shortcut=box)
+                self._show_dirty()
+                self.applied.emit()
             except OSError as exc:
+                self.conf[spec.setting] = previous
                 QMessageBox.warning(self, "Dikte",
                                     t("Could not save the settings: {error}",
                                       error=exc))
         else:
             # Left in the box, the next Save would store it all the same.
-            box.setCurrentText(self.conf[spec.setting])
+            box.setCurrentText(hotkey.configured_shortcuts(self.conf.data).get(which, ""))
         self._refresh_shortcut_status(which)
 
     def _remove_shortcut(self, which):
-        hotkey.remove_shortcut(hotkey.SHORTCUTS[which].desktop_id)
+        hotkey.remove_shortcut(hotkey.shortcut_spec(which).desktop_id)
         self._refresh_shortcut_status(which)
 
     def _refresh_shortcut_status(self, which):
-        box, status, missing = self._shortcut_rows[which]
+        box, status, missing = (self._shortcut_rows.get(which)
+                                or self._shortcut_extras[which])
         typed = box.currentText().strip()
         summary = getattr(self, "_shortcut_summaries", {}).get(which)
         if summary is not None:
@@ -4946,14 +5131,29 @@ class SettingsWindow(QDialog):
             summary.setObjectName("" if shown else "muted")
             summary.style().unpolish(summary)
             summary.style().polish(summary)
-        current = hotkey.shortcut_status(hotkey.SHORTCUTS[which].desktop_id)
+        listener = False
+        if which in self._shortcut_actions:
+            actions = self._shortcut_actions[which]
+            form = self._shortcut_forms[which]
+            hidden = box.parentWidget().isHidden()
+            listener = not self._can_install_shortcut(which)
+            form.setRowVisible(actions, not hidden and not listener)
+            if hidden:
+                form.setRowVisible(status, False)
+                return
+            actions.setEnabled(bool(typed) or which == "toggle")
+        if which in self._shortcut_extras and not typed:
+            self._shortcut_forms[which].setRowVisible(status, False)
+            return
+        current = (hotkey.listener_shortcut(which) if listener else
+                   hotkey.shortcut_status(hotkey.shortcut_spec(which).desktop_id))
         status.setToolTip("")
         if which == "assist" and hasattr(self, "selection_assist") \
                 and not self.selection_assist.isChecked():
             # The link under the row says how to turn it on; a line repeating
             # it would be the same thing twice.
             status.setText("")
-        elif current and hotkey.installs_shortcuts():
+        elif current and not listener and hotkey.installs_shortcuts():
             status.setText(t("Registered in {desktop}: {shortcut}",
                              desktop=hotkey.desktop_name(), shortcut=current))
         elif current:
@@ -4965,7 +5165,7 @@ class SettingsWindow(QDialog):
             # The empty box already says "Not assigned"; a line under it
             # saying it again is noise.
             status.setText("")
-        elif not hotkey.installs_shortcuts():
+        elif listener or not hotkey.installs_shortcuts():
             # Where there is no registry, a combination in the box is the one
             # Dikte takes as it starts. The page says that once, under "How
             # shortcuts work here"; a line under every key repeating it is noise.

@@ -31,6 +31,8 @@ import time
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
+from . import mac_window
+from .config import DICTATION_SLOTS, SHORTCUT_MODES, shortcut_mode
 from .i18n import t
 
 DESKTOP_ID = "dikte-toggle.desktop"
@@ -69,6 +71,13 @@ SHORTCUTS = {
                        "selection_assist_shortcut", ""),
 }
 
+_DICTATION_EXTRAS = {
+    slot: SHORTCUTS["toggle"]._replace(
+        desktop_id=f"dikte-toggle-{number}.desktop",
+        setting="shortcut_extras", fallback="")
+    for number, slot in enumerate(DICTATION_SLOTS[1:], 2)
+}
+
 # The fallbacks above are Linux's. macOS holds Ctrl+Space for the input-source
 # switch, so asking for it there gets a combination that either loses to the
 # system or fires while the keyboard layout changes underneath the dictation.
@@ -76,7 +85,10 @@ MACOS_FALLBACKS = {"toggle": "Ctrl+Option+Space"}
 
 # --- evdev key codes (linux/input-event-codes.h) --------------------------
 
+EV_SYN = 0x00
 EV_KEY = 0x01
+SYN_REPORT = 0
+SYN_DROPPED = 3
 KEYS = {
     "space": 57, "tab": 15, "enter": 28, "return": 28, "esc": 1, "escape": 1,
     "backspace": 14, "insert": 110, "delete": 111, "home": 102, "end": 107,
@@ -123,9 +135,63 @@ def parse_shortcut(text):
 _REGISTERED = {}
 
 
+def _record_shortcut(which: str, combo: str) -> None:
+    spec = shortcut_spec(which)
+    if spec:
+        _REGISTERED[spec.desktop_id] = combo
+
+
 # --- built-in listener ----------------------------------------------------
 
-class EvdevHotkey(QObject):
+class _Hotkey(QObject):
+    triggered = pyqtSignal(str)
+    released = pyqtSignal(str, float)
+    interrupted = pyqtSignal(str)
+    failed = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._active = {}
+
+    def start(self, bindings, held=()):
+        self.stop()
+        self._held = frozenset(held)
+        return self._start(bindings)
+
+    def _press(self, name, chord=None, timestamp=None):
+        if name in self._active:
+            return
+        if name in self._held:
+            pressed = time.monotonic() if timestamp is None else timestamp
+            self._active[name] = chord, pressed
+        self.triggered.emit(name)
+
+    def _finish(self, name, interrupted=False, timestamp=None):
+        if name in self._active:
+            _, pressed = self._active.pop(name)
+            if interrupted:
+                self.interrupted.emit(name)
+            else:
+                released = time.monotonic() if timestamp is None else timestamp
+                self.released.emit(name, released - pressed)
+
+    def _interrupt_all(self):
+        for name in tuple(self._active):
+            self._finish(name, interrupted=True)
+
+
+def input_access_error():
+    return t(
+        "Cannot read /dev/input. Your user needs to be in the 'input' group:\n"
+        "  sudo usermod -aG input $USER   (then log out and back in)"
+    )
+
+
+def can_read_input():
+    return any(os.access(path, os.R_OK) for path in glob.glob("/dev/input/event*"))
+
+
+class EvdevHotkey(_Hotkey):
     """Catches global shortcuts by reading /dev/input directly.
 
     It does not swallow the key; the focused application sees the combination
@@ -133,9 +199,6 @@ class EvdevHotkey(QObject):
     registry takes over once it is live. On a desktop with no registry at all
     it is the only way the keys arrive, and the price is permanent.
     """
-
-    triggered = pyqtSignal(str)   # the name the binding was registered under
-    failed = pyqtSignal(str)
 
     EVENT_FMT = "llHHi"
     EVENT_SIZE = struct.calcsize(EVENT_FMT)
@@ -151,9 +214,8 @@ class EvdevHotkey(QObject):
     def running(self):
         return self._thread is not None and self._thread.is_alive()
 
-    def start(self, bindings):
+    def _start(self, bindings):
         """`bindings` is {name: 'Ctrl+Space'}; an empty combination is skipped."""
-        self.stop()
         parsed = {}
         for name, shortcut in bindings.items():
             if not shortcut:
@@ -169,16 +231,12 @@ class EvdevHotkey(QObject):
             return False
         devices = self._open_devices()
         if not devices:
-            self.failed.emit(t(
-                "Cannot read /dev/input. Your user needs to be in the 'input' group:\n"
-                "  sudo usermod -aG input $USER   (then log out and back in)"
-            ))
+            self.failed.emit(input_access_error())
             return False
         self._bindings = parsed
-        for name, shortcut in bindings.items():
-            spec = SHORTCUTS.get(name)
-            if spec and shortcut:
-                _REGISTERED[spec.desktop_id] = shortcut
+        for matches in parsed.values():
+            for _, name in matches:
+                _record_shortcut(name, bindings[name])
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, args=(devices,), daemon=True)
         self._thread.start()
@@ -205,6 +263,7 @@ class EvdevHotkey(QObject):
 
     def _loop(self, devices):
         held = {}   # path -> the modifiers down on that device
+        dropped = set()
         next_scan = time.monotonic() + self.RESCAN_SECONDS
         try:
             while not self._stop.is_set():
@@ -225,10 +284,12 @@ class EvdevHotkey(QObject):
                         # ever, so keeping it would spin this loop flat out.
                         # The modifiers go with it: no release is coming.
                         del devices[path]
-                        held.pop(path, None)
+                        dropped.discard(path)
+                        removed = held.pop(path, None)
+                        self._release_chords(held, removed)
                         self._close(fd)
                         continue
-                    self._read_events(data, held, held.setdefault(path, set()))
+                    self._read_events(data, held, path, dropped)
                 # A device that comes back is a new node, often under the same
                 # name, and has to be opened again. udev grants access to it a
                 # moment after it appears, so one that will not open is simply
@@ -237,24 +298,46 @@ class EvdevHotkey(QObject):
                     devices.update(self._open_devices(devices))
                     next_scan = time.monotonic() + self.RESCAN_SECONDS
         finally:
+            self._interrupt_all()
             for fd in devices.values():
                 self._close(fd)
 
-    def _read_events(self, data, held, own):
+    def _release_chords(self, held, own, code=None, timestamp=None):
+        if not self._active:
+            return
+        down = set().union(*held.values())
+        for name, ((device, key, mods), _) in tuple(self._active.items()):
+            if (device is own and code in (None, key)) or any(
+                    down.isdisjoint(MODS[mod]) for mod in mods):
+                self._finish(name, interrupted=code is None, timestamp=timestamp)
+
+    def _read_events(self, data, held, path, dropped):
         """`own` is the set in `held` belonging to the device `data` is from."""
+        own = held.setdefault(path, set())
         for offset in range(0, len(data) - self.EVENT_SIZE + 1, self.EVENT_SIZE):
-            _s, _us, etype, code, value = struct.unpack(
+            seconds, micros, etype, code, value = struct.unpack(
                 self.EVENT_FMT, data[offset:offset + self.EVENT_SIZE]
             )
-            if etype != EV_KEY:
+            if etype == EV_SYN:
+                if code == SYN_DROPPED:
+                    dropped.add(path)
+                    own.clear()
+                    self._release_chords(held, own)
+                elif code == SYN_REPORT:
+                    dropped.discard(path)
                 continue
+            if etype != EV_KEY or path in dropped:
+                continue
+            timestamp = seconds + micros / 1_000_000
             if code in ALL_MOD_CODES:
                 own.add(code) if value else own.discard(code)
-            elif value == 1:
+            if value == 0:
+                self._release_chords(held, own, code, timestamp)
+            elif value == 1 and code in self._bindings:
                 down = set().union(*held.values())
-                for mods, name in self._bindings.get(code, ()):
+                for mods, name in self._bindings[code]:
                     if self._mods_match(down, mods):
-                        self.triggered.emit(name)
+                        self._press(name, (own, code, mods), timestamp)
 
     @staticmethod
     def _close(fd):
@@ -266,7 +349,7 @@ class EvdevHotkey(QObject):
     @staticmethod
     def _mods_match(held, wanted):
         for name, codes in MODS.items():
-            if name in ("control", "super"):
+            if name in ("control", "meta"):
                 continue
             pressed = any(code in held for code in codes)
             if pressed != (name in wanted):
@@ -277,6 +360,7 @@ class EvdevHotkey(QObject):
 # --- macOS: Carbon's hotkey service ---------------------------------------
 
 # Apple virtual key codes: where a key sits, not what is printed on it.
+MAC_FN = 0x3F
 MAC_KEYS = {
     "space": 49, "tab": 48, "enter": 36, "return": 36, "esc": 53, "escape": 53,
     "backspace": 51, "delete": 117, "home": 115, "end": 119,
@@ -301,12 +385,30 @@ MAC_MODS = {
 HOTKEY_SIGNATURE = "Dikt"          # what our registrations are labelled with
 KEYBOARD_EVENT_CLASS = "keyb"
 HOTKEY_PRESSED = 5                 # kEventHotKeyPressed
+HOTKEY_RELEASED = 6
 PARAMETER_ANY = "----"             # kEventParamDirectObject / typeWildCard
 HOTKEY_ID_PARAMETER = "hkid"
+MAC_KEY_DOWN = 10
+MAC_KEY_UP = 11
+MAC_FLAGS_CHANGED = 12
+MAC_SYSTEM_DEFINED = 14
+MAC_FN_FLAG = 1 << 23
+MAC_MODIFIER_FLAGS = 0x1E0000
+MAC_KEYCODE_FIELD = 9
+MAC_REPEAT_FIELD = 8
+MAC_TAP_DISABLED = (0xFFFFFFFE, 0xFFFFFFFF)
+MAC_SESSION_TAP = 1
+MAC_LISTEN_ONLY = 1
+
+
+def is_fn_shortcut(text):
+    return str(text).strip().lower() == "fn"
 
 
 def parse_macos_shortcut(text):
     """'Cmd+Space' -> (256, 49), or (None, None) when unusable."""
+    if is_fn_shortcut(text):
+        return 0, MAC_FN
     parts = [part.strip().lower() for part in str(text).split("+") if part.strip()]
     modifiers, key = 0, None
     for part in parts:
@@ -334,7 +436,135 @@ class _EventHotKeyID(ctypes.Structure):
     _fields_ = [("signature", ctypes.c_uint32), ("id", ctypes.c_uint32)]
 
 
-class CarbonHotkey(QObject):
+def _fn_services():
+    pointer = ctypes.c_void_p
+    number = ctypes.c_uint32
+    events = ctypes.CDLL(
+        "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    loop = ctypes.CDLL(
+        "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    events.CGPreflightListenEventAccess.argtypes = []
+    events.CGPreflightListenEventAccess.restype = ctypes.c_bool
+    events.CGEventTapCreate.argtypes = [
+        number, number, number, ctypes.c_uint64, pointer, pointer]
+    events.CGEventTapCreate.restype = pointer
+    events.CGEventTapEnable.argtypes = [pointer, ctypes.c_bool]
+    events.CGEventTapEnable.restype = None
+    events.CGEventGetIntegerValueField.argtypes = [pointer, number]
+    events.CGEventGetIntegerValueField.restype = ctypes.c_int64
+    events.CGEventGetFlags.argtypes = [pointer]
+    events.CGEventGetFlags.restype = ctypes.c_uint64
+    events.CGEventGetTimestamp.argtypes = [pointer]
+    events.CGEventGetTimestamp.restype = ctypes.c_uint64
+    loop.CFMachPortCreateRunLoopSource.argtypes = [
+        pointer, pointer, ctypes.c_long]
+    loop.CFMachPortCreateRunLoopSource.restype = pointer
+    loop.CFRunLoopGetMain.restype = pointer
+    loop.CFRunLoopAddSource.argtypes = [pointer, pointer, pointer]
+    loop.CFRunLoopAddSource.restype = None
+    loop.CFMachPortInvalidate.argtypes = [pointer]
+    loop.CFMachPortInvalidate.restype = None
+    loop.CFRelease.argtypes = [pointer]
+    loop.CFRelease.restype = None
+    return events, loop, pointer.in_dll(loop, "kCFRunLoopCommonModes")
+
+
+class _FnShortcut:
+    def __init__(self, listener, name):
+        self._events, self._loop, modes = _fn_services()
+        if not self._events.CGPreflightListenEventAccess():
+            raise OSError(t(
+                "To use Fn, allow Dikte in System Settings → Privacy & "
+                "Security → Input Monitoring.\n"
+                "If Dikte is already on, remove it from the list and add it again."))
+        self._listener = listener
+        self._name = name
+        self._fn_down = False
+        self._pressed = False
+        self._keys_down = 0
+        self._media_down = set()
+        pointer = ctypes.c_void_p
+        self._callback = ctypes.CFUNCTYPE(
+            pointer, pointer, ctypes.c_uint32, pointer, pointer)(self._event)
+        mask = sum(1 << kind for kind in (
+            MAC_FLAGS_CHANGED, MAC_KEY_DOWN, MAC_KEY_UP, MAC_SYSTEM_DEFINED))
+        self._tap = self._events.CGEventTapCreate(
+            MAC_SESSION_TAP, 0, MAC_LISTEN_ONLY, mask, self._callback, None)
+        if not self._tap:
+            raise OSError(t("Could not listen for Fn."))
+        source = self._loop.CFMachPortCreateRunLoopSource(None, self._tap, 0)
+        if not source:
+            self.stop()
+            raise OSError(t("Could not listen for Fn."))
+        self._loop.CFRunLoopAddSource(
+            self._loop.CFRunLoopGetMain(), source, modes)
+        self._loop.CFRelease(source)
+
+    def stop(self):
+        self._loop.CFMachPortInvalidate(self._tap)
+        self._loop.CFRelease(self._tap)
+        self._tap = None
+
+    def _interrupt(self):
+        if self._pressed:
+            self._pressed = False
+            self._listener._finish(self._name, interrupted=True)
+
+    def _event(self, _proxy, kind, event, _context):
+        if kind in MAC_TAP_DISABLED:
+            self._interrupt()
+            self._fn_down = False
+            self._keys_down = 0
+            self._media_down.clear()
+            self._events.CGEventTapEnable(self._tap, True)
+            return event
+        if kind == MAC_SYSTEM_DEFINED:
+            media = mac_window.media_key(event)
+            if media:
+                code, down = media
+                if down:
+                    self._media_down.add(code)
+                else:
+                    self._media_down.discard(code)
+                self._interrupt()
+            return event
+        field = self._events.CGEventGetIntegerValueField
+        if kind in (MAC_KEY_DOWN, MAC_KEY_UP):
+            if kind == MAC_KEY_UP:
+                self._keys_down = max(0, self._keys_down - 1)
+            elif not field(event, MAC_REPEAT_FIELD):
+                self._keys_down += 1
+            self._interrupt()
+            return event
+        if field(event, MAC_KEYCODE_FIELD) != MAC_FN:
+            self._interrupt()
+            return event
+        flags = self._events.CGEventGetFlags(event)
+        alone = not (self._keys_down or self._media_down
+                     or flags & MAC_MODIFIER_FLAGS)
+        down = bool(flags & MAC_FN_FLAG)
+        if self._fn_down == down:
+            return event
+        self._fn_down = down
+        watched = self._name in self._listener._held
+        if watched:
+            timestamp = self._events.CGEventGetTimestamp(event) / 1_000_000_000
+        if not alone:
+            self._interrupt()
+        elif down:
+            self._pressed = True
+            if watched:
+                self._listener._press(self._name, timestamp=timestamp)
+        elif self._pressed:
+            self._pressed = False
+            if watched:
+                self._listener._finish(self._name, timestamp=timestamp)
+            else:
+                self._listener._press(self._name)
+        return event
+
+
+class CarbonHotkey(_Hotkey):
     """Catches global shortcuts through macOS's own hotkey service.
 
     RegisterEventHotKey asks for one combination rather than reading the
@@ -345,9 +575,6 @@ class CarbonHotkey(QObject):
     a combination, nothing else on the Mac receives it.
     """
 
-    triggered = pyqtSignal(str)   # the name the binding was registered under
-    failed = pyqtSignal(str)
-
     def __init__(self, parent=None):
         super().__init__(parent)
         self._carbon = None
@@ -355,14 +582,14 @@ class CarbonHotkey(QObject):
         self._handler = ctypes.c_void_p()
         self._registrations = []
         self._names = {}
+        self._fn = None
 
     @property
     def running(self):
-        return bool(self._registrations)
+        return bool(self._registrations) or self._fn is not None
 
-    def start(self, bindings):
+    def _start(self, bindings):
         """`bindings` is {name: 'Cmd+Space'}; an empty combination is skipped."""
-        self.stop()
         try:
             self._carbon = _carbon()
         except OSError as exc:
@@ -376,32 +603,43 @@ class CarbonHotkey(QObject):
             if not shortcut:
                 continue
             modifiers, key = parse_macos_shortcut(shortcut)
-            if key is None:
+            if key == MAC_FN:
+                if self._fn:
+                    self.failed.emit(t("Fn is already assigned in Dikte."))
+                    continue
+                try:
+                    self._fn = _FnShortcut(self, name)
+                except (OSError, AttributeError, ValueError) as exc:
+                    self.failed.emit(str(exc))
+                    continue
+            elif key is None:
                 self.failed.emit(
                     t("Could not parse the shortcut: {shortcut}", shortcut=shortcut)
                 )
                 continue
-            reference = ctypes.c_void_p()
-            code = self._carbon.RegisterEventHotKey(
-                key, modifiers,
-                _EventHotKeyID(_fourcc(HOTKEY_SIGNATURE), identifier),
-                self._carbon.GetApplicationEventTarget(), 0, ctypes.byref(reference),
-            )
-            if code != 0:
-                # This is the conflict warning on macOS: there is no list to
-                # read beforehand, the answer comes from asking for the key.
-                self.failed.emit(t(
-                    "macOS would not give Dikte {shortcut}; another application "
-                    "already holds it.", shortcut=shortcut))
-                continue
-            self._registrations.append(reference)
-            self._names[identifier] = name
-            spec = SHORTCUTS.get(name)
-            if spec:
-                _REGISTERED[spec.desktop_id] = shortcut
-        return bool(self._registrations)
+            else:
+                reference = ctypes.c_void_p()
+                code = self._carbon.RegisterEventHotKey(
+                    key, modifiers,
+                    _EventHotKeyID(_fourcc(HOTKEY_SIGNATURE), identifier),
+                    self._carbon.GetApplicationEventTarget(), 0,
+                    ctypes.byref(reference),
+                )
+                if code != 0:
+                    self.failed.emit(t(
+                        "macOS would not give Dikte {shortcut}; another application "
+                        "already holds it.", shortcut=shortcut))
+                    continue
+                self._registrations.append(reference)
+                self._names[identifier] = name
+            _record_shortcut(name, shortcut)
+        return self.running
 
     def stop(self):
+        self._interrupt_all()
+        if self._fn:
+            self._fn.stop()
+            self._fn = None
         if self._carbon:
             for reference in self._registrations:
                 self._carbon.UnregisterEventHotKey(reference)
@@ -419,26 +657,33 @@ class CarbonHotkey(QObject):
             ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
         )
 
-        def pressed(_next_handler, event, _user_data):
+        def handle_event(_next_handler, event, _user_data):
             wanted = _EventHotKeyID()
             size = ctypes.c_uint32()
             code = carbon.GetEventParameter(
                 event, _fourcc(PARAMETER_ANY), _fourcc(HOTKEY_ID_PARAMETER), None,
                 ctypes.sizeof(wanted), ctypes.byref(size), ctypes.byref(wanted),
             )
-            if code == 0:
-                name = self._names.get(wanted.id)
-                if name:
-                    self.triggered.emit(name)
+            released = carbon.GetEventKind(event) == HOTKEY_RELEASED
+            name = self._names.get(wanted.id) if code == 0 else None
+            if name and released:
+                self._finish(name, timestamp=carbon.GetEventTime(event))
+            elif name:
+                self._press(name, timestamp=carbon.GetEventTime(event))
+            elif released and code != 0:
+                for action in self._names.values():
+                    self._finish(action, interrupted=True)
             return 0
 
         # Kept on self: Carbon holds the address of this function, and nothing
         # on the Python side would otherwise stop it being collected.
-        self._callback = callback_type(pressed)
-        event_type = _EventTypeSpec(_fourcc(KEYBOARD_EVENT_CLASS), HOTKEY_PRESSED)
+        self._callback = callback_type(handle_event)
+        event_types = (_EventTypeSpec * 2)(
+            _EventTypeSpec(_fourcc(KEYBOARD_EVENT_CLASS), HOTKEY_PRESSED),
+            _EventTypeSpec(_fourcc(KEYBOARD_EVENT_CLASS), HOTKEY_RELEASED))
         code = carbon.InstallEventHandler(
-            carbon.GetApplicationEventTarget(), self._callback, 1,
-            ctypes.byref(event_type), None, ctypes.byref(self._handler),
+            carbon.GetApplicationEventTarget(), self._callback, len(event_types),
+            event_types, None, ctypes.byref(self._handler),
         )
         if code != 0:
             self.failed.emit(t("Could not reach the macOS shortcut service: "
@@ -454,6 +699,10 @@ def _carbon():
             or "/System/Library/Frameworks/Carbon.framework/Carbon")
     carbon = ctypes.CDLL(path)
     carbon.GetApplicationEventTarget.restype = ctypes.c_void_p
+    carbon.GetEventKind.restype = ctypes.c_uint32
+    carbon.GetEventKind.argtypes = [ctypes.c_void_p]
+    carbon.GetEventTime.restype = ctypes.c_double
+    carbon.GetEventTime.argtypes = [ctypes.c_void_p]
     carbon.InstallEventHandler.restype = ctypes.c_int32
     carbon.InstallEventHandler.argtypes = [
         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
@@ -495,6 +744,8 @@ WIN_MODS = {
     "meta": 0x0008, "super": 0x0008, "win": 0x0008,
 }
 WIN_MOD_NOREPEAT = 0x4000   # holding the combination fires it once
+WIN_MOD_KEYS = {"shift": (0x10,), "ctrl": (0x11,), "alt": (0x12,),
+                "win": (0x5B, 0x5C)}
 WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
 
@@ -524,7 +775,7 @@ def parse_windows_shortcut(text):
     return modifiers, key
 
 
-class WinHotkey(QObject):
+class WinHotkey(_Hotkey):
     """Catches global shortcuts through Windows' own hotkey service.
 
     RegisterHotKey asks for one combination rather than reading the keyboard,
@@ -536,9 +787,6 @@ class WinHotkey(QObject):
     and the message loop live together on one worker thread; start() hands the
     bindings over and waits for it to report what Windows actually gave us.
     """
-
-    triggered = pyqtSignal(str)   # the name the binding was registered under
-    failed = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -552,9 +800,8 @@ class WinHotkey(QObject):
     def running(self):
         return self._count > 0 and self._thread is not None and self._thread.is_alive()
 
-    def start(self, bindings):
+    def _start(self, bindings):
         """`bindings` is {name: 'Ctrl+Space'}; an empty combination is skipped."""
-        self.stop()
         try:
             self._user32, self._kernel32 = _win_input()
         except (AttributeError, OSError) as exc:
@@ -607,33 +854,41 @@ class WinHotkey(QObject):
         message = ctypes.wintypes.MSG()
         user32.PeekMessageW(ctypes.byref(message), None, WM_QUIT, WM_QUIT, 0)
 
-        names = {}
+        chords = {}
         for identifier, name, shortcut, modifiers, key in wanted:
             if user32.RegisterHotKey(None, identifier,
                                      modifiers | WIN_MOD_NOREPEAT, key):
-                names[identifier] = name
-                spec = SHORTCUTS.get(name)
-                if spec:
-                    _REGISTERED[spec.desktop_id] = shortcut
+                groups = [(key,)] + [keys for mod, keys in WIN_MOD_KEYS.items()
+                                     if modifiers & WIN_MODS[mod]]
+                chords[identifier] = (name, groups)
+                _record_shortcut(name, shortcut)
             else:
                 # This is the conflict warning on Windows: there is no list to
                 # read beforehand, the answer comes from asking for the key.
                 self.failed.emit(t(
                     "Windows would not give Dikte {shortcut}; another "
                     "application already holds it.", shortcut=shortcut))
-        outcome["count"] = len(names)
+        outcome["count"] = len(chords)
         ready.set()
-        if not names:
+        if not chords:
             return
 
         try:
-            while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
-                if message.message == WM_HOTKEY:
-                    name = names.get(int(message.wParam))
-                    if name:
-                        self.triggered.emit(name)
+            while True:
+                if self._active and not user32.PeekMessageW(
+                        ctypes.byref(message), None, 0, 0, 0):
+                    time.sleep(0.02)
+                elif user32.GetMessageW(ctypes.byref(message), None, 0, 0) <= 0:
+                    break
+                elif message.message == WM_HOTKEY and message.wParam in chords:
+                    self._press(*chords[message.wParam])
+                for name, (groups, _) in tuple(self._active.items()):
+                    if not all(any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in keys)
+                               for keys in groups):
+                        self._finish(name)
         finally:
-            for identifier in names:
+            self._interrupt_all()
+            for identifier in chords:
                 user32.UnregisterHotKey(None, identifier)
 
 
@@ -807,6 +1062,49 @@ def listener(parent=None):
     return EvdevHotkey(parent)
 
 
+def shortcut_spec(which: str) -> Shortcut | None:
+    return SHORTCUTS.get(which) or _DICTATION_EXTRAS.get(which)
+
+
+def listener_shortcut(name: str) -> str | None:
+    spec = shortcut_spec(name)
+    return _REGISTERED.get(spec.desktop_id) if spec else None
+
+
+def dictation_shortcuts(conf) -> dict[str, str]:
+    shortcuts = {"toggle": conf.get("shortcut", "")}
+    for slot, combo in zip(_DICTATION_EXTRAS, conf.get("shortcut_extras", [])):
+        if combo:
+            shortcuts[slot] = combo
+    return shortcuts
+
+
+def save_shortcuts(conf, before):
+    switched = []
+    previous = dictation_shortcuts(before)
+    for slot, combo in dictation_shortcuts(conf).items():
+        if shortcut_mode(conf, slot) == "toggle":
+            continue
+        was_toggle = shortcut_mode(before, slot) == "toggle"
+        if (was_toggle or combo != previous.get(slot)) and not valid_shortcut(combo):
+            raise ValueError(t("Could not parse the shortcut: {shortcut}", shortcut=combo))
+        if was_toggle and installs_shortcuts():
+            switched.append(slot)
+    if switched and not can_read_input():
+        raise ValueError(input_access_error())
+    conf.save()
+    for slot in switched:
+        remove_shortcut(shortcut_spec(slot).desktop_id)
+    return switched
+
+
+def configured_shortcuts(conf) -> dict[str, str]:
+    shortcuts = {name: conf.get(spec.setting, "")
+                 for name, spec in SHORTCUTS.items()}
+    shortcuts.update(dictation_shortcuts(conf))
+    return shortcuts
+
+
 def default_combo(which):
     """What to register for `which` when the setting has been cleared.
 
@@ -821,11 +1119,18 @@ def default_combo(which):
 
 def valid_shortcut(text):
     """Whether this machine can bind the combination as it was typed."""
+    return shortcut_identity(text) is not None
+
+
+def shortcut_identity(combo: str) -> tuple | None:
     if _macos():
-        return parse_macos_shortcut(text)[1] is not None
-    if _windows():
-        return parse_windows_shortcut(text)[1] is not None
-    return parse_shortcut(text)[1] is not None
+        modifiers, code = parse_macos_shortcut(combo)
+    elif _windows():
+        modifiers, code = parse_windows_shortcut(combo)
+    else:
+        modifiers, code = parse_shortcut(combo)
+        modifiers = frozenset(modifiers or ())
+    return (modifiers, code) if code is not None else None
 
 
 def installs_shortcuts():

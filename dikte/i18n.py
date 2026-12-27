@@ -552,6 +552,21 @@ TR = {
     "Saved: {path}": "Kaydedildi: {path}",
 
     # --- settings: shortcut ------------------------------------------------
+    "Shortcut {number}": "Kısayol {number}",
+    "Add shortcut": "Kısayol ekle",
+    "{shortcut} mode": "{shortcut} modu",
+    "Push to talk": "Bas-konuş",
+    "Hybrid": "Karma",
+    "In Hybrid mode, tap once to start and again to stop. Hold for "
+    "at least 1 second to stop on release.":
+        "Karma modda başlatmak için bir kez, bitirmek için tekrar bas. "
+        "En az 1 saniye basılı tutarsan tuşu bırakınca kayıt biter.",
+    "Push to talk and Hybrid need permission to read /dev/input.":
+        "Bas-konuş ve Karma modları için /dev/input okuma izni gerekir.",
+    "Delete shortcut {number}": "{number}. kısayolu sil",
+    "Unregister": "Kaydı kaldır",
+    "{shortcut} is already in use. Choose another shortcut.":
+        "{shortcut} zaten kullanımda. Başka bir kısayol seçin.",
     "Install as a {desktop} shortcut": "{desktop} kısayolu olarak kur",
     "Install as a global shortcut": "Global kısayol olarak kur",
     "Remove": "Kaldır",
@@ -598,11 +613,14 @@ TR = {
         "yerleşik dinleyiciyi kullanabilirsin.",
     "The shortcut starts working as soon as it is installed.":
         "Kısayol kurulur kurulmaz çalışmaya başlar.",
-    "Dikte asks macOS for these combinations itself, while it is running. "
-    "Nothing is installed, and no other application receives them in the "
-    "meantime.":
-        "Dikte bu kombinasyonları çalışırken macOS'tan kendisi ister. Hiçbir şey "
-        "kurulmaz ve o sırada başka hiçbir uygulama bu tuşları almaz.",
+    "Dikte asks macOS for these combinations while it runs. "
+    "Use Fn on its own. It needs Input "
+    "Monitoring. If Fn also opens emoji or changes the input "
+    "source, choose Do Nothing for Fn in Keyboard settings.":
+        "Dikte çalışırken bu kısayolları macOS'tan ister. Fn'ye tek başına "
+        "bas. Bunun için Giriş İzleme izni "
+        "gerekir. Fn emoji panelini açıyorsa veya giriş kaynağını değiştiriyorsa "
+        "Klavye ayarlarında Fn için Hiçbir Şey Yapma'yı seç.",
     "Dikte asks Windows for these combinations itself, while it is running. "
     "Nothing is installed, and no other application receives them in the "
     "meantime.":
@@ -658,6 +676,14 @@ TR = {
         "kaydedilir kaydedilmez çalışır.",
     "Could not reach the macOS shortcut service: {error}":
         "macOS kısayol servisine ulaşılamadı: {error}",
+    "To use Fn, allow Dikte in System Settings → Privacy & "
+    "Security → Input Monitoring.\n"
+    "If Dikte is already on, remove it from the list and add it again.":
+        "Fn tuşunu kullanmak için Sistem Ayarları → Gizlilik ve Güvenlik → "
+        "Giriş İzleme bölümünde Dikte'ye izin ver.\n"
+        "İzin zaten açıksa Dikte'yi listeden kaldırıp yeniden ekle.",
+    "Could not listen for Fn.": "Dikte Fn tuşunu algılayamadı.",
+    "Fn is already assigned in Dikte.": "Fn başka bir kısayola atanmış.",
     "macOS would not give Dikte {shortcut}; another application already holds it.":
         "macOS {shortcut} kombinasyonunu Dikte'ye vermedi; başka bir uygulama "
         "onu şimdiden tutuyor.",
@@ -1799,6 +1825,22 @@ TR = {
     "More information": "Daha fazla bilgi",
     "Clean up with {service}": "{service} ile temizle",
     "Please wait": "Lütfen bekleyin",
+    "Release {shortcut} after 1 second to paste":
+        "{shortcut} tuşunu 1 saniye sonra bırakınca metin yapıştırılır",
+    "Release {shortcut} after 1 second to copy":
+        "{shortcut} tuşunu 1 saniye sonra bırakınca metin kopyalanır",
+    "Release {shortcut} to stop and paste":
+        "Bitirip yapıştırmak için {shortcut} tuşunu bırak",
+    "Release {shortcut} to stop and copy":
+        "Bitirip kopyalamak için {shortcut} tuşunu bırak",
+    "Hold {shortcut} to talk, release to paste":
+        "{shortcut} tuşunu basılı tut, yapıştırmak için bırak",
+    "Hold {shortcut} to talk, release to copy":
+        "{shortcut} tuşunu basılı tut, kopyalamak için bırak",
+    "Tap or hold {shortcut} to dictate and paste":
+        "Dikte edip yapıştırmak için {shortcut} tuşuna kısa bas veya basılı tut",
+    "Tap or hold {shortcut} to dictate and copy":
+        "Dikte edip kopyalamak için {shortcut} tuşuna kısa bas veya basılı tut",
     "to stop and paste": "durdurup yapıştırmak için",
     "to stop and copy": "durdurup kopyalamak için",
     "Picks a profile by the program in front.": "Profili öndeki programa göre seçer.",

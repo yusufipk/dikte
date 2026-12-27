@@ -666,10 +666,14 @@ def cmd_config_set(opts):
         return fail(opts, exc, 2)
 
     conf = cfg.Config()
+    before = dict(conf.data)
     _set_config_value(conf, opts.key, value)
     try:
-        conf.save()
-    except OSError as exc:
+        if opts.key == "shortcut_modes":
+            hotkey.save_shortcuts(conf, before)
+        else:
+            conf.save()
+    except (OSError, ValueError) as exc:
         return fail(opts, exc)
     _tell_instance_to_reload()
     return out(opts, {"ok": True, "key": opts.key, "value": value},
@@ -864,12 +868,15 @@ def cmd_shortcut(opts):
         live = ipc.send("status") or {}
         registered = live.get("shortcuts") or {}
         rows = {}
-        for name, spec in hotkey.SHORTCUTS.items():
-            rows[name] = {
-                "registered": registered.get(
-                    name, hotkey.shortcut_status(spec.desktop_id)),
-                "configured": conf[spec.setting],
-            }
+        for name, combo in hotkey.configured_shortcuts(conf).items():
+            if name in registered:
+                held = registered[name]
+            elif hotkey.shortcut_mode(conf, name) != "toggle":
+                held = None
+            else:
+                spec = hotkey.shortcut_spec(name)
+                held = hotkey.shortcut_status(spec.desktop_id)
+            rows[name] = {"registered": held, "configured": combo}
         listener = live.get("listener", conf["evdev_hotkey"])
         lines = [f"{name:8} {row['registered'] or '(not installed)':16} "
                  f"setting: {row['configured'] or '(none)'}"
@@ -878,18 +885,32 @@ def cmd_shortcut(opts):
         return out(opts, {"ok": True, "shortcuts": rows,
                           "listener": listener}, "\n".join(lines))
 
-    spec = hotkey.SHORTCUTS[opts.which]
     if opts.shortcut == "remove":
-        hotkey.remove_shortcut(spec.desktop_id)
-        return out(opts, {"ok": True, "removed": opts.which},
-                   f"Removed the {opts.which} shortcut.")
+        slots = (hotkey.DICTATION_SLOTS if opts.which == "toggle"
+                 else (opts.which,))
+        for slot in slots:
+            hotkey.remove_shortcut(hotkey.shortcut_spec(slot).desktop_id)
+        message = ("Unregistered all dictation shortcuts from the desktop."
+                   if opts.which == "toggle"
+                   else f"Removed the {opts.which} shortcut.")
+        return out(opts, {"ok": True, "removed": opts.which}, message)
 
+    spec = hotkey.SHORTCUTS[opts.which]
+    mode = hotkey.shortcut_mode(conf, opts.which)
+    if mode != "toggle" and hotkey.installs_shortcuts():
+        return fail(opts, f"Dikte handles {mode} mode while running. "
+                    "Switch to toggle mode to install a desktop shortcut.")
     combo = (opts.combo or conf[spec.setting]
              or hotkey.default_combo(opts.which)).strip()
     if not combo:
         return fail(opts, "no combination given and none stored; pass --combo", 2)
-    if not hotkey.valid_shortcut(combo):
+    identity = hotkey.shortcut_identity(combo)
+    if identity is None:
         return fail(opts, f"cannot parse that combination: {combo}", 2)
+    for slot, saved in hotkey.dictation_shortcuts(conf).items():
+        if slot != "toggle" and hotkey.shortcut_identity(saved) == identity:
+            return fail(opts, f"{combo} is already used by {slot}.", 1,
+                        conflicts=[slot])
     clashes = hotkey.conflicting_shortcuts(combo, spec.desktop_id)
     if clashes and not opts.force:
         return fail(opts, f"{combo} is also used by: {', '.join(clashes[:6])}. "
@@ -1413,7 +1434,9 @@ def build_parser():
     install.add_argument("--force", action="store_true",
                          help="install it even if another entry lists the same keys")
     install.set_defaults(func=cmd_shortcut)
-    remove = leaf(inner, "remove", "unregister one")
+    remove_help = ("unregister a shortcut "
+                   "(toggle, the default, unregisters all dictation shortcuts)")
+    remove = leaf(inner, "remove", remove_help, description=remove_help)
     remove.add_argument("which", nargs="?", default="toggle",
                         choices=tuple(hotkey.SHORTCUTS))
     remove.set_defaults(func=cmd_shortcut)

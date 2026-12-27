@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .venv/
+.idea/
 # What packaging/ works in and leaves behind.
 build/
 dist/

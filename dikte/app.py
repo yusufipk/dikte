@@ -87,6 +87,7 @@ M_IDLE, M_RECORDING, M_WORKING = "idle", "recording", "working"
 # its toggle lands well after the built-in listener has handled the same press.
 # Anything arriving inside this window is that echo, not a second press.
 ECHO_MS = 2000
+HOLD_DELAY_MS = 250
 
 # How long the indicator stays up at the start of a meeting. Long enough to see
 # both halves of the waveform move, which is the one check that matters, and
@@ -389,8 +390,11 @@ class Dikte:
         self.meetings.progress.connect(self._on_meeting_progress)
         self.meetings.finished.connect(self._on_meeting_finished)
         self.meetings.failed.connect(self._on_meeting_failed)
-        self.evdev.triggered.connect(self._on_evdev)
+        self._listener_settings = None
         self.evdev.failed.connect(self._on_listener_error)
+        self._held_runs = {}
+        self._pending_holds = {}
+        self._hold_events = {}
 
         self.elapsed = QElapsedTimer()
         self.meeting_elapsed = QElapsedTimer()
@@ -697,11 +701,85 @@ class Dikte:
         # PATH scan on every key press.
         if (self._registry_shortcuts and self.evdev.running
                 and timer is not None and timer.elapsed() < ECHO_MS):
-            self._retire_listener()
+            if not self.held_dictation and not self._pending_holds:
+                self._retire_listener()
             return
+        if self._registry_shortcuts and name == "toggle":
+            for slot, combo in hotkey.dictation_shortcuts(self.conf).items():
+                hold_event = self._hold_events.get(slot)
+                if hold_event is None or hotkey.shortcut_mode(
+                        self.conf, slot) == "toggle":
+                    continue
+                if hold_event.elapsed() >= ECHO_MS and slot != self.held_dictation:
+                    continue
+                spec = hotkey.shortcut_spec(slot)
+                installed = hotkey.shortcut_status(spec.desktop_id)
+                if installed and (hotkey.shortcut_identity(installed)
+                                  == hotkey.shortcut_identity(combo)):
+                    return
         handler()
 
+    @property
+    def held_dictation(self):
+        if self.state == RECORDING:
+            for name, (run, mode) in self._held_runs.items():
+                if run == self._run_id and mode is not None:
+                    return name
+        return None
+
+    def _interrupt_dictation(self, name):
+        self._pending_holds.pop(name, None)
+        if name == self.held_dictation:
+            self._cancel()
+        self._held_runs.pop(name, None)
+
+    def _remember_hold(self, name):
+        if self._registry_shortcuts:
+            timer = self._hold_events[name] = QElapsedTimer()
+            timer.start()
+
+    def _release_dictation(self, name, duration):
+        self._pending_holds.pop(name, None)
+        run, mode = self._held_runs.pop(name, (None, None))
+        self._remember_hold(name)
+        if run == self._run_id and (mode != "hybrid" or duration >= 1):
+            self.stop()
+
+    def _press_dictation(self, name, mode):
+        if self.state == RECORDING:
+            combo = hotkey.dictation_shortcuts(self.conf).get(name)
+            if hotkey.is_fn_shortcut(combo):
+                self._held_runs[name] = self._run_id, None
+            else:
+                self.stop()
+        else:
+            self.start()
+            if self.state == RECORDING:
+                self._held_runs[name] = self._run_id, mode
+
     def _on_evdev(self, name):
+        if name in self._held_runs or name in self._pending_holds:
+            return
+        mode = hotkey.shortcut_mode(self.conf, name)
+        if mode != "toggle":
+            self._remember_hold(name)
+        if mode == "hold":
+            pending = self._pending_holds[name] = (self._run_id, self.recording)
+
+            def held():
+                if self._pending_holds.get(name) is not pending:
+                    return
+                del self._pending_holds[name]
+                if pending == (self._run_id, self.recording):
+                    self._press_dictation(name, mode)
+
+            QTimer.singleShot(HOLD_DELAY_MS, Qt.TimerType.PreciseTimer, held)
+            return
+        if mode == "hybrid":
+            self._press_dictation(name, mode)
+            return
+        if name in hotkey.DICTATION_SLOTS:
+            name = "toggle"
         timer = self.last_evdev.get(name)
         if timer is None:
             timer = self.last_evdev[name] = QElapsedTimer()
@@ -712,9 +790,17 @@ class Dikte:
         handlers.get(name, self._toggle)()
 
     def _retire_listener(self):
-        self.evdev.stop()
         self.conf["evdev_hotkey"] = False
-        self.conf.save()
+        try:
+            self.conf.save()
+        except OSError as exc:
+            self.conf["evdev_hotkey"] = True
+            self.tray.showMessage("Dikte", str(exc),
+                                  QSystemTrayIcon.MessageIcon.Warning, 8000)
+            return
+        self._apply_listener()
+        if self.evdev.running:
+            return
         self.tray.showMessage(
             "Dikte",
             t("The {desktop} shortcut is live now, so the built-in listener has "
@@ -902,8 +988,12 @@ class Dikte:
             # there is no registry to read: a combination is held by this
             # process and by nothing else, so this is the only process that
             # can say whether it is.
-            "shortcuts": {name: hotkey.shortcut_status(spec.desktop_id)
-                          for name, spec in hotkey.SHORTCUTS.items()},
+            "shortcuts": {
+                name: (hotkey.listener_shortcut(name)
+                       if hotkey.shortcut_mode(self.conf, name) != "toggle"
+                       else hotkey.shortcut_status(hotkey.shortcut_spec(name).desktop_id))
+                for name in hotkey.configured_shortcuts(self.conf)
+            },
         }
 
     def _local_state(self):
@@ -1495,6 +1585,7 @@ class Dikte:
 
     def _cancel(self, cue=True):
         """Throw away whichever recording is running."""
+        self._pending_holds = {}
         if not self.recording:
             return
         asking = self.ask_state == RECORDING
@@ -2362,18 +2453,52 @@ class Dikte:
         # Taken once here for _external: the answer cannot change under a
         # running process, and re-deriving it there is a PATH scan per press.
         self._registry_shortcuts = hotkey.installs_shortcuts()
+        self._apply_listener()
+
+    def _apply_listener(self):
+        bindings = self._bindings()
+        modes = {name: mode for name, combo in bindings.items()
+                 if combo and (mode := hotkey.shortcut_mode(self.conf, name)) != "toggle"}
         # Where the desktop has no shortcut registry of its own, the listener is
         # not the fallback the setting offers to turn on: it is the only way the
         # keys arrive at all, so it runs whatever the setting says.
-        if self.conf["evdev_hotkey"] or not self._registry_shortcuts:
-            self.evdev.start(self._bindings())
-        else:
+        if self._registry_shortcuts and not self.conf["evdev_hotkey"]:
+            bindings = {name: bindings[name] for name in modes}
+        settings = bindings, modes
+        if self._listener_settings == settings:
+            if self._pending_holds or self.held_dictation:
+                return
+            if self.evdev.running and all(
+                    hotkey.listener_shortcut(name) == combo
+                    for name, combo in bindings.items() if combo):
+                return
+        if self.held_dictation:
+            self._cancel()
+        self._held_runs.clear()
+        self._pending_holds.clear()
+        self.last_evdev.clear()
+        if self._listener_settings is not None:
             self.evdev.stop()
+        for signal, handler in ((self.evdev.triggered, self._on_evdev),
+                                (self.evdev.released, self._release_dictation),
+                                (self.evdev.interrupted, self._interrupt_dictation)):
+            if self._listener_settings is not None:
+                signal.disconnect()
+
+            def deliver(*args, handle=handler):
+                if self._listener_settings is settings:
+                    handle(*args)
+
+            signal.connect(deliver)
+        self._listener_settings = settings
+        if modes:
+            self.evdev.start(bindings, held=set(modes))
+        elif bindings:
+            self.evdev.start(bindings)
 
     def _bindings(self):
         """{name: combination} for the listener to hold."""
-        bindings = {name: self.conf[spec.setting]
-                    for name, spec in hotkey.SHORTCUTS.items()}
+        bindings = hotkey.configured_shortcuts(self.conf)
         # Switched off, the selection key is not listened for at all.
         if not self.conf["selection_assist"]:
             bindings.pop("assist", None)
@@ -2416,6 +2541,8 @@ class Dikte:
         for kind in (DICTATION, ASK, MEETING):
             self._settle(kind, {"ok": False,
                                 "error": "the instance is shutting down"})
+        self._listener_settings = None
+        self._pending_holds = {}
         self.evdev.stop()
         if self.recording:
             self.recorder.cancel()
