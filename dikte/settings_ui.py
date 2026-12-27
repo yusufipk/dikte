@@ -264,7 +264,7 @@ SHORTCUTS = [
 # Cmd+Space is Spotlight and Ctrl+Space switches input sources, so a Mac gets
 # its own shortlist. Option is what Alt is called on that keyboard.
 MAC_SHORTCUTS = [
-    "Ctrl+Option+Space", "Cmd+Shift+Space", "Ctrl+Shift+Space",
+    "Ctrl+Option+Space", "Fn", "Cmd+Shift+Space", "Ctrl+Shift+Space",
     "Ctrl+Option+A", "Ctrl+Option+D", "Ctrl+Option+M",
     "Cmd+Option+A", "Cmd+Option+D", "Cmd+Option+M",
 ]
@@ -3462,9 +3462,10 @@ class SettingsWindow(QDialog):
         elif hotkey.backend() in (hotkey.MACOS, hotkey.WINDOWS):
             line = t("Dikte holds these combinations while it runs.")
             explanation = t(
-                "Dikte asks macOS for these combinations itself, while it is "
-                "running. Nothing is installed, and no other application receives "
-                "them in the meantime."
+                "Dikte asks macOS for these combinations while it runs. "
+                "Fn works when you release it on its own. It needs Input "
+                "Monitoring. If Fn also opens emoji or changes the input "
+                "source, choose Do Nothing for Fn in Keyboard settings."
             ) if hotkey.backend() == hotkey.MACOS else t(
                 "Dikte asks Windows for these combinations itself, while it is "
                 "running. Nothing is installed, and no other application receives "

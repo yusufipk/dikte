@@ -277,6 +277,7 @@ class EvdevHotkey(QObject):
 # --- macOS: Carbon's hotkey service ---------------------------------------
 
 # Apple virtual key codes: where a key sits, not what is printed on it.
+MAC_FN = 0x3F
 MAC_KEYS = {
     "space": 49, "tab": 48, "enter": 36, "return": 36, "esc": 53, "escape": 53,
     "backspace": 51, "delete": 117, "home": 115, "end": 119,
@@ -303,10 +304,22 @@ KEYBOARD_EVENT_CLASS = "keyb"
 HOTKEY_PRESSED = 5                 # kEventHotKeyPressed
 PARAMETER_ANY = "----"             # kEventParamDirectObject / typeWildCard
 HOTKEY_ID_PARAMETER = "hkid"
+MAC_KEY_DOWN = 10
+MAC_KEY_UP = 11
+MAC_FLAGS_CHANGED = 12
+MAC_FN_FLAG = 1 << 23
+MAC_MODIFIER_FLAGS = 0x1E0000
+MAC_KEYCODE_FIELD = 9
+MAC_REPEAT_FIELD = 8
+MAC_TAP_DISABLED = (0xFFFFFFFE, 0xFFFFFFFF)
+MAC_SESSION_TAP = 1
+MAC_LISTEN_ONLY = 1
 
 
 def parse_macos_shortcut(text):
     """'Cmd+Space' -> (256, 49), or (None, None) when unusable."""
+    if str(text).strip().lower() == "fn":
+        return 0, MAC_FN
     parts = [part.strip().lower() for part in str(text).split("+") if part.strip()]
     modifiers, key = 0, None
     for part in parts:
@@ -334,6 +347,95 @@ class _EventHotKeyID(ctypes.Structure):
     _fields_ = [("signature", ctypes.c_uint32), ("id", ctypes.c_uint32)]
 
 
+def _fn_services():
+    pointer = ctypes.c_void_p
+    number = ctypes.c_uint32
+    events = ctypes.CDLL(
+        "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    loop = ctypes.CDLL(
+        "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    events.CGPreflightListenEventAccess.argtypes = []
+    events.CGPreflightListenEventAccess.restype = ctypes.c_bool
+    events.CGEventTapCreate.argtypes = [
+        number, number, number, ctypes.c_uint64, pointer, pointer]
+    events.CGEventTapCreate.restype = pointer
+    events.CGEventTapEnable.argtypes = [pointer, ctypes.c_bool]
+    events.CGEventTapEnable.restype = None
+    events.CGEventGetIntegerValueField.argtypes = [pointer, number]
+    events.CGEventGetIntegerValueField.restype = ctypes.c_int64
+    events.CGEventGetFlags.argtypes = [pointer]
+    events.CGEventGetFlags.restype = ctypes.c_uint64
+    loop.CFMachPortCreateRunLoopSource.argtypes = [
+        pointer, pointer, ctypes.c_long]
+    loop.CFMachPortCreateRunLoopSource.restype = pointer
+    loop.CFRunLoopGetMain.restype = pointer
+    loop.CFRunLoopAddSource.argtypes = [pointer, pointer, pointer]
+    loop.CFRunLoopAddSource.restype = None
+    loop.CFMachPortInvalidate.argtypes = [pointer]
+    loop.CFMachPortInvalidate.restype = None
+    loop.CFRelease.argtypes = [pointer]
+    loop.CFRelease.restype = None
+    return events, loop, pointer.in_dll(loop, "kCFRunLoopCommonModes")
+
+
+class _FnShortcut:
+    def __init__(self, trigger):
+        self._events, self._loop, modes = _fn_services()
+        if not self._events.CGPreflightListenEventAccess():
+            raise OSError(t("Allow Dikte in System Settings → Privacy & "
+                            "Security → Input Monitoring to use Fn."))
+        self._trigger = trigger
+        self._pressed = False
+        self._keys_down = 0
+        pointer = ctypes.c_void_p
+        self._callback = ctypes.CFUNCTYPE(
+            pointer, pointer, ctypes.c_uint32, pointer, pointer)(self._event)
+        mask = (1 << MAC_FLAGS_CHANGED) | (1 << MAC_KEY_DOWN) | (1 << MAC_KEY_UP)
+        self._tap = self._events.CGEventTapCreate(
+            MAC_SESSION_TAP, 0, MAC_LISTEN_ONLY, mask, self._callback, None)
+        if not self._tap:
+            raise OSError(t("Could not listen for Fn."))
+        source = self._loop.CFMachPortCreateRunLoopSource(None, self._tap, 0)
+        if not source:
+            self.stop()
+            raise OSError(t("Could not listen for Fn."))
+        self._loop.CFRunLoopAddSource(
+            self._loop.CFRunLoopGetMain(), source, modes)
+        self._loop.CFRelease(source)
+
+    def stop(self):
+        self._loop.CFMachPortInvalidate(self._tap)
+        self._loop.CFRelease(self._tap)
+        self._tap = None
+
+    def _event(self, _proxy, kind, event, _context):
+        if kind in MAC_TAP_DISABLED:
+            self._pressed = False
+            self._keys_down = 0
+            self._events.CGEventTapEnable(self._tap, True)
+            return event
+        field = self._events.CGEventGetIntegerValueField
+        if kind in (MAC_KEY_DOWN, MAC_KEY_UP):
+            if kind == MAC_KEY_UP:
+                self._keys_down = max(0, self._keys_down - 1)
+            elif not field(event, MAC_REPEAT_FIELD):
+                self._keys_down += 1
+            self._pressed = False
+            return event
+        if field(event, MAC_KEYCODE_FIELD) != MAC_FN:
+            self._pressed = False
+            return event
+        flags = self._events.CGEventGetFlags(event)
+        alone = not self._keys_down and not flags & MAC_MODIFIER_FLAGS
+        if flags & MAC_FN_FLAG:
+            self._pressed = alone
+        elif self._pressed:
+            self._pressed = False
+            if alone:
+                self._trigger()
+        return event
+
+
 class CarbonHotkey(QObject):
     """Catches global shortcuts through macOS's own hotkey service.
 
@@ -355,10 +457,11 @@ class CarbonHotkey(QObject):
         self._handler = ctypes.c_void_p()
         self._registrations = []
         self._names = {}
+        self._fn = None
 
     @property
     def running(self):
-        return bool(self._registrations)
+        return bool(self._registrations) or self._fn is not None
 
     def start(self, bindings):
         """`bindings` is {name: 'Cmd+Space'}; an empty combination is skipped."""
@@ -376,32 +479,45 @@ class CarbonHotkey(QObject):
             if not shortcut:
                 continue
             modifiers, key = parse_macos_shortcut(shortcut)
-            if key is None:
+            if key == MAC_FN:
+                if self._fn:
+                    self.failed.emit(t("Fn is already assigned in Dikte."))
+                    continue
+                try:
+                    self._fn = _FnShortcut(
+                        lambda action=name: self.triggered.emit(action))
+                except (OSError, AttributeError, ValueError) as exc:
+                    self.failed.emit(str(exc))
+                    continue
+            elif key is None:
                 self.failed.emit(
                     t("Could not parse the shortcut: {shortcut}", shortcut=shortcut)
                 )
                 continue
-            reference = ctypes.c_void_p()
-            code = self._carbon.RegisterEventHotKey(
-                key, modifiers,
-                _EventHotKeyID(_fourcc(HOTKEY_SIGNATURE), identifier),
-                self._carbon.GetApplicationEventTarget(), 0, ctypes.byref(reference),
-            )
-            if code != 0:
-                # This is the conflict warning on macOS: there is no list to
-                # read beforehand, the answer comes from asking for the key.
-                self.failed.emit(t(
-                    "macOS would not give Dikte {shortcut}; another application "
-                    "already holds it.", shortcut=shortcut))
-                continue
-            self._registrations.append(reference)
-            self._names[identifier] = name
+            else:
+                reference = ctypes.c_void_p()
+                code = self._carbon.RegisterEventHotKey(
+                    key, modifiers,
+                    _EventHotKeyID(_fourcc(HOTKEY_SIGNATURE), identifier),
+                    self._carbon.GetApplicationEventTarget(), 0,
+                    ctypes.byref(reference),
+                )
+                if code != 0:
+                    self.failed.emit(t(
+                        "macOS would not give Dikte {shortcut}; another application "
+                        "already holds it.", shortcut=shortcut))
+                    continue
+                self._registrations.append(reference)
+                self._names[identifier] = name
             spec = SHORTCUTS.get(name)
             if spec:
                 _REGISTERED[spec.desktop_id] = shortcut
-        return bool(self._registrations)
+        return self.running
 
     def stop(self):
+        if self._fn:
+            self._fn.stop()
+            self._fn = None
         if self._carbon:
             for reference in self._registrations:
                 self._carbon.UnregisterEventHotKey(reference)

@@ -493,6 +493,16 @@ class ShortcutStatus(DikteTest):
         self.assertEqual(answer["shortcuts"]["toggle"]["configured"],
                          cfg.Config()["shortcut"])
 
+    def test_fn_can_be_saved_as_a_mac_shortcut(self):
+        with mock.patch.object(hotkey.sys, "platform", "darwin"), \
+                mock.patch.object(ipc, "send", return_value=None):
+            self.addCleanup(hotkey._REGISTERED.clear)
+            code, _, error = self.run_cmd(cli.cmd_shortcut, shortcut="install",
+                                          which="toggle", combo="Fn",
+                                          force=False, json=False)
+            self.assertEqual(code, 0, error)
+            self.assertEqual(cfg.Config()["shortcut"], "Fn")
+
     def test_a_refused_key_is_an_error_and_is_not_stored(self):
         before = cfg.Config()["shortcut"]
         refused = {"action": [[hotkey.CANCEL_DESKTOP_ID, "_launch", "Discard", "Discard"]],

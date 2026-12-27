@@ -1278,6 +1278,99 @@ class CarbonListener(DikteTest):
         self.assertEqual(self.failures, [])
         self.assertTrue(self.listener.running)
 
+    def fn_services(self):
+        self.events = mock.Mock()
+        self.events.CGPreflightListenEventAccess.return_value = True
+        self.loop = mock.Mock()
+        self.patch_attr(hotkey, "_fn_services",
+                        lambda: (self.events, self.loop, 1))
+        self.heard = []
+        self.listener.triggered.connect(self.heard.append)
+
+    def send_key(self, code, flags, kind=12, repeat=False):
+        callback = self.events.CGEventTapCreate.call_args.args[4]
+        self.events.CGEventGetIntegerValueField.side_effect = (
+            lambda event, field: code if field == 9 else repeat)
+        self.events.CGEventGetFlags.return_value = flags
+        self.assertEqual(callback(None, kind, 1, None), 1)
+
+    def test_fn_fires_on_its_own_release_without_claiming_a_carbon_key(self):
+        self.fn_services()
+        self.assertTrue(self.listener.start({"ask": "Fn"}))
+        self.assertTrue(self.listener.running)
+        self.assertEqual(self.carbon.registered, [])
+        self.send_key(63, 0x800000)
+        self.assertEqual(self.heard, [])
+        self.send_key(63, 0)
+        self.assertEqual(self.heard, ["ask"])
+        self.listener.stop()
+        self.assertFalse(self.listener.running)
+        self.loop.CFMachPortInvalidate.assert_called_once_with(
+            self.events.CGEventTapCreate.return_value)
+
+    def test_fn_with_another_key_does_not_trigger_dictation(self):
+        self.fn_services()
+        self.listener.start({"toggle": "fn"})
+        self.send_key(63, 0)
+        self.send_key(63, 0x800000)
+        self.send_key(117, 0x800000, kind=10)
+        self.send_key(117, 0x800000, kind=11)
+        self.send_key(63, 0)
+        self.send_key(63, 0x840000)
+        self.send_key(63, 0x40000)
+        self.send_key(63, 0x800000)
+        self.send_key(56, 0x820000)
+        self.send_key(56, 0x800000)
+        self.send_key(63, 0)
+        self.assertEqual(self.heard, [])
+
+    def test_a_key_already_down_is_not_a_standalone_fn_press(self):
+        self.fn_services()
+        self.listener.start({"toggle": "Fn"})
+        self.send_key(117, 0, kind=10)
+        self.send_key(117, 0, kind=10, repeat=True)
+        self.send_key(63, 0x800000)
+        self.send_key(63, 0)
+        self.send_key(117, 0, kind=11)
+        self.assertEqual(self.heard, [])
+        self.send_key(63, 0x800000)
+        self.send_key(63, 0)
+        self.assertEqual(self.heard, ["toggle"])
+
+    def test_fn_cannot_be_assigned_twice_and_never_replaces_another_key(self):
+        self.fn_services()
+        self.listener.start({"toggle": "Fn", "ask": "fn", "cancel": "Ctrl+D"})
+        self.assertEqual(len(self.failures), 1)
+        self.assertIn("Fn", self.failures[0])
+        self.assertEqual(len(self.carbon.registered), 1)
+        self.send_key(63, 0x800000)
+        self.send_key(63, 0)
+        self.assertEqual(self.heard, ["toggle"])
+
+    def test_denied_fn_access_leaves_other_shortcuts_working(self):
+        self.fn_services()
+        self.events.CGPreflightListenEventAccess.return_value = False
+        self.assertTrue(self.listener.start({"toggle": "Fn", "ask": "Ctrl+D"}))
+        self.events.CGEventTapCreate.assert_not_called()
+        self.assertIn("Input Monitoring", self.failures[0])
+        self.assertEqual(len(self.carbon.registered), 1)
+
+    def test_a_failed_tap_is_not_reported_as_a_live_shortcut(self):
+        self.fn_services()
+        self.events.CGEventTapCreate.return_value = None
+        self.assertFalse(self.listener.start({"toggle": "Fn"}))
+        self.assertIn("Could not listen", self.failures[0])
+
+    def test_a_disabled_tap_drops_a_held_fn_before_resuming(self):
+        self.fn_services()
+        self.listener.start({"toggle": "Fn"})
+        self.send_key(63, 0x800000)
+        self.send_key(0, 0, kind=0xFFFFFFFE)
+        self.send_key(63, 0)
+        self.assertEqual(self.heard, [])
+        self.events.CGEventTapEnable.assert_called_once_with(
+            self.events.CGEventTapCreate.return_value, True)
+
     def test_a_binding_with_no_shortcut_is_skipped(self):
         self.assertFalse(self.listener.start({"toggle": "", "ask": ""}))
         self.assertEqual(self.carbon.registered, [])

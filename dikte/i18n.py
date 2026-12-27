@@ -598,11 +598,14 @@ TR = {
         "yerleşik dinleyiciyi kullanabilirsin.",
     "The shortcut starts working as soon as it is installed.":
         "Kısayol kurulur kurulmaz çalışmaya başlar.",
-    "Dikte asks macOS for these combinations itself, while it is running. "
-    "Nothing is installed, and no other application receives them in the "
-    "meantime.":
-        "Dikte bu kombinasyonları çalışırken macOS'tan kendisi ister. Hiçbir şey "
-        "kurulmaz ve o sırada başka hiçbir uygulama bu tuşları almaz.",
+    "Dikte asks macOS for these combinations while it runs. "
+    "Fn works when you release it on its own. It needs Input "
+    "Monitoring. If Fn also opens emoji or changes the input "
+    "source, choose Do Nothing for Fn in Keyboard settings.":
+        "Dikte çalışırken bu kısayolları macOS'tan ister. Fn'ye tek başına "
+        "basıp bıraktığında kısayol çalışır. Bunun için Giriş İzleme izni "
+        "gerekir. Fn emoji panelini açıyorsa veya giriş kaynağını değiştiriyorsa "
+        "Klavye ayarlarında Fn için Hiçbir Şey Yapma'yı seç.",
     "Dikte asks Windows for these combinations itself, while it is running. "
     "Nothing is installed, and no other application receives them in the "
     "meantime.":
@@ -658,6 +661,12 @@ TR = {
         "kaydedilir kaydedilmez çalışır.",
     "Could not reach the macOS shortcut service: {error}":
         "macOS kısayol servisine ulaşılamadı: {error}",
+    "Allow Dikte in System Settings → Privacy & Security → Input Monitoring "
+    "to use Fn.":
+        "Fn tuşunu kullanmak için Sistem Ayarları → Gizlilik ve Güvenlik → "
+        "Giriş İzleme bölümünde Dikte'ye izin ver.",
+    "Could not listen for Fn.": "Dikte Fn tuşunu algılayamadı.",
+    "Fn is already assigned in Dikte.": "Fn başka bir kısayola atanmış.",
     "macOS would not give Dikte {shortcut}; another application already holds it.":
         "macOS {shortcut} kombinasyonunu Dikte'ye vermedi; başka bir uygulama "
         "onu şimdiden tutuyor.",
