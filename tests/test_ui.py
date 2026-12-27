@@ -1488,6 +1488,16 @@ class MacSettings(Settings):
     platform = "darwin"
     changed: ClassVar[dict] = {**CHANGED, "paste_shortcut": "cmd+shift+v"}
 
+    def test_fn_is_offered_for_each_action_and_saved_like_other_keys(self):
+        conf = self.config()
+        window = self.window(conf)
+        for box, _, _ in window._shortcut_rows.values():
+            self.assertGreaterEqual(box.findText("Fn"), 0)
+        window._shortcut_rows["pause"][0].setCurrentText("Fn")
+        window._save()
+        self.assertEqual(conf["pause_shortcut"], "Fn")
+        self.assertIn("Input Monitoring", self.shortcut_tab_text(window))
+
     def test_there_is_no_install_button_where_nothing_is_installed(self):
         window = self.window(cfg.Config())
         # The feature pages' links to the Shortcuts page are not installers.

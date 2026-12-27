@@ -77,6 +77,8 @@ class _AppKit:
         self.ask_of_class = self._as(ctypes.c_bool, ctypes.c_void_p)
         self.ask_of_pid = self._as(ctypes.c_void_p, ctypes.c_int)
         self.ask_with_options = self._as(ctypes.c_bool, ctypes.c_ulong)
+        self.event_from_cg = self._as(ctypes.c_void_p, ctypes.c_void_p)
+        self.event_subtype = self._as(ctypes.c_short)
 
     def _as(self, returns, *arguments):
         return ctypes.cast(self.objc.objc_msgSend, ctypes.CFUNCTYPE(
@@ -104,6 +106,16 @@ def _appkit():
         _appkit_runtime = _AppKit(
             ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc")))
     return _appkit_runtime
+
+
+def media_key(event) -> tuple[int, bool] | None:
+    api = _appkit()
+    native = api.event_from_cg(api.objc.objc_getClass(b"NSEvent"),
+                               api.selector(b"eventWithCGEvent:"), event)
+    if not native or api.event_subtype(native, api.selector(b"subtype")) != 8:
+        return None
+    packed = api.ask_signed(native, api.selector(b"data1"))
+    return (packed >> 16) & 0xFFFF, (packed >> 8) & 0xFF == 0x0A
 
 
 def frontmost_pid():
