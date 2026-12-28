@@ -744,7 +744,7 @@ def _headers(provider, api_key, content_type=None, preset=""):
     who = capabilities(provider, preset)
     if provider == "openrouter" or (who and who.attribution):
         # What OpenRouter attributes the calls to on its app leaderboard.
-        # Requesty takes the same two.
+        # Requesty and TrustedRouter take the same two.
         headers["HTTP-Referer"] = APP_URL
         headers["X-Title"] = "Dikte"
     return headers
@@ -1831,6 +1831,29 @@ def requesty_models(api_key="", base_url=REQUESTY_URL, transcription=False):
     return list(dict.fromkeys(chat(managed) + sorted(chat(catalog))))
 
 
+def trustedrouter_models(api_key="", base_url=PRESETS["trustedrouter"].base_url,
+                         test_key=False):
+    """Text model ids available on TrustedRouter.
+
+    The list is public, so the key stays out of the request and a list that
+    arrives says nothing about the key. A test asks /key first, which does.
+    """
+    service = PRESETS["trustedrouter"].service
+    if test_key and not api_key:
+        raise ApiError(t("{service} API key is empty. Add it in Settings.",
+                         service=service))
+    base = base_url.rstrip("/")
+    try:
+        if test_key:
+            _get_json(f"{base}/key", {"Authorization": f"Bearer {api_key}",
+                                      "User-Agent": USER_AGENT})
+        data = _get_json(f"{base}/models?output_modalities=text",
+                         {"User-Agent": USER_AGENT})
+    except ApiError as exc:
+        raise explain(exc, service) from None
+    return sorted(m["id"] for m in _model_catalog(data) if m.get("id"))
+
+
 # What a `gemini` id can be besides a model that answers a chat request: an
 # embedding, a picture, or a voice. None of them is any use to cleanup.
 NOT_CHAT = ("embedding", "-image", "-tts", "-audio")
@@ -1872,6 +1895,8 @@ def preset_models(preset, api_key, base_url, transcription=False, test_key=False
         return requesty_models(api_key, base_url, transcription)
     if who.catalog == "gemini":
         return gemini_models(api_key, base_url)
+    if who.catalog == "trustedrouter":
+        return trustedrouter_models(api_key, base_url, test_key)
     if who.catalog == "custom":
         return custom_models(api_key, base_url, t("Custom server"), transcription)
     if who.catalog == "audio" and not transcription:

@@ -5,7 +5,7 @@ import os
 from unittest import mock
 
 from dikte import api, assistant, cleanup, cli, config as cfg
-from tests.support import DikteTest, fake_urlopen, sent_json, make_wav, speech
+from tests.support import DikteTest, fake_urlopen, http_error, sent_json, make_wav, speech
 from tests.test_api import GROQ, REQUESTY, GEMINI, multipart_fields
 from tests.test_cli import captured
 
@@ -174,6 +174,7 @@ class WireCompatibility(DikteTest):
     def test_catalog_dispatch_preserves_each_legacy_fetcher(self):
         for name, who in cfg.PRESETS.items():
             fetcher = {"managed": "requesty_models", "gemini": "gemini_models",
+                       "trustedrouter": "trustedrouter_models",
                        "custom": "custom_models", "audio": "custom_models"}.get(who.catalog, "openai_models")
             with self.subTest(preset=name), mock.patch.object(api, fetcher, return_value=["model"]) as fetch:
                 self.assertEqual(api.preset_models(name, "key", "https://example.invalid/v1"), ["model"])
@@ -189,6 +190,41 @@ class WireCompatibility(DikteTest):
         conf["requesty_api_key"] = ""
         with mock.patch.dict(os.environ, {"REQUESTY_API_KEY": ""}), self.assertRaises(api.ApiError):
             cli._catalog(conf, "requesty", test_key=True)
+
+    def test_the_trustedrouter_list_is_text_only_and_read_without_the_key(self):
+        conf = self.config(trustedrouter_api_key="test-key")
+        with fake_urlopen({"data": [{"id": "z/last"}, {"id": "a/first"}]}) as calls:
+            self.assertEqual(cli._catalog(conf, "trustedrouter"), ["a/first", "z/last"])
+        self.assertEqual(calls[0].full_url,
+                         "https://api.trustedrouter.com/v1/models?output_modalities=text")
+        self.assertIsNone(calls[0].get_header("Authorization"))
+
+    def test_a_trustedrouter_test_asks_about_the_key_itself(self):
+        conf = self.config(trustedrouter_api_key="test-key")
+        with fake_urlopen({"data": {}}, {"data": [{"id": "a/first"}]}) as calls:
+            self.assertEqual(cli._catalog(conf, "trustedrouter", test_key=True), ["a/first"])
+        self.assertEqual(calls[0].full_url, "https://api.trustedrouter.com/v1/key")
+        self.assertEqual(calls[0].get_header("Authorization"), "Bearer test-key")
+        with fake_urlopen(http_error(401)) as calls, self.assertRaises(api.ApiError):
+            cli._catalog(conf, "trustedrouter", test_key=True)
+        self.assertEqual(len(calls), 1)
+        conf["trustedrouter_api_key"] = ""
+        with fake_urlopen() as calls, self.assertRaisesRegex(api.ApiError, "TrustedRouter"):
+            cli._catalog(conf, "trustedrouter", test_key=True)
+        self.assertEqual(calls, [])
+
+    def test_trustedrouter_cleanup_names_the_app_and_sends_the_flat_effort(self):
+        conf = self.config(cleanup_provider="trustedrouter", trustedrouter_api_key="test-key",
+                           openrouter_api_key="other-key", cleanup_reasoning="minimal")
+        with fake_urlopen({"choices": [{"message": {"content": "Done."}}]}) as calls:
+            self.assertEqual(cleanup.run("uh, done", conf, "rules"), "Done.")
+        self.assertEqual(calls[0].full_url, "https://api.trustedrouter.com/v1/chat/completions")
+        self.assertEqual(calls[0].get_header("Authorization"), "Bearer test-key")
+        self.assertEqual(calls[0].get_header("X-title"), "Dikte")
+        sent = sent_json(calls[0])
+        self.assertEqual(sent["model"], "google/gemini-3.5-flash-lite")
+        self.assertEqual(sent["reasoning_effort"], "low")
+        self.assertNotIn("reasoning", sent)
 
     def test_agent_other_accepts_no_key_or_model_and_validates_the_url(self):
         conf = self.config(assistant_provider="custom", custom_base_url="http://localhost:8000/v1")

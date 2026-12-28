@@ -30,6 +30,11 @@ PRESETS = {
                        reasoning="deepseek"),
     "opencode": Preset("OpenCode Go", "https://opencode.ai/zen/go/v1", "opencode_api_key",
                        reasoning="router"),
+    # No transcription: it takes ten minutes or 7 MiB of audio at a time, and a
+    # hosted chunk here is up to fifteen minutes.
+    "trustedrouter": Preset("TrustedRouter", "https://api.trustedrouter.com/v1",
+                            "trustedrouter_api_key", catalog="trustedrouter",
+                            attribution=True),
     "other": Preset("Other", "", "custom_api_key", transcription=True,
                     reasoning="custom", catalog="custom"),
 }
