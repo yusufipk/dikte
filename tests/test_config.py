@@ -709,6 +709,7 @@ class Defaults(unittest.TestCase):
         self.assertEqual(cfg.DEFAULTS["gemini_api_key"], "")
         self.assertEqual(cfg.DEFAULTS["deepseek_api_key"], "")
         self.assertEqual(cfg.DEFAULTS["opencode_api_key"], "")
+        self.assertEqual(cfg.DEFAULTS["atlascloud_api_key"], "")
         self.assertEqual(cfg.DEFAULTS["requesty_api_key"], "")
 
     def test_google_ai_studio_both_cleans_up_and_transcribes(self):
@@ -731,6 +732,19 @@ class Defaults(unittest.TestCase):
                          "https://opencode.ai/zen/go/v1")
         self.assertEqual(cfg.DEFAULTS["cleanup_opencode_model"], "deepseek-v4-flash")
         self.assertEqual(cfg.DEFAULTS["assistant_opencode_model"], "deepseek-v4-flash")
+
+    def test_atlascloud_is_a_chat_only_preset_on_its_own_endpoint(self):
+        who = cfg.PRESETS["atlascloud"]
+        self.assertTrue(who.chat)
+        self.assertFalse(who.transcription)
+        self.assertEqual(who.key, "atlascloud_api_key")
+        self.assertNotIn("atlascloud", cfg.TRANSCRIBERS)
+        self.assertEqual(cfg.DEFAULTS["atlascloud_base_url"],
+                         "https://api.atlascloud.ai/v1")
+        self.assertEqual(cfg.DEFAULTS["cleanup_atlascloud_model"],
+                         "deepseek-ai/deepseek-v4-flash")
+        self.assertEqual(cfg.DEFAULTS["assistant_atlascloud_model"],
+                         "deepseek-ai/deepseek-v4-flash")
 
     def test_requesty_ships_on_its_own_endpoint_and_is_never_the_default(self):
         self.assertEqual(cfg.DEFAULTS["requesty_base_url"],
