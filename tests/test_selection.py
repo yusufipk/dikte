@@ -1385,6 +1385,7 @@ class Chain(DikteTest):
 
     def setUp(self):
         super().setUp()
+        self.patch_attr(selection, "change_count", lambda: None)
         self.conf = self.config(openai_api_key="sk-test", language="en")
         self.wav = make_wav(self.path("clip.wav"), speech(2.0))
         self.rms = [0.0005] * 40 + [0.2] * 20

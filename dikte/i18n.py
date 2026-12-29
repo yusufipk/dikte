@@ -1266,6 +1266,8 @@ TR = {
     "Audio recorder stopped before receiving sound":
         "Ses kayıt aracı veri alamadan kapandı",
     "Could not write the recording: {error}": "Kayıt dosyası yazılamadı: {error}",
+    "Clipboard changed. Find the transcript in History.":
+        "Pano değişti. Dökümü Geçmiş’te bulabilirsin.",
     "Copied, but pasting failed: {error}":
         "Kopyalandı ama yapıştırma başarısız: {error}",
     "The recording was kept: {path}": "Kayıt saklandı: {path}",

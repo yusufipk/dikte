@@ -2475,6 +2475,8 @@ def _warning_line(raw, text, warning, pasted):
     own = (t("Translation failed, so the original transcript was copied and not "
              "pasted: {error}", error="").split(":")[0],
            t("Copied, but pasting failed: {error}", error="").split(":")[0])
+    if first == t("Clipboard changed. Find the transcript in History."):
+        return first
     if text == raw and first and not any(first.startswith(part) for part in own):
         # A paste that failed as well leaves the text on the clipboard only.
         pasted = pasted and not any(line.startswith(own[1])
