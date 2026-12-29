@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import QApplication
 from dikte import api
 from dikte import app
 from dikte import ggml
+from dikte import paste
 from dikte import worker
 from tests.support import DikteTest, fake_urlopen, make_wav, sent_json, speech
 
@@ -228,7 +229,11 @@ class RecordingWarmupTests(DikteTest):
                 mock.patch.object(d.conf, "local_whisper_ready", return_value=True), \
                 mock.patch.object(d.conf, "local_llm_ready", return_value=True), \
                 mock.patch.object(ggml, "whisper", whisper_server), \
-                mock.patch.object(ggml, "llm", llm_server):
+                mock.patch.object(ggml, "llm", llm_server), \
+                mock.patch.object(paste, "copy"), \
+                mock.patch.object(paste, "copy_bytes"), \
+                mock.patch.object(paste, "press"), \
+                mock.patch.object(paste, "read_clipboard", return_value=None):
             d._begin_recording(app.DICTATION)
             deadline = time.monotonic() + 3.0
             while not _LocalLlmHandler.requests_seen and time.monotonic() < deadline:
