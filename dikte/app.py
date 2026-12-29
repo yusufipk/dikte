@@ -2407,6 +2407,8 @@ class Dikte:
 
     def shutdown(self):
         self._quitting = True
+        self.overlay.dismiss(immediate=True)
+        self.ask_overlay.dismiss(immediate=True)
         self.pipeline.close()
         # Waiters first, while the connections still work: a `--wait` left
         # unanswered reads to the terminal as an instance too old to answer,
@@ -2438,8 +2440,6 @@ class Dikte:
         if self.meeting_state == M_RECORDING:
             self.meeting_ticker.stop()
             self.meeting_recorder.stop()
-        self.overlay.dismiss()
-        self.ask_overlay.dismiss()
         # Also on the restart path, which replaces the process without ever
         # reaching atexit and would otherwise leave the models in memory.
         ggml.stop_all()

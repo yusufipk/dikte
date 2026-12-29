@@ -138,6 +138,10 @@ def show_lengths(indicator, case, conf):
             if case == "overlay-cleaning":
                 indicator.show_busy(line)
                 indicator._anim.stop()
+        indicator._presence_anim.setCurrentTime(indicator._presence_anim.duration())
+        indicator._state_anim.setCurrentTime(indicator._state_anim.duration())
+        if case != "overlay-shrinking" and indicator._shrinking:
+            indicator._drawing_in.setCurrentTime(overlay.DRAW_IN_MS)
 
 
 def with_tooltip(indicator, index):
@@ -229,6 +233,7 @@ def capture_theme(name, output):
             elif case == "overlay":
                 indicator.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
                 indicator.show_recording()
+                indicator._presence_anim.setCurrentTime(indicator._presence_anim.duration())
                 indicator._anim.stop()
                 indicator.set_seconds(12)
                 indicator.levels = [0.15, 0.3, 0.7, 0.4] * (overlay.BARS // 4) + [0.2] * (overlay.BARS % 4)

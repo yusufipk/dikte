@@ -1658,6 +1658,15 @@ class MacIndicatorWindow(DikteTest):
         self.assertEqual(self.told(), {})
         self.assertFalse(self.answered)
 
+    def test_reduce_motion_reads_workspace_and_handles_failure(self):
+        appkit = FakeAppKit()
+        appkit.ask_bool = mock.Mock(return_value=True)
+        with mock.patch.object(self.mac_window, "_appkit", return_value=appkit):
+            self.assertTrue(self.mac_window.reduce_motion())
+        appkit.ask_bool.assert_called_once_with(1, "accessibilityDisplayShouldReduceMotion")
+        with mock.patch.object(self.mac_window, "_appkit", side_effect=OSError):
+            self.assertFalse(self.mac_window.reduce_motion())
+
 
 class GivingTheFrontBack(DikteTest):
     """Opening the microphone brings Dikte to the front, and the window the
@@ -2093,6 +2102,7 @@ class Overlay(DikteTest):
         widget.show_busy("Asking Claude…")
         self.assertTrue(widget.isVisible())
         widget.dismiss()
+        widget._presence_anim.setCurrentTime(widget._presence_anim.duration())
         self.assertFalse(widget.isVisible())
         widget.show_busy("Asking Claude…")
         self.assertTrue(widget.isVisible())
@@ -2107,8 +2117,302 @@ class Overlay(DikteTest):
         widget.show_done("Pasted")
         widget._conceal()
         self.assertFalse(widget.showing)
+        widget._presence_anim.setCurrentTime(widget._presence_anim.duration())
         self.assertFalse(widget.isVisible())
 
+    def test_presence_reverses_without_a_jump_and_conceals_immediately(self):
+        widget = self.overlay(dismissable=True)
+        with mock.patch.object(overlay_module, "reduce_motion", return_value=False), \
+                mock.patch.object(overlay_module.QGuiApplication, "platformName",
+                                  return_value="offscreen"):
+            widget.show_busy("Working")
+            widget._presence_anim.setCurrentTime(160)
+            widget.dismiss()
+            self.assertEqual(widget.state, "hidden")
+            self.assertFalse(widget.showing)
+            self.assertFalse(widget._takes_clicks)
+            self.assertTrue(widget.windowHandle().flags()
+                            & Qt.WindowType.WindowTransparentForInput)
+            event = mock.Mock()
+            widget.mousePressEvent(event)
+            event.ignore.assert_called_once()
+            self.assertTrue(widget.isVisible())
+            widget._presence_anim.setCurrentTime(60)
+            halfway = widget.presence
+            widget.show_busy("Again")
+            self.assertEqual(widget.presence, halfway)
+            self.assertEqual(widget._presence_anim.startValue(), halfway)
+            widget._presence_anim.setCurrentTime(160)
+            widget.dismiss()
+            widget._presence_anim.setCurrentTime(120)
+            self.assertFalse(widget.isVisible())
+            self.assertFalse(widget._anim.isActive())
+            self.assertFalse(widget._opening_timer.isActive())
+            self.assertFalse(widget._hide_timer.isActive())
+
+    def test_reduced_motion_and_xcb_hide_at_once(self):
+        widget = self.overlay()
+        with mock.patch.object(overlay_module, "reduce_motion", return_value=True):
+            widget.show_busy("Working")
+            self.assertEqual(widget.presence, 1)
+            self.assertEqual(widget._anim.interval(), 33)
+            widget.show_busy("A much longer message " * 5)
+            self.assertFalse(widget._shrinking)
+            self.assertIsNone(widget._old_picture)
+            widget.dismiss()
+            self.assertFalse(widget.isVisible())
+        with mock.patch.object(overlay_module, "reduce_motion", return_value=False), \
+                mock.patch.object(overlay_module.QGuiApplication, "platformName",
+                                  return_value="xcb"):
+            widget.show_busy("Working")
+            self.assertEqual(widget.presence, 1)
+            widget.show_busy("A much longer progress message " * 5)
+            self.assertTrue(widget._shrinking)
+            self.assertIsNotNone(widget._old_picture)
+            widget.dismiss()
+            self.assertFalse(widget.isVisible())
+
+    def test_immediate_dismiss_finishes_an_in_progress_fade(self):
+        with mock.patch.object(overlay_module, "reduce_motion", return_value=False), \
+                mock.patch.object(overlay_module.QGuiApplication, "platformName",
+                                  return_value="offscreen"):
+            widget = self.overlay()
+            widget.show_busy("Working")
+            widget._presence_anim.setCurrentTime(160)
+            widget.dismiss()
+            self.assertTrue(widget.isVisible())
+            widget.dismiss(immediate=True)
+            self.assertFalse(widget.isVisible())
+            self.assertEqual(widget._presence_anim.state().value, 0)
+
+    def test_real_qt_motion_preference_is_read(self):
+        try:
+            from PyQt6.QtGui import QAccessibilityHints
+        except ImportError:
+            self.skipTest("QAccessibilityHints is not available in this PyQt6")
+        if not hasattr(QAccessibilityHints, "motionPreference") or not hasattr(Qt, "MotionPreference"):
+            self.skipTest("motion preferences are not available in this PyQt6")
+        with mock.patch.object(overlay_module.sys, "platform", "linux"), \
+                mock.patch.object(QAccessibilityHints, "motionPreference",
+                                  return_value=Qt.MotionPreference.ReducedMotion):
+            self.assertTrue(overlay_module.reduce_motion())
+        with mock.patch.object(overlay_module.sys, "platform", "linux"), \
+                mock.patch.object(QAccessibilityHints, "motionPreference",
+                                  return_value=Qt.MotionPreference.NoPreference):
+            self.assertFalse(overlay_module.reduce_motion())
+
+    def test_older_qt_uses_the_style_animation_hint(self):
+        style = mock.Mock()
+        with mock.patch.object(overlay_module.sys, "platform", "linux"), \
+                mock.patch.object(overlay_module.QGuiApplication, "styleHints", return_value=object()), \
+                mock.patch.object(QApplication, "style", return_value=style):
+            style.styleHint.return_value = 0
+            self.assertTrue(overlay_module.reduce_motion())
+            style.styleHint.return_value = 200
+            self.assertFalse(overlay_module.reduce_motion())
+
+    def test_width_grows_from_its_previous_painted_width(self):
+        widget = self.overlay()
+        with mock.patch.object(overlay_module, "reduce_motion", return_value=False):
+            widget.show_busy("Short")
+            widget._presence_anim.setCurrentTime(160)
+            old = widget.width()
+            widget.show_busy("A much longer progress message " * 5)
+            self.assertGreater(widget.width(), old)
+            self.assertEqual(widget._across(), old)
+            widget._drawing_in.setCurrentTime(overlay_module.DRAW_IN_MS // 2)
+            self.assertGreater(widget._across(), old)
+            self.assertLess(widget._across(), widget.width())
+            image = widget.grab().toImage()
+            self.assertEqual(image.pixelColor(int(widget._across()) + 5, 24).alpha(), 0)
+            widget._drawing_in.setCurrentTime(overlay_module.DRAW_IN_MS)
+            self.assertEqual(widget._across(), widget.width())
+
+    def test_state_crossfade_finishes_at_the_plain_new_picture(self):
+        widget = self.overlay()
+        with mock.patch.object(overlay_module, "reduce_motion", return_value=False):
+            widget.show_busy("Working")
+            widget._presence_anim.setCurrentTime(160)
+            old = widget.grab().toImage()
+            widget.show_done("Done")
+            widget._drawing_in.setCurrentTime(overlay_module.DRAW_IN_MS)
+            self.assertIsNotNone(widget._old_picture)
+            widget._state_anim.setCurrentTime(70)
+            middle = widget.grab().toImage()
+            self.assertNotEqual(middle, old)
+            widget._state_anim.setCurrentTime(180)
+            finished = widget.grab().toImage()
+            self.assertNotEqual(middle, finished)
+            self.assertIsNone(widget._old_picture)
+        with mock.patch.object(overlay_module, "reduce_motion", return_value=True):
+            direct = self.overlay()
+            direct.show_done("Done")
+            self.assertEqual(finished, direct.grab().toImage())
+
+    def test_crossfade_pixels_are_the_weighted_sum(self):
+        widget = self.overlay()
+        with mock.patch.object(overlay_module, "reduce_motion", return_value=False):
+            widget.show_busy("MMMM")
+            widget._presence_anim.setCurrentTime(160)
+            old = widget.grab().toImage()
+            widget.show_busy("IIII")
+            self.assertEqual(old, widget.grab().toImage())
+            widget._state_anim.setCurrentTime(70)
+            middle = widget.grab().toImage()
+            widget._state_anim.setCurrentTime(140)
+            new = widget.grab().toImage()
+        point = max(((x, y) for x in range(46, 100) for y in range(8, 40)),
+                    key=lambda p: sum(abs(a - b) for a, b in zip(
+                        old.pixelColor(*p).getRgb(), new.pixelColor(*p).getRgb())))
+        a, b, actual = (image.pixelColor(*point).getRgb() for image in (old, new, middle))
+        self.assertNotEqual(a, b)
+        for before, after, got in zip(a, b, actual):
+            self.assertLessEqual(abs(got - round(before * 0.125 + after * 0.875)), 2,
+                                 (point, a, b, actual))
+
+    def test_crossfade_preserves_translucent_background(self):
+        from PyQt6.QtGui import QColor
+        widget = self.overlay()
+        with mock.patch.object(overlay_module, "reduce_motion", return_value=False):
+            widget.show_busy("Working")
+            widget._presence_anim.setCurrentTime(160)
+            widget.colors["base"] = QColor(200, 0, 0, 128)
+            old = widget.grab().toImage().pixelColor(120, 30)
+            widget._remember_picture()
+            widget.colors["base"] = QColor(0, 0, 200, 64)
+            widget._transition()
+            widget._state_anim.setCurrentTime(70)
+            mid = widget.grab().toImage().pixelColor(120, 30)
+            widget._state_anim.setCurrentTime(140)
+            new = widget.grab().toImage().pixelColor(120, 30)
+        alpha = old.alpha() * 0.125 + new.alpha() * 0.875
+        self.assertLessEqual(abs(mid.alpha() - round(alpha)), 2)
+        for before, after, got in zip(old.getRgb()[:3], new.getRgb()[:3], mid.getRgb()[:3]):
+            expected = (before * old.alpha() * 0.125 + after * new.alpha() * 0.875) / alpha
+            self.assertLessEqual(abs(got - round(expected)), 4)
+
+    def test_static_indicator_starts_following_when_settings_change(self):
+        widget = self.overlay()
+        widget.show_warning("Warning")
+        self.assertFalse(widget._anim.isActive())
+        widget.follow_pointer = True
+        self.assertTrue(widget._anim.isActive())
+
+    def test_stack_waits_for_lower_window_to_finish_fading(self):
+        with mock.patch.object(overlay_module, "reduce_motion", return_value=False), \
+                mock.patch.object(overlay_module.QGuiApplication, "platformName",
+                                  return_value="offscreen"):
+            lower = self.overlay()
+            upper = self.overlay(below=lower)
+            lower.show_busy("Lower")
+            lower._presence_anim.setCurrentTime(160)
+            upper.show_busy("Upper")
+            stacked = upper.pos()
+            lower.dismiss()
+            self.assertFalse(lower.showing)
+            upper._last_tick -= 0.034
+            upper._tick()
+            self.assertEqual(upper.pos(), stacked)
+            lower._presence_anim.setCurrentTime(120)
+            upper._last_tick -= 0.034
+            upper._tick()
+            self.assertNotEqual(upper.pos(), stacked)
+
+    def test_stack_moves_on_the_next_tick_after_immediate_hide(self):
+        with mock.patch.object(overlay_module, "reduce_motion", return_value=True):
+            lower = self.overlay()
+            upper = self.overlay(below=lower)
+            lower.show_busy("Lower")
+            upper.show_busy("Upper")
+            stacked = upper.pos()
+            lower.dismiss()
+            self.assertFalse(lower.isVisible())
+            upper._last_tick -= 0.034
+            upper._tick()
+            self.assertNotEqual(upper.pos(), stacked)
+
+    def test_a_new_recording_and_meeting_clear_wave_history(self):
+        with mock.patch.object(overlay_module, "reduce_motion", return_value=False):
+            widget = self.overlay()
+            for start in (widget.show_recording, widget.show_meeting):
+                widget._wave_history = [0.9] * 4
+                widget._wave_history2 = [0.8] * 4
+                widget._wave_offset = 4
+                widget._wave_time = 0.02
+                start()
+                self.assertEqual((widget._wave_history, widget._wave_history2), ([], []))
+                self.assertEqual((widget._wave_offset, widget._wave_time), (0, 0))
+                widget.push_level(0.7)
+                self.assertEqual(widget._smooth_levels(widget.levels), [0.0] * overlay_module.BARS)
+                widget._wave_offset = 100
+                self.assertEqual(widget._smooth_levels(widget.levels)[0], 0.0)
+
+    def test_a_long_stall_discards_old_wave_samples(self):
+        with mock.patch.object(overlay_module, "reduce_motion", return_value=False), \
+                mock.patch.object(overlay_module.time, "monotonic", return_value=10.0) as clock:
+            widget = self.overlay()
+            widget.show_meeting()
+            widget.levels = [0.3] * overlay_module.BARS
+            widget.levels2 = [0.5] * overlay_module.BARS
+            widget._wave_history = [0.9] * 4
+            widget._wave_history2 = [0.8] * 4
+            widget._wave_offset = 4
+            clock.return_value = 11.0
+            widget._tick()
+            self.assertEqual((widget._wave_history, widget._wave_history2), ([], []))
+            self.assertEqual(widget._wave_offset, 0)
+            self.assertEqual(widget._smooth_levels(widget.levels), widget.levels)
+            self.assertEqual(widget._smooth_levels(widget.levels2), widget.levels2)
+            widget.grab()
+
+    def test_waveform_follows_elapsed_time_and_timer_follows_state(self):
+        with mock.patch.object(overlay_module, "reduce_motion", return_value=False), \
+                mock.patch.object(overlay_module.time, "monotonic", return_value=10.0) as clock:
+            widget = self.overlay()
+            widget.show_recording()
+            self.assertEqual(widget._anim.interval(), 16)
+            widget.push_level(0.8)
+            clock.return_value = 10.0165
+            widget._tick()
+            halfway = widget._smooth_levels(widget.levels)
+            self.assertGreater(halfway[-1], 0)
+            clock.return_value = 10.033
+            widget._tick()
+            after_two = list(widget.levels)
+            other = self.overlay()
+            clock.return_value = 10.0
+            other.show_recording()
+            other.push_level(0.8)
+            clock.return_value = 10.033
+            other._tick()
+            self.assertEqual(after_two, other.levels)
+            widget.show_busy("Working")
+            self.assertEqual(widget._anim.interval(), 33)
+            widget.show_warning("Warning")
+            self.assertFalse(widget._anim.isActive())
+            widget.dismiss()
+            self.assertFalse(widget._anim.isActive())
+            widget.follow_pointer = True
+            widget.set_paused(True)
+            self.assertFalse(widget._anim.isActive())
+
+    def test_pushed_samples_move_without_a_bar_jump(self):
+        with mock.patch.object(overlay_module, "reduce_motion", return_value=False), \
+                mock.patch.object(overlay_module.time, "monotonic", return_value=0.0) as clock:
+            widget = self.overlay()
+            widget.show_recording()
+            widget.levels = [i / 100 for i in range(overlay_module.BARS)]
+            drawn = [widget._smooth_levels(widget.levels)[10]]
+            for frame in range(1, 13):
+                clock.return_value = frame * 0.016
+                if frame % 4 == 0:
+                    widget.push_level(0.22)
+                widget._tick()
+                drawn.append(widget._smooth_levels(widget.levels)[10])
+            self.assertLess(max(abs(b - a) for a, b in zip(drawn, drawn[1:])), 0.009)
+            speed = (drawn[-1] - drawn[0]) / 0.01 / (12 * 0.016)
+            self.assertGreater(speed, 30)
+            self.assertLess(speed, 50)
     def test_a_recording_gives_the_microphone_a_moment(self):
         """Where the first block of sound arrives at once, nothing says
         opening: the ribbon comes up as the recording it is about to be."""
@@ -2143,6 +2447,7 @@ class Overlay(DikteTest):
         widget._still_opening()
         opening = widget.width()
         widget.push_level(0.5)
+        widget._drawing_in.setCurrentTime(overlay_module.DRAW_IN_MS)
         self.assertGreaterEqual(opening, widget.width())
         self.assertEqual(widget.width(), overlay_module.MIN_WIDTH)
 
@@ -2200,6 +2505,7 @@ class Overlay(DikteTest):
         widget._tick()
         self.assertEqual(widget.levels, levels)
         widget.set_paused(False)
+        widget._last_tick -= 0.034
         widget._tick()
         self.assertNotEqual(widget.levels, levels)
 
@@ -2282,6 +2588,7 @@ class Overlay(DikteTest):
                 mock.patch.object(QApplication, "screens", return_value=screens), \
                 mock.patch.object(QApplication, "screenAt", return_value=screens[0]):
             for _ in range(overlay_module.FOLLOW_EVERY):
+                widget._last_tick -= 0.034
                 widget._tick()
 
     def test_it_can_be_told_to_keep_up_with_the_pointer(self):

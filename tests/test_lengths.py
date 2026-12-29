@@ -262,6 +262,36 @@ class Bar(DikteTest):
         widget._let_go()
         widget._drawing_in.setCurrentTime(overlay.DRAW_IN_MS)
 
+    def test_clipped_choices_cannot_be_clicked_or_hovered(self):
+        for corner in ("bottom-left", "bottom-right"):
+            with self.subTest(corner=corner), \
+                    mock.patch.object(overlay, "reduce_motion", return_value=False):
+                widget = self.bar(corner=corner)
+                widget.show_recording()
+                short = widget._length_boxes()[0][2].center().x()
+                formal = widget._formality_boxes()[-1][2].center().x()
+                widget._drawing_in.setStartValue(short + 5)
+                widget._drawing_in.setEndValue(float(widget.width()))
+                widget._drawing_in.start()
+                widget._drawing_in.pause()
+                widget._drawing_in.setCurrentTime(0)
+                hidden = formal if "left" in corner else short
+                point = QPointF(hidden, 24)
+                widget.mouseMoveEvent(QMouseEvent(
+                    QEvent.Type.MouseMove, point, point, Qt.MouseButton.NoButton,
+                    Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+                click(widget, hidden)
+                self.assertEqual(widget._hovered, "")
+                self.assertEqual((self.picked, self.toned), ([], []))
+                visible = short + widget._paint_offset()
+                point = QPointF(visible, 24)
+                widget.mouseMoveEvent(QMouseEvent(
+                    QEvent.Type.MouseMove, point, point, Qt.MouseButton.NoButton,
+                    Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+                click(widget, visible)
+                self.assertEqual(widget._hovered, "short")
+                self.assertEqual(self.picked, ["short"])
+
     def test_offered_nothing_it_is_the_bar_it_always_was(self):
         widget = self.bar(None)
         with mock.patch.object(widget, "setWindowFlag") as rebuilt:
@@ -344,6 +374,7 @@ class Bar(DikteTest):
                 self.assertTrue(self.area.contains(widget.geometry()))
                 self.assertLessEqual(widget.width(), overlay.BUSY_WIDTH)
         widget.show_done(line)
+        widget._drawing_in.setCurrentTime(overlay.DRAW_IN_MS)
         self.assertLessEqual(widget.width(), overlay.MAX_WIDTH)
 
     def test_a_formality_clicked_off_looks_off_under_the_pointer(self):
@@ -353,6 +384,7 @@ class Bar(DikteTest):
 
         widget = self.bar("normal")
         widget.show_recording()
+        widget._presence_anim.setCurrentTime(160)
         widget._anim.stop()
         plain = word(widget)
         widget._hover("neutral")
@@ -413,6 +445,7 @@ class Bar(DikteTest):
 
         widget = self.bar("short")
         widget.show_recording()
+        widget._presence_anim.setCurrentTime(160)
         self.assertEqual(fill(widget), widget.colors["mark"].name())
         # The one under the pointer is only lit.
         widget.offer_lengths("long")
@@ -421,6 +454,7 @@ class Bar(DikteTest):
         widget._hover("")
         widget.offer_lengths("short")
         widget.set_paused(True)
+        widget._state_anim.setCurrentTime(140)
         self.assertEqual(fill(widget), widget.colors["mark_held"].name())
         widget._hover("normal")
         self.assertEqual(fill(widget), widget.colors["mark"].name())
@@ -519,10 +553,12 @@ class Bar(DikteTest):
             widget._reposition()
             self.assertGreater(widget.width(), narrow)
             again = [(True, widget.width()), (False, widget.width())]
+            widget._last_tick -= 0.034
             self.assertEqual(self.clicks_taken(widget, widget._tick), again)
             self.assertEqual(self.clicks_taken(widget, widget._tick), [])
             # A screen with another scale: as wide in points, not in pixels.
             with mock.patch.object(widget, "devicePixelRatioF", return_value=2.0):
+                widget._last_tick -= 0.034
                 self.assertEqual(self.clicks_taken(widget, widget._tick), again)
 
     def assertLive(self, widget, through):
@@ -558,8 +594,10 @@ class Bar(DikteTest):
             with self.subTest(corner=corner):
                 widget = self.bar(corner=corner)
                 widget.show_recording()
+                widget._presence_anim.setCurrentTime(160)
                 wide = widget.geometry()
                 widget.show_busy("Transcribing…")
+                widget._state_anim.setCurrentTime(140)
                 widget._letting_go.stop()
                 widget._let_go()
                 self.assertLive(widget, True)
@@ -594,6 +632,7 @@ class Bar(DikteTest):
         # The outcome has the width of its own words, and so has the next bar
         # that nobody told what to expect.
         widget.show_done("Pasted")
+        widget._drawing_in.setCurrentTime(overlay.DRAW_IN_MS)
         self.assertEqual(widget.width(), overlay.MIN_WIDTH)
         widget.show_busy(first)
         self.assertEqual(widget.width(), overlay.MIN_WIDTH)
@@ -689,9 +728,11 @@ class Bar(DikteTest):
 
         widget = self.bar("short")
         widget.show_recording()
+        widget._presence_anim.setCurrentTime(160)
         widget._anim.stop()
         boxes = widget._length_boxes()
         widget.show_busy("Working…")
+        widget._state_anim.setCurrentTime(140)
         widget._anim.stop()
         self.assertEqual(widget._fading(), overlay.FADED)
         # Not with a Mock, which would keep the painter alive after its paint
