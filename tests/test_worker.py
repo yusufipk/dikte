@@ -1124,6 +1124,27 @@ class Interrupted(ChainBase):
         self.assertEqual(self.pending(), [])
         self.assertEqual(worker.Pipeline(self.conf).recover(), [])
 
+    def test_a_crash_after_writing_history_does_not_send_the_recording_twice(self):
+        for keep in (False, True):
+            with self.subTest(keep=keep):
+                self.conf["keep_audio"] = keep
+                self.wav = make_wav(self.path("clip.wav"), speech(2.0))
+                self.wav = self.shelved()
+                with mock.patch.object(worker.Pipeline, "_discard"):
+                    self.assertTrue(self.run_chain()["done"])
+                before = cfg.read_history()
+                self.assertTrue(self.pending())
+                # Another recording from the same source must still be recovered.
+                self.wav = make_wav(self.path("clip.wav"), speech(2.0))
+                self.shelved()
+                rows = worker.Pipeline(self.conf).recover()
+                self.assertEqual(len(rows), 1)
+                self.assertTrue(rows[0]["failed"])
+                self.assertEqual(cfg.read_history(), before + rows)
+                self.assertEqual(self.pending(), [])
+                self.assertEqual(len(list(cfg.RECORDINGS_DIR.glob("*.wav"))),
+                                 sum(bool(row.get("failed")) for row in before + rows) + int(keep))
+
     def test_the_next_start_makes_it_a_row_that_can_be_retried(self):
         self.shelved()
         rows = worker.Pipeline(self.conf).recover()
