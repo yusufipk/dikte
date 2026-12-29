@@ -474,6 +474,12 @@ class Pipeline(QObject):
                 try:
                     prompt = conf.cleanup_prompt(speech=detected, profile=profile)
                     text = self._clean(raw, prompt, stage)
+                    # An instruction of the user's own may ask for a longer text.
+                    own = conf["cleanup_prompt"].strip() or (
+                        profile is not None and profile.instruction)
+                    if not own and cleanup.runaway(raw, text):
+                        raise api.ApiError(t("The cleanup model returned far more "
+                                             "text than was dictated."))
                 except api.ApiError as exc:
                     # Keep the transcript, but never let the failure pass unseen:
                     # a rejected key would otherwise look like working dictation.
