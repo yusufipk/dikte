@@ -33,6 +33,7 @@ import ctypes
 import ctypes.util
 import os
 
+from PyQt6 import QtWidgets, sip
 from PyQt6.QtGui import QGuiApplication
 
 # NSWindowCollectionBehavior, as of the macOS these names come from:
@@ -104,6 +105,47 @@ def _appkit():
         _appkit_runtime = _AppKit(
             ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc")))
     return _appkit_runtime
+
+
+class _Point(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+def _native_menu():
+    # Search the extension's dependencies even when Qt was loaded RTLD_LOCAL.
+    method = ctypes.CDLL(QtWidgets.__file__)._ZN5QMenu8toNSMenuEv
+    method.argtypes = [ctypes.c_void_p]
+    method.restype = ctypes.c_void_p
+    return method
+
+
+def popup_tray_menu(menu, geometry):
+    """Show the system menu instead of a Qt-drawn window.
+
+    A selected action can run before this returns. False means the native
+    menu could not be opened, so the caller should show the Qt menu instead.
+    """
+    try:
+        api = _appkit()
+        native = _native_menu()(sip.unwrapinstance(menu))
+        if not native:
+            return False
+        primary = QGuiApplication.primaryScreen()
+        screen = (QGuiApplication.screenAt(geometry.center())
+                  if not geometry.isEmpty() else None)
+        if (primary and screen and screen.geometry().contains(geometry)
+                and geometry.top() <= screen.availableGeometry().top()):
+            point = _Point(geometry.x(), primary.geometry().height()
+                           - geometry.y() - geometry.height())
+        else:
+            point = api._as(_Point)(
+                api.objc.objc_getClass(b"NSEvent"), api.selector(b"mouseLocation"))
+        popup = api._as(ctypes.c_bool, ctypes.c_void_p, _Point, ctypes.c_void_p)
+        popup(native, api.selector(b"popUpMenuPositioningItem:atLocation:inView:"),
+              None, point, None)
+        return True
+    except (AttributeError, OSError, RuntimeError, ValueError):
+        return False
 
 
 def frontmost_pid():
