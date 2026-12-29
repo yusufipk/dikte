@@ -29,6 +29,7 @@ class ChainBase(DikteTest):
 
     def setUp(self):
         super().setUp()
+        self.patch_attr(worker.selection, "change_count", lambda: None)
         self.conf = self.config(openai_api_key="sk-test",
                                 openrouter_api_key="sk-or-test")
         self.wav = make_wav(self.path("clip.wav"), speech(2.0))
@@ -105,14 +106,14 @@ class Chain(ChainBase):
                           "", "en"))
         run["copy"].assert_called_once_with("Book it for Thursday.")
         run["press"].assert_called_once_with(self.conf["paste_shortcut"],
-                                             focus=None)
+                                             focus=None, check=mock.ANY)
 
     def test_the_paste_is_told_where_the_dictation_started(self):
         """Whoever was in front when the recording began is where the keys are
         meant to go, and the press is the only part that can act on it."""
         run = self.run_chain(focus=4242)
         run["press"].assert_called_once_with(self.conf["paste_shortcut"],
-                                             focus=4242)
+                                             focus=4242, check=mock.ANY)
 
     def test_mai_clean_can_paste_without_a_cleanup_model(self):
         self.conf["transcribe_provider"] = "openrouter"
@@ -160,6 +161,28 @@ class Chain(ChainBase):
         self.conf["restore_clipboard"] = True
         run = self.run_chain()
         run["copy_bytes"].assert_called_once_with(b"what was there before")
+
+    def test_a_new_copy_wins_during_the_paste_and_restore_delays(self):
+        self.conf["paste_shortcut"] = paste.WINDOWS.shortcuts[0]
+        self.conf["restore_clipboard"] = True
+        for counts, skipped in (([7, 8], True), ([7, 7, 8], False)):
+            press = paste.press
+            user32 = mock.Mock()
+            user32.SendInput.side_effect = lambda n, *args: n
+            with self.subTest(counts=counts), \
+                    mock.patch.object(worker.selection, "change_count", side_effect=counts), \
+                    mock.patch.object(paste, "desktop", return_value=paste.WINDOWS), \
+                    mock.patch.object(paste, "_win_api", return_value=(user32, None)), \
+                    mock.patch.object(paste, "read_text", return_value=(
+                        "Book it for Thursday." if skipped else None)):
+                directory = self.path("snapshot")
+                directory.mkdir()
+                saved = paste._MAC_SNAPSHOT(str(directory), "")
+                run = self.run_chain(paste_error=press, clipboard=saved)
+                self.assertFalse(directory.exists())
+                self.assertEqual(user32.SendInput.called, not skipped)
+                self.assertEqual(bool(run["done"][0][2]), skipped)
+                run["copy_bytes"].assert_not_called()
 
     def test_nothing_is_put_back_when_the_setting_is_off(self):
         self.conf["restore_clipboard"] = False

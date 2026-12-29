@@ -113,6 +113,10 @@ class PasteError(Exception):
     pass
 
 
+class ClipboardChanged(PasteError):
+    """Another copy took the place of the transcript before the key press."""
+
+
 # --- the key press, one group per system ----------------------------------
 
 def _keys(shortcut):
@@ -147,7 +151,7 @@ def _program_keyboard(program, command, hint=""):
     def ready():
         return shutil.which(program) is not None
 
-    def press(shortcut, delay, _focus=None):
+    def press(shortcut, delay, _focus=None, check=None):
         # Nothing here takes the front from the window being dictated into, so
         # there is nothing to hand back: the process id is a macOS concern.
         if not ready():
@@ -155,6 +159,8 @@ def _program_keyboard(program, command, hint=""):
                                tool=program))
         argv = command(shortcut)
         time.sleep(delay)  # let the selection settle and focus come back
+        if check:
+            check()
         try:
             res = subprocess.run(argv, capture_output=True, text=True, timeout=10)
         except (subprocess.SubprocessError, OSError) as exc:
@@ -298,7 +304,7 @@ def _ask_for_permission():
         pass
 
 
-def _macos_press(shortcut, delay, focus=None):
+def _macos_press(shortcut, delay, focus=None, check=None):
     """Post the key down and up straight into the window system.
 
     Nothing is typed anywhere until macOS has been told to trust Dikte, and it
@@ -336,6 +342,8 @@ def _macos_press(shortcut, delay, focus=None):
             mac_window.activate(focus)
 
     time.sleep(delay)  # let the selection settle and focus come back
+    if check:
+        check()
     down = services.CGEventCreateKeyboardEvent(None, keycode, True)
     up = services.CGEventCreateKeyboardEvent(None, keycode, False)
     if not down or not up:
@@ -488,7 +496,7 @@ class _WinInput(ctypes.Structure):
     _fields_ = [("type", ctypes.c_ulong), ("union", _WinInputUnion)]
 
 
-def _win_press(shortcut, delay, _focus=None):
+def _win_press(shortcut, delay, _focus=None, check=None):
     """Post the presses and releases straight into the input queue.
 
     No permission stands in front of SendInput the way Accessibility does on
@@ -507,6 +515,8 @@ def _win_press(shortcut, delay, _focus=None):
     for entry, (code, flags) in zip(inputs, events):
         entry.type = 1  # INPUT_KEYBOARD
         entry.union.ki = _WinKeybdInput(code, 0, flags, 0, 0)
+    if check:
+        check()
     sent = user32.SendInput(len(inputs), inputs, ctypes.sizeof(_WinInput))
     if sent != len(inputs):
         raise PasteError(t("Could not run {tool}: {error}", tool="SendInput",
@@ -740,11 +750,11 @@ def paste_ready():
     return desktop().ready()
 
 
-def press(shortcut="", delay=0.12, focus=None):
+def press(shortcut="", delay=0.12, focus=None, *, check=None):
     """Press a paste combination, e.g. 'ctrl+v', or this desktop's own.
 
     `focus` is the process the keys are meant for, remembered when the
     recording started: see the macOS press for what is done with it.
     """
     here = desktop()
-    here.press(shortcut or here.shortcuts[0], delay, focus)
+    here.press(shortcut or here.shortcuts[0], delay, focus, check)

@@ -597,24 +597,36 @@ class Pipeline(QObject):
                 })
                 return
 
-            with _paste_lock:
+            with _paste_lock, contextlib.ExitStack() as snapshots:
                 previous = (paste.read_clipboard()
                             if conf["restore_clipboard"] and wants_paste else None)
+                if previous is not None:
+                    snapshots.callback(selection.discard, previous)
                 paste.copy(text)
                 if wants_paste:
+                    written_count = selection.change_count()
+
+                    def check_clipboard():
+                        # The focus delay is long enough for another copy to land.
+                        if written_count is None:
+                            return
+                        current = paste.read_text()
+                        if (current not in (None, text)
+                                or selection.change_count() != written_count):
+                            raise paste.ClipboardChanged(
+                                t("Clipboard changed. Find the transcript in History."))
+
                     self.stage.emit(t("Pasting…"))
                     try:
-                        paste.press(conf["paste_shortcut"], focus=focus)
+                        paste.press(conf["paste_shortcut"], focus=focus, check=check_clipboard)
                     except paste.PasteError as exc:
-                        # The transcript is on the clipboard and in the history;
-                        # a key press that would not land is a warning, not a
-                        # failure, and the old clipboard is NOT put back over
-                        # the text the user now has to paste by hand.
+                        # Leave the newer copy or the unpasted transcript in place.
                         previous = None
-                        warning = "\n".join(x for x in (
-                            warning,
-                            t("Copied, but pasting failed: {error}", error=exc),
-                        ) if x)
+                        if isinstance(exc, paste.ClipboardChanged):
+                            warning = "\n".join(filter(None, (str(exc), warning)))
+                        else:
+                            problem = t("Copied, but pasting failed: {error}", error=exc)
+                            warning = "\n".join(filter(None, (warning, problem)))
                         # The row above was written before the paste, so it
                         # has to be told what the paste then did.
                         record = cfg.amend_history(
@@ -625,7 +637,9 @@ class Pipeline(QObject):
                     # transcription before putting every old clipboard type
                     # back.
                     time.sleep(0.35)
-                    paste.copy_bytes(previous)
+                    if written_count is None or selection.change_count() == written_count:
+                        paste.copy_bytes(previous)
+                        snapshots.pop_all()  # copy_bytes took care of the snapshot.
 
             # Delivered, so a restart from here on has nothing to recover.
             if retry is None:
