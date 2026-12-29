@@ -1583,8 +1583,9 @@ class Server:
     running a server is the same for both programs.
     """
 
-    def __init__(self, program, build, defaults):
+    def __init__(self, program, build, defaults, name=None):
         self.program = program
+        self.name = name or program.name
         self._build = build
         self._settings = dict(defaults)
         # Two locks on purpose. `_lock` is held for the length of a dictionary
@@ -1834,13 +1835,13 @@ class Server:
         last = ""
         for _ in range(3):
             port = _free_port()
-            log = DATA_DIR / f"{self.program.name}-server.log"
+            log = DATA_DIR / f"{self.name}-server.log"
             try:
                 log.parent.mkdir(parents=True, exist_ok=True)
                 sink = open(log, "wb")
             except OSError as exc:
                 raise LocalError(t("Could not start {name}: {error}",
-                                   name=self.program.name, error=exc)) from exc
+                                   name=self.name, error=exc)) from exc
             try:
                 with sink:
                     proc = subprocess.Popen(
@@ -1853,7 +1854,7 @@ class Server:
                     )
             except OSError as exc:
                 raise LocalError(t("Could not start {name}: {error}",
-                                   name=self.program.name, error=exc)) from exc
+                                   name=self.name, error=exc)) from exc
 
             # Written before it is ready rather than after, so that a kill
             # during the model load leaves something for the sweep to find.
@@ -1880,7 +1881,7 @@ class Server:
                 # Its memory may be too small for the model or already taken.
                 # Remembered only once the default has worked, since a broken
                 # model file fails on every device.
-                _complain(f"{self.program.name}: the dedicated graphics card did not "
+                _complain(f"{self.name}: the dedicated graphics card did not "
                           f"take the model, trying the default device: {last}")
                 started = self._launch(dict(settings, device="default"))
                 self._card_failed = settings
@@ -1992,7 +1993,7 @@ class Server:
     # ---- servers a killed Dikte left behind -------------------------------
 
     def _pid_file(self):
-        return DATA_DIR / f"{self.program.name}-server.pid"
+        return DATA_DIR / f"{self.name}-server.pid"
 
     def _remember(self, pid):
         with self._lock:
@@ -2163,6 +2164,15 @@ def _whisper_args(settings):
     return args
 
 
+def _whisper_draft_args(settings):
+    threads = int(settings.get("threads") or 0)
+    if threads <= 0:
+        threads = min(4, max(1, (os.cpu_count() or 2) // 2))
+    else:
+        threads = min(4, threads)
+    return _whisper_args(dict(settings, gpu=False, device="cpu", threads=threads))
+
+
 def _llm_args(settings):
     binary = program_path(LLAMA, settings["binary"])
     if not binary:
@@ -2193,6 +2203,14 @@ whisper = Server(WHISPER, _whisper_args, {
     "binary": "",
 })
 
+whisper_draft = Server(WHISPER, _whisper_draft_args, {
+    "model": "",
+    "threads": 0,
+    "gpu": False,
+    "device": "cpu",
+    "binary": "",
+}, name="whisper-draft")
+
 llm = Server(LLAMA, _llm_args, {
     "model": "",
     "threads": 0,
@@ -2204,7 +2222,7 @@ llm = Server(LLAMA, _llm_args, {
     "context": 8192,
 })
 
-SERVERS = (whisper, llm)
+SERVERS = (whisper, whisper_draft, llm)
 
 
 def sweep():
@@ -2213,8 +2231,8 @@ def sweep():
 
 
 def state():
-    """What each local server is doing, keyed by program name."""
-    return {server.program.name: server.state() for server in SERVERS}
+    """What each local server is doing, keyed by server name."""
+    return {server.name: server.state() for server in SERVERS}
 
 
 def is_downloaded(path):

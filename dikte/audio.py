@@ -18,6 +18,7 @@ import array
 import collections
 import ctypes
 import functools
+import io
 import json
 import math
 import os
@@ -117,6 +118,20 @@ class Recorder(QObject):
     @property
     def paused(self):
         return self._paused
+
+    def snapshot_pcm(self, max_seconds=0.0):
+        """Return (pcm_bytes, duration_seconds) from the current capture buffer."""
+        frame_bytes = SAMPLE_WIDTH * CHANNELS
+        with self._lock:
+            if max_seconds and max_seconds > 0:
+                max_bytes = int(max_seconds * RATE) * frame_bytes
+                pcm = bytes(self._buffer[-max_bytes:]) if max_bytes > 0 else b""
+            else:
+                pcm = bytes(self._buffer)
+        aligned = len(pcm) - (len(pcm) % frame_bytes)
+        if aligned != len(pcm):
+            pcm = pcm[:aligned]
+        return pcm, (len(pcm) // frame_bytes) / RATE
 
     def pause(self, value=True):
         """Stop taking sound in without letting go of the microphone.
@@ -302,6 +317,17 @@ class Recorder(QObject):
             self.failed.emit(t("Could not write the recording: {error}", error=exc))
             return
         self.stopped.emit(path, frames / RATE, rms)
+
+
+def pcm_to_wav_bytes(pcm, sample_rate=RATE, channels=CHANNELS, width=SAMPLE_WIDTH):
+    """Wrap raw PCM bytes in an in-memory WAV container."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setnchannels(channels)
+        wav.setsampwidth(width)
+        wav.setframerate(sample_rate)
+        wav.writeframes(pcm)
+    return buf.getvalue()
 
 
 def write_wav(pcm, rate=RATE, channels=CHANNELS, width=SAMPLE_WIDTH):
