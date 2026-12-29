@@ -272,6 +272,23 @@ class Minutes(DikteTest):
         self.assertEqual(cleanup.model(conf, role="meeting"), "sonnet")
 
 
+class AtlasCloud(DikteTest):
+    def test_it_uses_atlas_cloud_s_endpoint_key_and_model(self):
+        conf = self.config(cleanup_provider="custom",
+                           cleanup_custom_preset="atlascloud",
+                           atlascloud_api_key="sk-atlas-test")
+        with mock.patch.object(api, "cleanup", return_value="Done.") as call:
+            self.assertEqual(cleanup.run("uh, done", conf, "the rules"), "Done.")
+        self.assertEqual(
+            call.call_args.args,
+            ("uh, done", "sk-atlas-test", "deepseek-ai/deepseek-v4-flash", "the rules"),
+        )
+        self.assertEqual(call.call_args.kwargs["preset"], "atlascloud")
+        self.assertEqual(call.call_args.kwargs["service"], "Atlas Cloud")
+        self.assertEqual(call.call_args.kwargs["base_url"],
+                         "https://api.atlascloud.ai/v1")
+
+
 class DeepSeek(DikteTest):
     def test_it_uses_deepseek_s_endpoint_key_and_model(self):
         conf = self.config(cleanup_provider="deepseek",

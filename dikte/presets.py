@@ -30,6 +30,7 @@ PRESETS = {
                        reasoning="deepseek"),
     "opencode": Preset("OpenCode Go", "https://opencode.ai/zen/go/v1", "opencode_api_key",
                        reasoning="router"),
+    "atlascloud": Preset("Atlas Cloud", "https://api.atlascloud.ai/v1", "atlascloud_api_key"),
     "other": Preset("Other", "", "custom_api_key", transcription=True,
                     reasoning="custom", catalog="custom"),
 }

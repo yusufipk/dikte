@@ -459,6 +459,8 @@ DEFAULTS = {
     "deepseek_base_url": PRESETS["deepseek"].base_url,
     "opencode_api_key": "",
     "opencode_base_url": PRESETS["opencode"].base_url,
+    "atlascloud_api_key": "",
+    "atlascloud_base_url": PRESETS["atlascloud"].base_url,
     # A server of the user's own that speaks OpenAI's API: whisper or a chat
     # model behind /audio/transcriptions and /chat/completions. No address
     # ships with it, and the key is optional because a server on the same
@@ -516,6 +518,7 @@ DEFAULTS = {
     "cleanup_deepseek_model": "deepseek-flash",
     "cleanup_agy_model": "",           # empty -> whatever Antigravity is set to
     "cleanup_opencode_model": "deepseek-v4-flash",
+    "cleanup_atlascloud_model": "deepseek-ai/deepseek-v4-flash",
     "cleanup_requesty_model": "google/gemini-3.5-flash-lite",
     "cleanup_custom_model": "",     # empty -> whatever the server serves
     "cleanup_reasoning": "",        # empty -> whatever the model does by default
@@ -636,6 +639,7 @@ DEFAULTS = {
     "assistant_openrouter_model": "google/gemini-3.5-flash",
     "assistant_agy_model": "",      # empty -> whatever Antigravity is set to
     "assistant_opencode_model": "deepseek-v4-flash",
+    "assistant_atlascloud_model": "deepseek-ai/deepseek-v4-flash",
     "assistant_requesty_model": "google/gemini-3.5-flash",
     "assistant_gemini_model": "gemini-3.5-flash",
     "assistant_deepseek_model": "deepseek-flash",
