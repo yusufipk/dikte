@@ -1749,6 +1749,11 @@ TR = {
     "Done": "Bitti",
     "Warning": "Uyarı",
     "Cleanup failed. Pasted the raw text.": "Temizleme başarısız oldu. Ham metin yapıştırıldı.",
+    "Model settings changed. Retry the recording from History.":
+        "Model ayarları değişti. Kaydı Geçmiş’ten yeniden dene.",
+    "Translation failed. Original text saved in History.":
+        "Çeviri başarısız oldu. Orijinal metin Geçmiş’e kaydedildi.",
+    "Cleanup failed. Raw text saved in History.": "Temizleme başarısız oldu. Ham metin Geçmiş’e kaydedildi.",
     "Cleanup failed. Copied the raw text.": "Temizleme başarısız oldu. Ham metin kopyalandı.",
     "Input level": "Giriş seviyesi",
     "Resize the list": "Listeyi yeniden boyutlandır",
