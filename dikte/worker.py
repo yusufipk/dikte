@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import traceback
+import uuid
 import wave
 
 from PyQt6.QtCore import QObject, pyqtSignal
@@ -223,7 +224,7 @@ class Pipeline(QObject):
         try:
             cfg.RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
             _pending_dir().mkdir(mode=0o700, exist_ok=True)
-            stem = os.path.splitext(os.path.basename(wav_path))[0]
+            stem = uuid.uuid4().hex
             shelf = str(_pending_dir() / f"{stem}.{_route(self.conf)}.wav")
             _move(wav_path, shelf)
             return shelf
@@ -240,7 +241,16 @@ class Pipeline(QObject):
             with contextlib.suppress(OSError):
                 if path.is_file() and not path.is_symlink():
                     left.append((path.stat().st_mtime, path))
+        if not left:
+            return []
+        # A crash can leave the WAV behind after the transcript reached History.
+        completed = {row["recording_id"] for row in cfg.read_history()
+                     if isinstance(row, dict) and not row.get("failed")
+                     and isinstance(row.get("recording_id"), str) and row.get("text")}
         for _, path in sorted(left):
+            if path.name.partition(".")[0] in completed:
+                self._discard(str(path))
+                continue
             try:
                 stat = path.stat()
                 spoken = time.localtime(stat.st_mtime)
@@ -561,6 +571,8 @@ class Pipeline(QObject):
                 "raw": raw,
                 "text": text,
             }
+            if retry is None and os.path.dirname(wav_path) == str(_pending_dir()):
+                record["recording_id"] = os.path.basename(wav_path).partition(".")[0]
             if assist is not None:
                 # What kind of reply it was, and nothing of the selection
                 # itself: the history keeps what was said and what came back,
