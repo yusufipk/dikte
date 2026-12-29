@@ -747,12 +747,6 @@ class Overlay(QWidget):
             elif self.opening:
                 width = max(width, min(MAX_WIDTH, metrics.horizontalAdvance(
                     t("Opening the microphone…")) + 76))
-            if self.note:
-                metrics = QFontMetrics(self._note_font())
-                lines = self._note_lines()
-                width = max(width, min(MAX_WIDTH, 32 + max(
-                    metrics.horizontalAdvance(line) for line in lines)))
-                height += NOTE_HEIGHT * len(lines)
         else:
             metrics = QFontMetrics(self._label_font())
             extra = 76 + (18 if self._can_dismiss else 0)
@@ -762,13 +756,12 @@ class Overlay(QWidget):
             if self.state == "busy" and words + extra > MAX_WIDTH:
                 room = self._screen().availableGeometry().width() - 2 * MARGIN
                 width = max(width, min(BUSY_WIDTH, room, words + extra))
-        if not self.note and (self.state in LIVE or self.state == "busy"):
-            bottom = self._bottom_lines()
-            if bottom:
-                note_metrics = QFontMetrics(self._note_font())
-                width = max(width, min(MAX_WIDTH, 32 + max(
-                    note_metrics.horizontalAdvance(line) for line in bottom)))
-                height += NOTE_HEIGHT * len(bottom)
+        bottom = self._bottom_lines()
+        if bottom:
+            note_metrics = QFontMetrics(self._note_font())
+            width = max(width, min(MAX_WIDTH, 32 + max(
+                note_metrics.horizontalAdvance(line) for line in bottom)))
+            height += NOTE_HEIGHT * len(bottom)
         if self.choosing:
             self._measure_choices()
             self._bare = width + LENGTH_GAP + self._lengths_width() + LENGTH_EDGE
@@ -1328,10 +1321,10 @@ class Overlay(QWidget):
         return tail
 
     def _bottom_lines(self):
-        if self.preview:
-            return self._preview_lines()
-        if self.state in LIVE and self.note:
+        if self.note and self.state in LIVE:
             return self._note_lines()
+        if not self.note and self.preview and (self.state in LIVE or self.state == "busy"):
+            return self._preview_lines()
         return []
 
     def _draw_bottom_lines(self, painter):

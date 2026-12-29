@@ -79,6 +79,23 @@ class LocalAgreementTests(unittest.TestCase):
         # New continuation with punctuation seam
         self.assertEqual(agg.update("a test. Done!"), "Hello, world this is a test. Done!")
 
+    def test_word_revision_and_mid_word_start(self):
+        agg = draft.LocalAgreement()
+        self.assertEqual(agg.update("bugün hava çok güzel"), "bugün hava çok güzel")
+        self.assertEqual(agg.update("hava çok güzeldi ve"), "bugün hava çok güzeldi ve")
+
+        agg2 = draft.LocalAgreement()
+        self.assertEqual(agg2.update("hello wonderful world"), "hello wonderful world")
+        self.assertEqual(agg2.update("derful world again"), "hello wonderful world again")
+
+        agg3 = draft.LocalAgreement()
+        self.assertEqual(agg3.update("hello wonderful"), "hello wonderful")
+        self.assertEqual(agg3.update("derful again"), "hello wonderful again")
+
+        agg4 = draft.LocalAgreement()
+        self.assertEqual(agg4.update("the cat sat"), "the cat sat")
+        self.assertEqual(agg4.update("the dog"), "the cat sat the dog")
+
 
 class OverlayPreviewTests(unittest.TestCase):
     def test_preview_across_recording_busy_done_and_note_fallback(self):
@@ -92,10 +109,18 @@ class OverlayPreviewTests(unittest.TestCase):
 
         long_text = " ".join(f"word{i}" for i in range(40))
         pill.set_preview(long_text)
+        # Non-empty note must win over preview in both painting and sizing
+        self.assertEqual(pill._bottom_lines(), ["Selected (10 chars): hello"])
+        self.assertEqual(pill.height(), overlay.HEIGHT + overlay.NOTE_HEIGHT)
+        self.assertFalse(pill.grab().isNull())
+
+        # Clearing note reveals preview with matching sizing
+        pill.set_note("")
         lines = pill._bottom_lines()
         self.assertEqual(len(lines), overlay.NOTE_LINES)
         self.assertTrue(lines[0].startswith("\u2026 "))
         self.assertIn("word39", lines[-1])
+        self.assertEqual(pill.height(), overlay.HEIGHT + overlay.NOTE_HEIGHT * overlay.NOTE_LINES)
 
         # Render in recording state
         self.assertFalse(pill.grab().isNull())
@@ -104,12 +129,14 @@ class OverlayPreviewTests(unittest.TestCase):
         pill.show_busy("Transcribing...")
         self.assertEqual(pill.state, "busy")
         self.assertEqual(len(pill._bottom_lines()), overlay.NOTE_LINES)
+        self.assertEqual(pill.height(), overlay.HEIGHT + overlay.NOTE_HEIGHT * overlay.NOTE_LINES)
         self.assertFalse(pill.grab().isNull())
 
         # Done clears preview
         pill.show_done("Ready")
         self.assertEqual(pill.preview, "")
         self.assertEqual(pill._bottom_lines(), [])
+        self.assertEqual(pill.height(), overlay.HEIGHT)
 
 
 class DraftConfigAndArgsTests(DikteTest):
@@ -304,3 +331,121 @@ class DualServerDraftE2ETests(DikteTest):
             ctrl.start(mock.Mock(), dead, run_id=7)
             ctrl._apply_preview(7, "hello")
         self.assertIsNone(ctrl._overlay)
+
+    def test_ggml_server_name_isolation_and_state_keys(self):
+        self.patch_attr(ggml, "DATA_DIR", self.path("data"))
+        self.assertEqual(ggml.whisper.name, "whisper")
+        self.assertEqual(ggml.whisper_draft.name, "whisper-draft")
+        self.assertNotEqual(ggml.whisper._pid_file(), ggml.whisper_draft._pid_file())
+        self.assertEqual(ggml.whisper_draft._pid_file().name, "whisper-draft-server.pid")
+        self.assertEqual(ggml.whisper._pid_file().name, "whisper-server.pid")
+        state = ggml.state()
+        self.assertIn("whisper", state)
+        self.assertIn("whisper-draft", state)
+        self.assertIn("llama", state)
+
+    def test_stale_in_flight_seq_dropped_after_flush(self):
+        conf = self.config(local_draft_preview=True, transcribe_provider="local")
+        ctrl = draft.DraftPreviewController(conf)
+        self.addCleanup(ctrl.cancel)
+
+        pill = overlay.Overlay()
+        self.addCleanup(pill.close)
+        self.addCleanup(pill.deleteLater)
+        pill.show_recording()
+
+        rec = audio.Recorder()
+        with rec._lock:
+            rec._buffer.extend(speech(1.5))
+
+        gate1 = threading.Event()
+        started1 = threading.Event()
+        done2 = threading.Event()
+        calls = []
+
+        def fake_transcribe(wav_bytes, model, language="", prompt="", timeout=10.0):
+            idx = len(calls) + 1
+            calls.append(idx)
+            if idx == 1:
+                started1.set()
+                gate1.wait(timeout=5.0)
+                return "stale older chunk"
+            done2.set()
+            return "newer flushed text"
+
+        with mock.patch.object(conf, "local_draft_ready", return_value=True), \
+                mock.patch.object(draft, "transcribe_draft_bytes", side_effect=fake_transcribe):
+            run_id = ctrl.start(rec, pill, run_id=10)
+            self.assertEqual(run_id, 10)
+            ctrl._on_tick()
+            self.assertTrue(started1.wait(timeout=2.0))
+            self.assertEqual(ctrl._in_flight, 1)
+
+            flushed_id = ctrl.stop_and_flush(rec, pill, run_id=10)
+            self.assertEqual(flushed_id, 10)
+            self.assertTrue(done2.wait(timeout=2.0))
+            deadline = time.monotonic() + 2.0
+            while pill.preview != "newer flushed text" and time.monotonic() < deadline:
+                _app.processEvents()
+                time.sleep(0.01)
+            self.assertEqual(pill.preview, "newer flushed text")
+            self.assertEqual(ctrl._last_applied_seq, 2)
+
+            # Now let the older in-flight request finish; it must be dropped.
+            gate1.set()
+            deadline = time.monotonic() + 2.0
+            while ctrl._in_flight > 0 and time.monotonic() < deadline:
+                _app.processEvents()
+                time.sleep(0.01)
+            _app.processEvents()
+            self.assertEqual(ctrl._in_flight, 0)
+            self.assertEqual(pill.preview, "newer flushed text")
+
+    def test_cancel_guarded_by_run_id_and_app_job_isolation(self):
+        import collections
+        from dikte import app as app_mod
+
+        conf = self.config(local_draft_preview=True, transcribe_provider="local")
+        ctrl = draft.DraftPreviewController(conf)
+        self.addCleanup(ctrl.cancel)
+
+        pill = overlay.Overlay()
+        self.addCleanup(pill.close)
+        self.addCleanup(pill.deleteLater)
+        pill.show_recording()
+
+        with mock.patch.object(conf, "local_draft_ready", return_value=True):
+            r1 = ctrl.start(mock.Mock(), pill, run_id=1)
+            r2 = ctrl.start(mock.Mock(), pill, run_id=2)
+            self.assertEqual((r1, r2), (1, 2))
+            self.assertFalse(ctrl.cancel(1))
+            self.assertEqual(ctrl._run_id, 2)
+            self.assertIsNotNone(ctrl._overlay)
+
+            # Simulate app.py: job 1 submitted to pipeline, job 2 active, job 1 finishes/fails.
+            fake_app = app_mod.Dikte.__new__(app_mod.Dikte)
+            fake_app.conf = conf
+            fake_app.draft = ctrl
+            fake_app.state = app_mod.RECORDING
+            fake_app.overlay = pill
+            fake_app.tray = mock.Mock()
+            fake_app._pending_draft_runs = collections.deque([1])
+            fake_app._transcripts_pending = 2
+            fake_app._queued_retries = collections.deque([False, False])
+            fake_app.settings_window = None
+            fake_app._cue = mock.Mock()
+            fake_app._settle = mock.Mock()
+
+            fake_app._on_finished("raw", "text", "", "en")
+            self.assertEqual(ctrl._run_id, 2)
+            self.assertIsNotNone(ctrl._overlay)
+
+            fake_app._pending_draft_runs.append(1)
+            fake_app._transcripts_pending += 1
+            fake_app._queued_retries.append(False)
+            fake_app._on_pipeline_failed("boom")
+            self.assertEqual(ctrl._run_id, 2)
+            self.assertIsNotNone(ctrl._overlay)
+
+            self.assertTrue(ctrl.cancel(2))
+            self.assertIsNone(ctrl._overlay)

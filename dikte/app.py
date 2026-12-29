@@ -355,6 +355,9 @@ class Dikte:
         self.pipeline = Pipeline(self.conf)
         self.ask_pipeline = Pipeline(self.conf)
         self.draft = draft.DraftPreviewController(self.conf)
+        self._draft_run_id = None
+        self._pending_draft_runs = collections.deque()
+        self._ask_draft_run_id = None
         self.meeting_recorder = audio.MeetingRecorder()
         self._mic_prompt = None
         self.meetings = MeetingPipeline(self.conf)
@@ -1022,8 +1025,9 @@ class Dikte:
         if not self.recorder.active:
             return
         self._set_state(RECORDING)
+        self._draft_run_id = None
         if getattr(self, "draft", None) is not None:
-            self.draft.start(self.recorder, self.overlay, self._run_id)
+            self._draft_run_id = self.draft.start(self.recorder, self.overlay, self._run_id)
 
     def _offer_lengths(self):
         """Tell the indicator which lengths, and which formality beside them,
@@ -1131,8 +1135,9 @@ class Dikte:
         if not self.recorder.active:
             return
         self._set_ask_state(RECORDING)
+        self._ask_draft_run_id = None
         if getattr(self, "draft", None) is not None:
-            self.draft.start(self.recorder, self.ask_overlay, self._run_id)
+            self._ask_draft_run_id = self.draft.start(self.recorder, self.ask_overlay, self._run_id)
 
     def start_assist(self):
         """Read the selection, then record what to do with it."""
@@ -1156,8 +1161,9 @@ class Dikte:
             self._drop_grab()
             return
         self._set_ask_state(RECORDING)
+        self._ask_draft_run_id = None
         if getattr(self, "draft", None) is not None:
-            self.draft.start(self.recorder, self.ask_overlay, self._run_id)
+            self._ask_draft_run_id = self.draft.start(self.recorder, self.ask_overlay, self._run_id)
         self._watch_grab(self.assist_grab)
 
     def _watch_grab(self, grab):
@@ -1438,8 +1444,8 @@ class Dikte:
         self.overlay.show_busy(t("Waiting for the one before it…")
                                if self._transcripts_pending
                                else t("Transcribing…"))
-        if getattr(self, "draft", None) is not None:
-            self.draft.flush_on_stop(self.recorder, self.overlay, self._run_id)
+        if getattr(self, "draft", None) is not None and getattr(self, "_draft_run_id", None) is not None:
+            self.draft.stop_and_flush(self.recorder, self.overlay, self._draft_run_id)
         self.recorder.stop()
 
     def stop_ask(self):
@@ -1461,8 +1467,8 @@ class Dikte:
         self._clear_pause()
         self._set_ask_state(BUSY)
         self.ask_overlay.show_busy(t("Transcribing…"))
-        if getattr(self, "draft", None) is not None:
-            self.draft.flush_on_stop(self.recorder, self.ask_overlay, self._run_id)
+        if getattr(self, "draft", None) is not None and getattr(self, "_ask_draft_run_id", None) is not None:
+            self.draft.stop_and_flush(self.recorder, self.ask_overlay, self._ask_draft_run_id)
         self.recorder.stop()
 
     def _toggle_pause(self):
@@ -1514,7 +1520,18 @@ class Dikte:
         self.ticker.stop()
         self._clear_pause()
         if getattr(self, "draft", None) is not None:
-            self.draft.cancel()
+            draft_run_id = (
+                getattr(self, "_ask_draft_run_id", None)
+                if asking else getattr(self, "_draft_run_id", None)
+            )
+            if draft_run_id is not None:
+                self.draft.cancel(draft_run_id)
+            else:
+                self.draft.cancel()
+            if asking:
+                self._ask_draft_run_id = None
+            else:
+                self._draft_run_id = None
         self.recorder.cancel()
         self._unmute()
         if cue:
@@ -1902,6 +1919,9 @@ class Dikte:
         else:
             self._transcripts_pending += 1
             self._queued_retries.append(False)
+            draft_run_id, self._draft_run_id = getattr(self, "_draft_run_id", None), None
+            if hasattr(self, "_pending_draft_runs"):
+                self._pending_draft_runs.append(draft_run_id)
             self.pipeline.run(wav_path, duration, rms_values,
                               paste=wants_paste, focus=focus, profile=profile)
             if getattr(profile, "unkept", None):
@@ -1924,6 +1944,8 @@ class Dikte:
         """
         self._transcripts_pending += 1
         self._queued_retries.append(True)
+        if hasattr(self, "_pending_draft_runs"):
+            self._pending_draft_runs.append(None)
         # Under the profile it was first spoken under, looked up by name: the
         # program it was spoken into is not in front now.
         try:
@@ -1938,6 +1960,8 @@ class Dikte:
         if queued is False:
             self._transcripts_pending -= 1
             self._queued_retries.pop()
+            if hasattr(self, "_pending_draft_runs"):
+                self._pending_draft_runs.pop()
             return
         if self.state != RECORDING:
             self._set_state(BUSY)
@@ -1985,8 +2009,10 @@ class Dikte:
             self._settle(DICTATION, payload)
 
     def _on_finished(self, _raw, text, warning, speech_language):
-        if getattr(self, "draft", None) is not None:
-            self.draft.cancel()
+        draft_runs = getattr(self, "_pending_draft_runs", None)
+        draft_run_id = draft_runs.popleft() if draft_runs else None
+        if draft_run_id is not None and getattr(self, "draft", None) is not None:
+            self.draft.cancel(draft_run_id)
         if warning:
             # The text was still pasted, but cleanup did not run. Say so loudly:
             # a rejected key otherwise looks exactly like working dictation.
@@ -2009,8 +2035,9 @@ class Dikte:
                                   "speech_language": speech_language})
 
     def _on_ask_finished(self, _raw, text, warning, speech_language):
-        if getattr(self, "draft", None) is not None:
-            self.draft.cancel()
+        draft_run_id, self._ask_draft_run_id = getattr(self, "_ask_draft_run_id", None), None
+        if draft_run_id is not None and getattr(self, "draft", None) is not None:
+            self.draft.cancel(draft_run_id)
         agent = assistant.display_name(self.conf)
         if warning:
             # A tool the agent was not allowed to touch otherwise looks exactly
@@ -2097,8 +2124,9 @@ class Dikte:
             self._report(error, self.ask_overlay)
 
     def _on_ask_cancelled(self):
-        if getattr(self, "draft", None) is not None:
-            self.draft.cancel()
+        draft_run_id, self._ask_draft_run_id = getattr(self, "_ask_draft_run_id", None), None
+        if draft_run_id is not None and getattr(self, "draft", None) is not None:
+            self.draft.cancel(draft_run_id)
         self._cue("failed")
         self.ask_overlay.show_done(t("Stopped."), 2000)
         self._set_ask_state(IDLE)
@@ -2117,8 +2145,10 @@ class Dikte:
 
     def _on_pipeline_failed(self, message):
         """A run the pipeline gave up on; whatever queued behind it still runs."""
-        if getattr(self, "draft", None) is not None:
-            self.draft.cancel()
+        draft_runs = getattr(self, "_pending_draft_runs", None)
+        draft_run_id = draft_runs.popleft() if draft_runs else None
+        if draft_run_id is not None and getattr(self, "draft", None) is not None:
+            self.draft.cancel(draft_run_id)
         self._cue("failed")
         if self.state == RECORDING:
             # The corner belongs to the new recording; the failure still has to
@@ -2175,8 +2205,9 @@ class Dikte:
         self._settle(DICTATION, {"ok": False, "error": message})
 
     def _on_ask_error(self, message):
-        if getattr(self, "draft", None) is not None:
-            self.draft.cancel()
+        draft_run_id, self._ask_draft_run_id = getattr(self, "_ask_draft_run_id", None), None
+        if draft_run_id is not None and getattr(self, "draft", None) is not None:
+            self.draft.cancel(draft_run_id)
         self._cue("failed")
         self._report(message, self.ask_overlay)
         self._set_ask_state(IDLE)
