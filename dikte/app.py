@@ -514,7 +514,8 @@ class Dikte:
     def _tray_clicked(self, reason):
         if (sys.platform == "darwin"
                 and reason == QSystemTrayIcon.ActivationReason.Context):
-            self.menu.popup(QCursor.pos())
+            if not mac_window.popup_tray_menu(self.menu, self.tray.geometry()):
+                self.menu.popup(QCursor.pos())
             return
         if reason != QSystemTrayIcon.ActivationReason.Trigger:
             return
