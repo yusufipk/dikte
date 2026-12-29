@@ -105,6 +105,10 @@ def hosted(conf):
     return provider(conf) in ("openrouter", "custom")
 
 
+def runaway(raw, text):
+    return len(text) > 5 * len(raw) + 200
+
+
 def _stall(reasoning, timeout, own_server=False):
     if own_server:
         # It may be loading the model, or not stream at all.

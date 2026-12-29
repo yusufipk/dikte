@@ -570,6 +570,31 @@ class Chain(ChainBase):
         self.assertIn("rate limited", warning)
         run["copy"].assert_called_once_with("uh, book it for Thursday")
 
+    def test_a_model_thinking_out_loud_is_not_pasted(self):
+        raw = "Projedeki son değişiklikleri bir kontrol etsana sıkıntı var mı düzgün çalışıyor mu?"
+        thinking = "etsane... no, wait, let me just output it directly. "
+        run = self.run_chain(transcript=raw, cleaned=(thinking * 20)[:782])
+        run["copy"].assert_called_once_with(raw)
+        run["press"].assert_called_once()
+        self.assertIn("far more text", run["done"][0][2])
+        self.assertTrue(cfg.read_history()[0]["cleanup_error"])
+
+    def test_a_translation_may_be_much_longer_than_the_transcript(self):
+        longer = "a" * 500
+        run = self.run_chain(transcript="你" * 100, cleaned=longer)
+        run["copy"].assert_called_once_with(longer)
+
+    def test_an_instruction_of_your_own_may_ask_for_a_longer_text(self):
+        letter = "Dear all, " * 60
+        self.conf["cleanup_prompt"] = "Write it as a letter."
+        run = self.run_chain(cleaned=letter)
+        run["copy"].assert_called_once_with(letter)
+        self.conf["cleanup_prompt"] = ""
+        choice = profiles.snapshot(self.conf, None)._replace(
+            instruction="Write it as a letter.")
+        run = self.run_chain(cleaned=letter, profile=choice)
+        run["copy"].assert_called_once_with(letter)
+
     def test_an_unmarked_answer_from_haiku_keeps_the_dictated_question(self):
         self.conf["cleanup_provider"] = "custom"
         self.conf["custom_base_url"] = "https://example.test/v1"

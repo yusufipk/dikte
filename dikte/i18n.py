@@ -1257,6 +1257,8 @@ TR = {
     "“Off”.":
         "Temizleme modeli bütün yanıtını düşünmeye harcadı. Düşünme'yi "
         "“Kapalı” yap.",
+    "The cleanup model returned far more text than was dictated.":
+        "Temizleme modeli söylenenden çok daha uzun bir metin döndürdü.",
     "The cleanup model was cut off before it finished.":
         "Temizleme modeli bitiremeden kesildi.",
     "The model was cut off before it finished.":
