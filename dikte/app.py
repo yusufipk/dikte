@@ -1894,19 +1894,16 @@ class Dikte:
                 self._keep_later(profile)
 
     def recover_dictations(self):
-        """Finish what the last Dikte was closed in the middle of. The text goes
-        to the clipboard and the history; its window is long gone."""
+        """Finish interrupted dictations in History, leaving the clipboard alone."""
         rows = self.pipeline.recover()
         if self.conf.transcribe_ready():
             for row in rows:
-                self.retry_dictation(row)
+                self.retry_dictation(row, automatic=True)
 
-    def retry_dictation(self, row):
+    def retry_dictation(self, row, *, automatic=False):
         """Send a failed dictation's kept recording through the chain again.
 
-        Asked for from the history, so the result goes to the clipboard and
-        nowhere else: the window in front is Dikte's own, and pasting into it
-        is nobody's intention.
+        Only a retry the user asked for should take over the clipboard.
         """
         self._transcripts_pending += 1
         self._queued_retries.append(True)
@@ -1920,7 +1917,8 @@ class Dikte:
         self._last_paste = False
         queued = self.pipeline.run(row.get("audio") or "",
                                    float(row.get("duration") or 0),
-                                   paste=False, retry=row, profile=profile)
+                                   paste=False, retry=row, profile=profile,
+                                   automatic=automatic)
         if queued is False:
             self._transcripts_pending -= 1
             self._queued_retries.pop()
@@ -2472,6 +2470,9 @@ def _warning_line(raw, text, warning, pasted):
     their words. Translation and paste failures already say that themselves.
     """
     first = warning.splitlines()[0] if warning else ""
+    if first in (t("Cleanup failed. Raw text saved in History."),
+                 t("Translation failed. Original text saved in History.")):
+        return first
     own = (t("Translation failed, so the original transcript was copied and not "
              "pasted: {error}", error="").split(":")[0],
            t("Copied, but pasting failed: {error}", error="").split(":")[0])

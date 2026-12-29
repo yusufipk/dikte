@@ -41,7 +41,7 @@ class ChainBase(DikteTest):
                   cleaned="Book it for Thursday.",
                   cleanup_error=None, answer=("Booked.", ""), rms=None,
                   clipboard=b"what was there before", paste_error=None,
-                  detected="en", focus=None, retry=None, profile=None):
+                  detected="en", focus=None, retry=None, profile=None, recovery_route=None):
         pipeline = worker.Pipeline(self.conf)
         done, failures, stages, cancels = [], [], [], []
         pipeline.finished.connect(lambda *args: done.append(args))
@@ -88,7 +88,7 @@ class ChainBase(DikteTest):
                      "read_clipboard": read_clipboard}
             pipeline._work(self.wav, duration,
                            self.rms if rms is None else rms, ask, paste_override,
-                           focus, retry, profile)
+                           focus, retry, profile, recovery_route=recovery_route)
         return {"done": done, "failures": failures, "stages": stages,
                 "cancelled": cancels, "sleeps": sleeps, **calls}
 
@@ -902,7 +902,7 @@ class ProfileChain(ChainBase):
         seen = []
         choice = self.profiled(profile_default={"translate_to": "de"})
         with mock.patch.object(pipeline, "_work",
-                               side_effect=lambda *job: seen.append(job[-2])):
+                               side_effect=lambda *job: seen.append(job[7])):
             pipeline.run("first.wav", 1.0, profile=choice)
             pipeline._thread.join(5)
         self.assertEqual(seen, [choice])
@@ -988,12 +988,14 @@ class RetriesAnswerNoWaiter(DikteTest):
     def test_what_a_restart_cut_short_is_finished_without_pasting(self):
         row = {"audio": "/kept.wav", "duration": 1}
         self.app.pipeline.recover.return_value = [row]
-        self.app.conf = mock.Mock()
-        self.app.conf.transcribe_ready.return_value = True
+        self.app.conf = self.config(transcribe_provider="openai", openai_api_key="sk-test",
+                                    profile_default={"translate_to": "de"})
         self.app.recover_dictations()
         call = self.app.pipeline.run.call_args
         self.assertEqual(call.args[0], "/kept.wav")
         self.assertIs(call.kwargs["paste"], False)
+        self.assertIs(call.kwargs["automatic"], True)
+        self.assertEqual(call.kwargs["profile"].translate_to, "de")
         self.assertEqual(call.kwargs["retry"], row)
 
     def test_with_no_way_to_transcribe_the_rows_are_only_kept(self):
@@ -1118,6 +1120,53 @@ class Interrupted(ChainBase):
         row, = cfg.read_history()
         self.assertTrue(worker.is_kept_recording(row["audio"]))
 
+    def test_changed_models_and_cleanup_settings_need_a_manual_retry(self):
+        self.conf["transcribe_provider"] = "openrouter"
+        for key, value in (("openrouter_transcribe_model", "another"),
+                           ("openrouter_backup_model", "another"),
+                           ("cleanup_model", "another"),
+                           ("cleanup_enabled", False),
+                           ("translation_enabled", False),
+                           ("profile_default", {"translate_to": "de"})):
+            with self.subTest(key=key):
+                self.wav = make_wav(self.path("clip.wav"), speech(2.0))
+                self.shelved()
+                previous = self.conf[key]
+                self.conf[key] = value
+                self.assertEqual(worker.Pipeline(self.conf).recover(), [])
+                self.assertTrue(worker.is_kept_recording(cfg.read_history()[-1]["audio"]))
+                self.conf[key] = previous
+
+    def test_failed_translation_on_restart_keeps_the_original_in_history_only(self):
+        self.conf["profile_default"] = {"translate_to": "de"}
+        self.shelved()
+        row, = worker.Pipeline(self.conf).recover()
+        self.wav = row["audio"]
+        run = self.run_chain(retry=row, paste_override=False, profile=profiles.again(self.conf, row),
+                             recovery_route=worker._route(self.conf),
+                             cleanup_error=api.ApiError("The model is down."))
+        run["copy"].assert_not_called()
+        run["press"].assert_not_called()
+        saved, = cfg.read_history()
+        self.assertIs(saved["translated"], False)
+        self.assertEqual(saved["text"], saved["raw"])
+        self.assertEqual(saved["cleanup_error"], run["done"][0][2])
+        self.assertIn("Translation failed. Original text saved in History.", saved["cleanup_error"])
+        self.assertNotIn("copied", saved["cleanup_error"])
+
+    def test_a_queued_recovery_checks_again_before_sending_audio(self):
+        self.shelved()
+        row, = worker.Pipeline(self.conf).recover()
+        self.wav = row["audio"]
+        route = worker._route(self.conf)
+        self.conf["cleanup_enabled"] = not self.conf["cleanup_enabled"]
+        run = self.run_chain(retry=row, paste_override=False, recovery_route=route)
+        run["transcribe"].assert_not_called()
+        run["transcribe_detected"].assert_not_called()
+        self.assertTrue(run["failures"])
+        self.assertTrue(worker.is_kept_recording(self.wav))
+        self.assertEqual(cfg.read_history(), [row])
+
     def test_a_finished_dictation_leaves_nothing_behind(self):
         self.wav = self.shelved()
         self.run_chain()
@@ -1134,7 +1183,11 @@ class Interrupted(ChainBase):
         self.assertEqual(worker.Pipeline(self.conf).recover(), [])
 
         self.wav = rows[0]["audio"]
-        self.run_chain(retry=rows[0], paste_override=False)
+        run = self.run_chain(retry=rows[0], paste_override=False,
+                             recovery_route=worker._route(self.conf))
+        run["copy"].assert_not_called()
+        run["press"].assert_not_called()
+        self.assertEqual(len(run["done"]), 1)
         row, = cfg.read_history()
         self.assertEqual(row["text"], "Book it for Thursday.")
 

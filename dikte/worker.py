@@ -8,6 +8,7 @@ done.
 
 import collections
 import contextlib
+import copy
 import errno
 import hashlib
 import os
@@ -78,9 +79,10 @@ def _route(conf):
     into the name of a waiting recording, so that one made for a model on this
     machine is not uploaded by a later start with other settings."""
     targets = [conf.transcribe_target(), conf.transcribe_backup()]
-    services = [(to.provider, to.base_url) for to in targets if to is not None]
-    services.append((cleanup.provider(conf), conf["openrouter_base_url"],
-                     conf.custom_target("cleanup").base_url))
+    services = [(to.provider, to.base_url, to.model) for to in targets if to is not None]
+    services.append((conf["cleanup_enabled"], cleanup.provider(conf), cleanup.model(conf),
+                     conf["openrouter_base_url"], conf.custom_target("cleanup").base_url))
+    services.append((conf["translation_enabled"], profiles.default_profile(conf)["translate_to"]))
     return hashlib.sha256(repr(services).encode("utf-8")).hexdigest()[:12]
 
 
@@ -142,7 +144,7 @@ class Pipeline(QObject):
         return self._thread is not None and self._thread.is_alive()
 
     def run(self, wav_path, duration, rms_values=(), ask=False, paste=None,
-            focus=None, retry=None, profile=None, assist=None):
+            focus=None, retry=None, profile=None, assist=None, *, automatic=False):
         """`paste` overrides the setting for this one run, which is what a
         dictation asked for from a terminal wants: the text comes back down the
         socket, and pasting it into whatever had focus is nobody's intention.
@@ -168,13 +170,15 @@ class Pipeline(QObject):
         reply then goes out on `answered` rather than to the clipboard."""
         if retry is None and not ask and self._silence(rms_values) is None:
             wav_path = self._shelve(wav_path)
+        # The settings can change while an earlier recording is in the queue.
+        recovery_route = _route(self.conf) if automatic else None
         with self._jobs_lock:
             if retry is not None:
                 if wav_path in self._retrying:
                     return False
                 self._retrying.add(wav_path)
             self._jobs.append((wav_path, duration, list(rms_values), ask, paste,
-                               focus, retry, profile, assist))
+                               focus, retry, profile, assist, recovery_route))
             if self._draining:
                 return
             self._draining = True
@@ -269,11 +273,13 @@ class Pipeline(QObject):
                 rows.append(row)
         return rows
 
-    def _clean(self, raw, prompt, stage):
+    def _clean(self, raw, prompt, stage, conf=None):
         """The cleanup, asked a second time when the first one went quiet.
 
         The line on screen counts up while words arrive, so a long dictation
         looks like work and not like a hang."""
+        if conf is None:
+            conf = self.conf
         shown = time.monotonic()
 
         def progress(length):
@@ -285,13 +291,13 @@ class Pipeline(QObject):
             self.stage.emit(t("{stage} {percent}%", stage=stage, percent=percent))
 
         def ask():
-            return cleanup.run(raw, self.conf, prompt, dictation=True,
+            return cleanup.run(raw, conf, prompt, dictation=True,
                                on_progress=progress)
 
         try:
             return ask()
         except api.ApiError as exc:
-            if not exc.retryable or not cleanup.hosted(self.conf):
+            if not exc.retryable or not cleanup.hosted(conf):
                 raise
             print(f"dikte: cleanup failed, asking again: {exc}", file=sys.stderr)
             self.stage.emit(t("Cleanup got stuck, trying again…"))
@@ -351,7 +357,7 @@ class Pipeline(QObject):
                 self.stage.emit(stage)
 
     def _work(self, wav_path, duration, rms_values, ask, paste_override=None,
-              focus=None, retry=None, profile=None, assist=None):
+              focus=None, retry=None, profile=None, assist=None, recovery_route=None):
         conf = self.conf
         if ask:
             profile = None
@@ -384,6 +390,11 @@ class Pipeline(QObject):
                 return
 
         try:
+            if recovery_route is not None:
+                conf = copy.deepcopy(conf)
+                if _route(conf) != recovery_route:
+                    self.failed.emit(t("Model settings changed. Retry the recording from History."))
+                    return
             stage = t("Transcribing…")
             self.stage.emit(stage)
             target = conf.transcribe_target()
@@ -473,13 +484,18 @@ class Pipeline(QObject):
                 cleaned = True
                 try:
                     prompt = conf.cleanup_prompt(speech=detected, profile=profile)
-                    text = self._clean(raw, prompt, stage)
+                    text = self._clean(raw, prompt, stage, conf)
                 except api.ApiError as exc:
                     # Keep the transcript, but never let the failure pass unseen:
                     # a rejected key would otherwise look like working dictation.
                     text = raw
                     warning = str(exc)
-                    if translating:
+                    if recovery_route is not None:
+                        translation_failed = translating
+                        message = (t("Translation failed. Original text saved in History.")
+                                   if translating else t("Cleanup failed. Raw text saved in History."))
+                        warning = message + "\n" + warning
+                    elif translating:
                         # The original goes to the clipboard and not into the
                         # window: the user asked for another language, and
                         # pasting this one where it was meant to go would be
@@ -584,6 +600,10 @@ class Pipeline(QObject):
                 cfg.trim_history(conf["history_limit"])
             except OSError as exc:
                 print(f"dikte: could not trim the history: {exc}", file=sys.stderr)
+
+            if recovery_route is not None:
+                self.finished.emit(raw, text, warning, speech_language)
+                return
 
             if assist is not None:
                 # Shown, never pasted: the answer window decides what happens
