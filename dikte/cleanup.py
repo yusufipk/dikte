@@ -106,11 +106,6 @@ def hosted(conf):
 
 
 def runaway(raw, text):
-    """Whether a reply is too long to be the transcript cleaned up.
-
-    A model can put its thinking in the answer. The limit leaves room for a
-    translation, which can be several times longer than Chinese or Japanese.
-    """
     return len(text) > 5 * len(raw) + 200
 
 

@@ -474,7 +474,6 @@ class Pipeline(QObject):
                 try:
                     prompt = conf.cleanup_prompt(speech=detected, profile=profile)
                     text = self._clean(raw, prompt, stage)
-                    # An instruction of the user's own may ask for a longer text.
                     own = conf["cleanup_prompt"].strip() or (
                         profile is not None and profile.instruction)
                     if not own and cleanup.runaway(raw, text):
