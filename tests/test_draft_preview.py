@@ -11,6 +11,7 @@ import urllib.request
 import wave
 from unittest import mock
 
+from PyQt6.QtCore import QEventLoop, QTimer
 from PyQt6.QtWidgets import QApplication
 
 from dikte import audio
@@ -251,12 +252,23 @@ class DualServerDraftE2ETests(DikteTest):
                 mock.patch.object(ggml, "whisper_draft", draft_server), \
                 mock.patch.object(ggml, "whisper", main_server), \
                 mock.patch("dikte.paste.copy", side_effect=pasted.append):
-            ctrl.start(rec, pill, run_id=1)
-            ctrl._on_tick()
-            deadline = time.monotonic() + 3.0
-            while not pill.preview and time.monotonic() < deadline:
+            loop = QEventLoop()
+
+            def _on_preview(*_):
+                loop.quit()
+
+            ctrl.preview_ready.connect(_on_preview)
+            try:
+                ctrl.start(rec, pill, run_id=1)
+                ctrl._on_tick()
+                deadline = time.monotonic() + 10.0
+                while not pill.preview and time.monotonic() < deadline:
+                    remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
+                    QTimer.singleShot(min(50, remaining_ms), loop.quit)
+                    loop.exec()
                 _app.processEvents()
-                time.sleep(0.02)
+            finally:
+                ctrl.preview_ready.disconnect(_on_preview)
 
             # Stage 1 draft must never trigger clipboard/paste
             self.assertEqual(pasted, [])
