@@ -163,6 +163,7 @@ class Chain(ChainBase):
         run["copy_bytes"].assert_called_once_with(b"what was there before")
 
     def test_a_new_copy_wins_during_the_paste_and_restore_delays(self):
+        self.conf["paste_shortcut"] = paste.WINDOWS.shortcuts[0]
         self.conf["restore_clipboard"] = True
         for counts, skipped in (([7, 8], True), ([7, 7, 8], False)):
             press = paste.press
