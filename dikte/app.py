@@ -1266,7 +1266,87 @@ class Dikte:
         # _on_level.
         if self.recorder.active and not self.cues.enabled:
             self._mute_for(self._run_id)
+        if self.recorder.active:
+            self._warm_recording_servers(owner)
         self._give_the_front_back(self.front_before)
+
+    def _warm_recording_servers(self, owner):
+        """Wake or touch local servers on recording start and prefill the LLM prompt."""
+        conf = self.conf
+
+        def get(key, default=None):
+            try:
+                return conf[key]
+            except KeyError:
+                return default
+
+        wants_whisper = (
+            get("transcribe_provider") == "local"
+            and callable(getattr(conf, "local_whisper_ready", None))
+            and conf.local_whisper_ready()
+        )
+        wants_llm = False
+        prompt = ""
+        model = get("local_llm_model", "")
+        reasoning = get("local_llm_reasoning", "none")
+        if callable(getattr(conf, "local_llm_ready", None)) and conf.local_llm_ready():
+            if owner == MEETING:
+                if get("cleanup_provider") == "local":
+                    wants_llm = True
+                    prompt = conf.cleanup_prompt(
+                        with_timestamps=True, with_speakers=True,
+                    )
+                elif get("meeting_provider") == "local":
+                    wants_llm = True
+                    prompt = conf.meeting_prompt()
+            elif owner == ASK:
+                if (get("cleanup_provider") == "local"
+                        and get("assistant_cleanup")):
+                    wants_llm = True
+                    speech = "" if get("language") == "auto" else get("language", "")
+                    prompt = conf.cleanup_prompt(speech=speech)
+            else:
+                profile = getattr(self, "profile_before", None)
+                choice = (profile.peek()
+                          if callable(getattr(profile, "peek", None))
+                          else None)
+                translating = bool(choice is not None and choice.translate_to)
+                if (get("cleanup_provider") == "local"
+                        and (get("cleanup_enabled") or translating)):
+                    wants_llm = True
+                    speech = "" if get("language") == "auto" else get("language", "")
+                    prompt = conf.cleanup_prompt(
+                        speech=speech, profile=choice,
+                    )
+
+        if not wants_whisper and not wants_llm:
+            return
+
+        def warm():
+            if wants_whisper:
+                try:
+                    if not ggml.whisper.touch():
+                        ggml.whisper.serve()
+                except ggml.LocalError:
+                    pass
+            if wants_llm:
+                base_url = ""
+                try:
+                    if ggml.llm.touch():
+                        base_url = ggml.llm.base_url()
+                    else:
+                        base_url = ggml.llm.serve()
+                except ggml.LocalError:
+                    base_url = ""
+                if base_url and prompt:
+                    key = (model, reasoning, prompt)
+                    if ggml.llm.claim_warm_key(key):
+                        if not api.warm_local_prompt(
+                            base_url, model, prompt, reasoning=reasoning
+                        ):
+                            ggml.llm.clear_warm_key(key)
+
+        threading.Thread(target=warm, daemon=True).start()
 
     def _mute_for(self, run):
         """Mute the speakers for this recording, if asked to and it still runs.
@@ -1676,6 +1756,7 @@ class Dikte:
         )
         if not self.meeting_recorder.active:
             return  # start() has already said what went wrong
+        self._warm_recording_servers(MEETING)
         self._give_the_front_back(was_in_front)
         self.meeting_base = base
         self.meeting_elapsed.restart()
