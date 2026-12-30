@@ -242,6 +242,8 @@ class Bar(DikteTest):
         screen.name.return_value = "sample"
         screen.availableGeometry.return_value = self.area
         self.enterContext(mock.patch.object(widget, "_screen", return_value=screen))
+        # The machine running the tests may have Reduce Motion turned on.
+        self.enterContext(mock.patch.object(overlay, "reduce_motion", return_value=False))
         self.picked, self.toned = [], []
         widget.length_picked.connect(self.picked.append)
         widget.formality_picked.connect(self.toned.append)
@@ -264,8 +266,7 @@ class Bar(DikteTest):
 
     def test_clipped_choices_cannot_be_clicked_or_hovered(self):
         for corner in ("bottom-left", "bottom-right"):
-            with self.subTest(corner=corner), \
-                    mock.patch.object(overlay, "reduce_motion", return_value=False):
+            with self.subTest(corner=corner):
                 widget = self.bar(corner=corner)
                 widget.show_recording()
                 short = widget._length_boxes()[0][2].center().x()
