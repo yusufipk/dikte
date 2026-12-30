@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 
 from PyQt6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, QUrl, QSignalBlocker, pyqtSignal
 from PyQt6.QtGui import (QAction, QDesktopServices, QFont, QGuiApplication, QKeySequence, QShortcut,
@@ -1212,6 +1213,28 @@ def key_check(provider, key, base=""):
     if cfg.PRESETS[name].catalog == "audio":
         return t("Connection works. {count} audio models visible.", count=count)
     return t("Connection works. {count} models visible.", count=count)
+
+
+def speech_check(target):
+    """Try the selected model with a fixed clip, without recording or saving anything."""
+    clip = pathlib.Path(__file__).with_name("speech-test.wav")
+    start = time.monotonic()
+    try:
+        text = api.transcribe(target, str(clip), language="en", timeout=30)
+    except OSError:
+        raise api.ApiError(t("Could not read the speech test sample.")) from None
+    except ValueError:
+        # A malformed address can fail in urlsplit before any request is made.
+        raise api.ApiError(t("Check the server address and API key.")) from None
+    except api.ApiError as exc:
+        if exc.status == 404:
+            raise api.ApiError(t("Speech request failed (HTTP 404). Check the server "
+                                 "address and model."), exc.status) from None
+        raise
+    elapsed = round((time.monotonic() - start) * 1000)
+    if re.findall(r"\w+", text.casefold()) != ["hello", "world"]:
+        raise api.ApiError(t("The transcript did not match “Hello world”."))
+    return t("“Hello world” recognized in {ms} ms.", ms=elapsed)
 
 
 def _retryable(row):
@@ -2433,6 +2456,20 @@ class SettingsWindow(QDialog):
         self.transcribe_model_row = self._row(self.transcribe_model,
                                               self.refresh_transcribe_models)
         stt_form.addRow(t("Model"), self.transcribe_model_row)
+        test = QPushButton(t("Test speech"))
+        test.clicked.connect(self._test_speech)
+        answer = QLabel("")
+        answer.setTextFormat(Qt.TextFormat.PlainText)
+        answer.setWordWrap(True)
+        self._testers["speech"] = (test, answer)
+        self.speech_test_row = self._row(answer, test)
+        stt_form.addRow("", self.speech_test_row)
+        rows = self._preset_widgets["transcribe"]
+        for field in (*self._key_fields.values(), rows["key"], rows["url"]):
+            field.textChanged.connect(answer.clear)
+        rows["preset"].currentIndexChanged.connect(answer.clear)
+        self.transcribe_provider.currentIndexChanged.connect(answer.clear)
+        self.transcribe_model.currentTextChanged.connect(answer.clear)
         self.mai_clean = QCheckBox(t("Use MAI Clean for dictation"))
         self.mai_clean.setToolTip(t(
             "Turn off model cleanup to use MAI alone."
@@ -4452,6 +4489,7 @@ class SettingsWindow(QDialog):
         self.refresh_transcribe_models.setVisible(True)
         self.stt_form.setRowVisible(self.transcribe_custom_box, provider == "custom")
         self.stt_form.setRowVisible(self.transcribe_model_row, not local)
+        self.stt_form.setRowVisible(self.speech_test_row, not local)
         self._sync_mai_clean()
         self.stt_form.setRowVisible(self.file_model_row, provider == "openrouter")
         self.stt_form.setRowVisible(self.backup_model_row, provider == "openrouter")
@@ -4672,6 +4710,31 @@ class SettingsWindow(QDialog):
             combo.addItems(models)
             combo.setCurrentText(current)
 
+    def _test_speech(self):
+        provider = self.transcribe_provider.currentData()
+        if provider == "local":
+            return
+        # Resolve the form just as Save would, without changing the active config.
+        conf = copy.deepcopy(self.conf)
+        if provider == "custom":
+            self._stash_preset("transcribe")
+            name = self._preset_shown["transcribe"]
+            conf["transcribe_custom_preset"] = name
+            for setting in (cfg.PRESETS[name].key, cfg.model_setting("transcribe", name),
+                            "custom_base_url"):
+                conf[setting] = self._custom_values[setting]
+        else:
+            who = cfg.TRANSCRIBERS[provider]
+            conf[who.key] = self._key_fields[provider].text().strip()
+            model = self.transcribe_model.currentText().strip()
+            conf[who.model] = model or cfg.DEFAULTS[who.model]
+        conf["transcribe_provider"] = provider
+        target = conf.transcribe_target()
+        if self._confirm(t("Send a short synthetic “Hello world” clip to {service}? "
+                           "The provider may charge for this test.", service=target.service),
+                         t("Test speech")):
+            self._test_key("speech", lambda: speech_check(target))
+
     def _test_openai(self):
         key, base = self._typed_key("openai")
         self._test_key("openai", lambda: t(
@@ -4692,7 +4755,7 @@ class SettingsWindow(QDialog):
         return typed or self.conf.api_key(key_setting), base
 
     def _test_key(self, provider, ask):
-        """Run `ask` off the interface thread and write its answer under the key.
+        """Run `ask` off the interface thread and show its answer by the test button.
 
         `ask` returns the line to show, or raises ApiError with the line to show
         instead; either way it is read from a field before the thread starts.
@@ -4713,6 +4776,8 @@ class SettingsWindow(QDialog):
     def _on_test_done(self, provider, ok, message):
         button, answer = self._testers[provider]
         button.setEnabled(True)
+        if provider == "speech" and not answer.text():
+            return  # the settings changed while the request was in flight
         if provider.startswith("preset:"):
             role = provider.split(":", 1)[1]
             asked = getattr(self, "_preset_tested", {}).get(role)
