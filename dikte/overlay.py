@@ -3,12 +3,13 @@
 import math
 import os
 import sys
+import time
 
 from PyQt6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QPoint, QPointF, QRect,
                           QRectF, Qt, QTimer, QVariantAnimation, pyqtSignal)
 from PyQt6.QtGui import (QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QPainter,
-                         QPainterPath, QPen)
-from PyQt6.QtWidgets import QApplication, QLabel, QToolTip, QWidget
+                         QPainterPath, QPen, QPixmap)
+from PyQt6.QtWidgets import QApplication, QLabel, QStyle, QToolTip, QWidget
 
 from . import mac_window
 from . import profiles
@@ -25,7 +26,7 @@ BUSY_WIDTH = 560   # for a progress line that names two picks and a language
 MARGIN = 28
 LEAST_MARGIN = 8   # on a screen too narrow for the lengths and the whole of it
 GAP = 10        # between two indicators sharing a corner
-FOLLOW_EVERY = 8   # ticks between two looks for the pointer: about four a second
+FOLLOW_EVERY = 8   # 33 ms maintenance intervals between pointer checks
 # How long a recording may go without its first block of sound before the
 # indicator says the microphone is still opening. See Overlay.opening.
 OPENING_AFTER_MS = 250
@@ -69,6 +70,18 @@ FADED = 0.45         # what is left of the lengths on it until then
 STATE_ROLES = {"recording": "rec", "asking": "ask", "meeting": "rec", "busy": "accent",
                "done": "ok", "warning": "warn", "error": "err"}
 LIVE = ("recording", "asking", "meeting")
+
+
+def reduce_motion():
+    if sys.platform == "darwin":
+        return mac_window.reduce_motion()
+    hints = QGuiApplication.styleHints()
+    accessibility = getattr(hints, "accessibility", None)
+    if accessibility is not None:
+        motion = getattr(accessibility(), "motionPreference", None)
+        if motion is not None:
+            return motion() == Qt.MotionPreference.ReducedMotion
+    return QApplication.style().styleHint(QStyle.StyleHint.SH_Widget_Animation_Duration) == 0
 
 
 def can_offer_lengths():
@@ -196,7 +209,7 @@ class Overlay(QWidget):
         self.screen_name = screen_name
         # Whether it goes on following the pointer once it is up, rather than
         # settling on the screen it appeared on.
-        self.follow_pointer = follow_pointer
+        self._follow_pointer = follow_pointer
         self.below = below
         # A job that can run for ten minutes should not have to be watched for
         # ten minutes. Clicking such an indicator puts the progress away; the
@@ -226,9 +239,15 @@ class Overlay(QWidget):
         self.levels2 = [0.0] * BARS   # the other side, while a meeting records
         self.seconds = 0.0
         self._phase = 0.0
+        self._last_tick = time.monotonic()
+        self._wave_time = 0.0
+        self._wave_offset = 0.0
+        self._wave_history = []
+        self._wave_history2 = []
+        self._job_time = 0.0
         self._concealed = True
         self._shown_on = ""   # the screen it was last put on, by name
-        self._looks = 0       # ticks since the pointer was last looked for
+        self._looks = 0       # maintenance intervals since the last pointer check
         # Which length is marked beside the ribbon, "" while that is not known
         # yet, or None while none are offered. See offer_lengths.
         self.length = None
@@ -266,8 +285,8 @@ class Overlay(QWidget):
         # never reaches the window below. The flag is the one that tells the
         # display server the window has no input region at all. It is read when
         # the window is created; a change of it later goes through
-        # _set_clickable and _take_clicks. Concealed indicators are unmapped
-        # in _conceal so they cannot intercept clicks.
+        # _set_clickable and _take_clicks. A fading indicator gives up its
+        # input region before it is unmapped.
         if dismissable:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:
@@ -301,23 +320,54 @@ class Overlay(QWidget):
         self._drawing_in.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._drawing_in.valueChanged.connect(lambda _across: self.update())
         self._drawing_in.finished.connect(self._drawn_in)
+        self._finishing_width = False
+        self.presence = 0.0
+        self._reduced_motion = False
+        self._last_picture = None
+        self._presence_anim = QVariantAnimation(self)
+        self._presence_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._presence_anim.valueChanged.connect(self._presence_changed)
+        self._presence_anim.finished.connect(self._presence_finished)
+        self._old_picture = None
+        self._state_anim = QVariantAnimation(self)
+        self._state_anim.setStartValue(0.0)
+        self._state_anim.setEndValue(1.0)
+        self._state_anim.setDuration(140)
+        self._state_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._state_anim.valueChanged.connect(lambda _value: self.update())
+        self._state_anim.finished.connect(self._state_finished)
 
     # ---- public API --------------------------------------------------
+
+    @property
+    def follow_pointer(self):
+        return self._follow_pointer
+
+    @follow_pointer.setter
+    def follow_pointer(self, value):
+        self._follow_pointer = value
+        self._schedule_ticks()
 
     def show_recording(self, asking=False):
         """The same ribbon either way, in a different colour when what is being
         recorded is a command for Claude rather than something to paste."""
+        self._remember_picture()
         self.state = "asking" if asking else "recording"
         self.message = ""
         self.note = ""
         self.seconds = 0.0
         self.levels = [0.0] * BARS
+        self._wave_time = 0.0
+        self._wave_offset = 0.0
+        self._wave_history = []
+        self._wave_history2 = []
         self.paused = False
         self.heard = False
         self.opening = False
         self.muted = False   # a new run starts visible, whatever the last one did
         self._hide_timer.stop()
         self._appear()
+        self._transition()
         self._opening_timer.start()
 
     def offer_lengths(self, length, tidied=True, formality=""):
@@ -368,11 +418,16 @@ class Overlay(QWidget):
 
     def show_meeting(self):
         """Both channels at once: your voice up, the other side down."""
+        self._remember_picture()
         self.state = "meeting"
         self.message = ""
         self.seconds = 0.0
         self.levels = [0.0] * BARS
         self.levels2 = [0.0] * BARS
+        self._wave_time = 0.0
+        self._wave_offset = 0.0
+        self._wave_history = []
+        self._wave_history2 = []
         self.paused = False
         # Its levels come through push_levels, and it runs for an hour: one
         # second at the start of it is not what gets lost.
@@ -381,6 +436,7 @@ class Overlay(QWidget):
         self._opening_timer.stop()
         self._hide_timer.stop()
         self._appear()
+        self._transition()
 
     def show_busy(self, message):
         # Muted: the stages keep arriving and are simply not drawn. The state is
@@ -388,10 +444,12 @@ class Overlay(QWidget):
         if self.muted:
             self.message = message
             return
+        self._remember_picture()
         self.state = "busy"
         self.message = message
         self._hide_timer.stop()
         self._appear()
+        self._transition()
 
     def show_done(self, message="", msec=2000):
         self._finish("done", message, msec)
@@ -407,16 +465,26 @@ class Overlay(QWidget):
         """An outcome always shows, even one that was told to be quiet: waving
         the progress away asks not to be watched, not to be kept in the dark."""
         self.muted = False
+        self._remember_picture()
         self.state = state
         self.message = message
         self._appear()
+        self._transition()
         self._hide_timer.start(msec)
 
-    def dismiss(self):
+    def dismiss(self, immediate=False):
         self._hide_timer.stop()
-        self._conceal()
+        self._conceal(immediate)
+        if immediate:
+            self._presence_anim.stop()
+            self.presence = 0.0
+            self._last_picture = None
+            self.hide()
 
     def mousePressEvent(self, event):
+        if self._concealed:
+            event.ignore()
+            return
         # Only a job in progress can be waved away. A recording is short and
         # ending it by accident would cost the words; an outcome goes on its own.
         if self.dismissable and self.state == "busy":
@@ -436,7 +504,7 @@ class Overlay(QWidget):
             # it has no word of its own on the bar. Only on the word itself,
             # as a click beside it picks and must not take away.
             box = next(box for name, _word, box in self._formality_boxes() if name == key)
-            if not box.left() <= x < box.right():
+            if not box.left() <= x - self._paint_offset() < box.right():
                 return
             self.formality, self._cleared = "", key
             picked, value = self.formality_picked, ""
@@ -474,6 +542,7 @@ class Overlay(QWidget):
             if box is None:
                 self._hide_tip()
             else:
+                box = box.translated(self._paint_offset(), 0)
                 self._show_tip(self._tip_for(key, box.left() <= event.pos().x() < box.right()),
                                box)
             return True
@@ -526,11 +595,19 @@ class Overlay(QWidget):
             self.heard = True
             self._opening_timer.stop()
             self._set_opening(False)
-        self.levels = self.levels[1:] + [level]
+        self._shift_levels(level)
 
     def push_levels(self, mine, theirs):
+        self._shift_levels(mine, theirs)
+
+    def _shift_levels(self, mine, theirs=None):
+        # Keep the dropped samples until the painted ribbon catches up.
+        self._wave_history = (self._wave_history + self.levels[:1])[-4:]
         self.levels = self.levels[1:] + [mine]
-        self.levels2 = self.levels2[1:] + [theirs]
+        if theirs is not None:
+            self._wave_history2 = (self._wave_history2 + self.levels2[:1])[-4:]
+            self.levels2 = self.levels2[1:] + [theirs]
+        self._wave_offset = min(4.0, self._wave_offset + 1.0)
 
     def set_seconds(self, seconds):
         self.seconds = seconds
@@ -543,8 +620,13 @@ class Overlay(QWidget):
         the sound would leave all three saying the words are still going in, so
         it is the ribbon that has to say otherwise.
         """
+        if self.paused == bool(paused):
+            return
+        self._remember_picture()
         self.paused = bool(paused)
         self._say_state()
+        self._transition()
+        self._schedule_ticks()
         self.update()
 
     # ---- internals -----------------------------------------------------
@@ -671,16 +753,24 @@ class Overlay(QWidget):
         self._take_clicks(False)
         if sys.platform == "darwin":
             mac_window.keep_on_screen(self)
+        if self._reduced_motion:
+            self._drawn_in()
+            return
         self._drawing_in.setStartValue(float(self.width()))
         self._drawing_in.setEndValue(float(self._wanted))
         self._drawing_in.start()
 
     def _drawn_in(self):
+        self._finishing_width = True
         self._resize_to_content()
         self._reposition()
+        self._finishing_width = False
         self.update()
 
     def _appear(self):
+        was_concealed = self._concealed
+        if was_concealed:
+            self._reduced_motion = reduce_motion()
         if self.state != "busy":
             self._next_line = ""
         self._say_state()
@@ -697,6 +787,8 @@ class Overlay(QWidget):
             # area as the window is now, and a hidden one still has the size
             # it was hidden with.
             self._take_clicks(True)
+        elif self.dismissable and not self._takes_clicks:
+            self._take_clicks(True)
         if sys.platform == "darwin":
             # After show(), because the window it works on does not exist until
             # then, and every time, because a window Qt rebuilt has the setting
@@ -705,22 +797,87 @@ class Overlay(QWidget):
         if self._concealed or rebuilt:
             self.raise_()
             self._concealed = False
-        if not self._anim.isActive():
-            self._anim.start()
+        if was_concealed:
+            self._last_picture = None
+            self._animate_presence(1.0)
+        self._schedule_ticks()
 
-    def _conceal(self):
-        """Unmap the window so bare X11 desktops do not show a black rectangle."""
+    def _presence_changed(self, value):
+        self.presence = float(value)
+        self.update()
+
+    def _remember_picture(self):
+        if self._concealed or self._reduced_motion:
+            self._old_picture = None
+            return
+        presence, self.presence = self.presence, 1.0
+        self._old_picture = self.grab()
+        self.presence = presence
+
+    def _transition(self):
+        self._state_anim.stop()
+        if not self._reduced_motion and (self._old_picture is not None or self.state == "done"):
+            self._state_anim.setDuration(180 if self.state == "done" else 140)
+            self._state_anim.start()
+
+    def _state_finished(self):
+        self._old_picture = None
+        self.update()
+
+    def _presence_finished(self):
+        if self._concealed:
+            self.hide()
+            self._last_picture = None
+
+    def _animate_presence(self, target):
+        self._presence_anim.stop()
+        if self._reduced_motion or QGuiApplication.platformName() == "xcb":
+            self._presence_changed(target)
+            if target == 0:
+                self._presence_finished()
+            return
+        start = self.presence
+        self._presence_anim.blockSignals(True)
+        self._presence_anim.setDuration(160 if target else 120)
+        self._presence_anim.setStartValue(start)
+        self._presence_anim.setEndValue(target)
+        self._presence_anim.blockSignals(False)
+        self._presence_anim.start()
+
+    def _conceal(self, immediate=False):
+        """Give up clicks at once and unmap, immediately on bare X11."""
+        if self._concealed:
+            return
+        fade = not immediate and not self._reduced_motion and QGuiApplication.platformName() != "xcb"
+        if fade:
+            # Capture at full opacity so the exit can continue an entrance.
+            presence, self.presence = self.presence, 1.0
+            self._last_picture = self.grab()
+            self.presence = presence
         self._anim.stop()
+        self._hide_timer.stop()
+        self._opening_timer.stop()
         self._letting_go.stop()
         self._drawing_in.stop()
+        self._state_anim.stop()
+        self._old_picture = None
         self._hover("")   # a window hidden under the pointer is not always told it left
         self._hide_tip()
+        if self._tip is not None:
+            self._tip._timer.stop()
         self._next_line = ""
         self.state = "hidden"
         self._concealed = True
-        self.hide()
+        self._take_clicks(False)
+        if fade:
+            self._animate_presence(0.0)
+        else:
+            self._presence_anim.stop()
+            self.presence = 0.0
+            self.hide()
 
     def _resize_to_content(self):
+        before = self._across()
         height = HEIGHT
         if self.state in LIVE:
             # A meeting runs long enough to need an hours field.
@@ -756,6 +913,11 @@ class Overlay(QWidget):
         self._wanted = width
         if self._shrinking:
             self._drawing_in.setEndValue(float(width))
+        elif (not self._concealed and not self._reduced_motion and not self._finishing_width
+              and not self._letting_go.isActive() and width != before):
+            self._drawing_in.setStartValue(float(before))
+            self._drawing_in.setEndValue(float(width))
+            self._drawing_in.start()
         if self._shrinking or self._letting_go.isActive():
             width = max(width, self.width())
         self.resize(width, height)
@@ -766,8 +928,11 @@ class Overlay(QWidget):
 
     def _across(self):
         """How wide the bar is painted: as wide as its window, except while it
-        draws in after a recording."""
+        changes width."""
         return self._drawing_in.currentValue() if self._shrinking else self.width()
+
+    def _paint_offset(self):
+        return self.width() - self._across() if "right" in self.corner else 0
 
     def _opening_line(self):
         """What is waited for, beside the turning spinner. The lengths leave it
@@ -868,7 +1033,8 @@ class Overlay(QWidget):
         last reach past their boxes, the last one to the end of the bar: a
         pointer overshoots, and a click there has nothing else it could mean.
         The gap between the two groups goes half to each."""
-        if not self.choosing or not self._ribbon_width() <= x < self.width():
+        x -= self._paint_offset()
+        if not self.choosing or not self._ribbon_width() <= x < self._across():
             return ""
         lengths, formality = self._length_boxes(), self._formality_boxes()
         boxes = lengths
@@ -889,7 +1055,7 @@ class Overlay(QWidget):
         where the ribbon it stacks on was put a minute ago, and the pair would
         end up a monitor apart with this one raised over nothing.
         """
-        if self.below is not None and self.below.showing:
+        if self.below is not None and self.below.isVisible():
             under = next((item for item in QApplication.screens()
                           if item.name() == self.below._shown_on), None)
             if under is not None:
@@ -900,21 +1066,19 @@ class Overlay(QWidget):
         )
         return named or active_screen()
 
-    def _wandered_off(self):
+    def _wandered_off(self, steps=1):
         """Whether the pointer has left the screen the indicator is on.
 
-        Only asked while it is following, and only every few ticks: the answer
-        costs a word with the compositor, and a hand moving a mouse across a
-        desk is slow next to a 33 ms ribbon. Every tick for one that stacks on
-        another, where the answer is free and waiting a third of a second for
-        it would leave the pair split over two monitors for that long.
+        The compositor is asked about four times a second. A stacked indicator
+        checks its neighbour at each 33 ms maintenance interval instead.
         """
         if not self.follow_pointer or self.screen_name:
             return False
-        if self.below is None or not self.below.showing:
-            self._looks = (self._looks + 1) % FOLLOW_EVERY
-            if self._looks:
+        if self.below is None or not self.below.isVisible():
+            self._looks += steps
+            if self._looks < FOLLOW_EVERY:
                 return False
+            self._looks %= FOLLOW_EVERY
         return self._screen().name() != self._shown_on
 
     def _reposition(self):
@@ -929,13 +1093,16 @@ class Overlay(QWidget):
                             <= area.width() - 2 * LEAST_MARGIN)
             self._wanted = self._bare + self._formality_width()
             self._margin = max(LEAST_MARGIN, min(MARGIN, (area.width() - self._wanted) // 2))
-            self.resize(min(self._wanted, max(MIN_WIDTH, area.width() - 2 * self._margin)),
-                        self.height())
+            wanted = min(self._wanted, max(MIN_WIDTH, area.width() - 2 * self._margin))
+            if self._shrinking:
+                self._drawing_in.setEndValue(float(wanted))
+                wanted = max(wanted, self.width())
+            self.resize(wanted, self.height())
         elif not self._shrinking and not self._letting_go.isActive():
             self._margin = MARGIN
         left = "left" in self.corner
         top = "top" in self.corner
-        self._stacked = self.below is not None and self.below.showing
+        self._stacked = self.below is not None and self.below.isVisible()
         # Stack away from the edge the corner sits on, so the pair grows into the
         # screen rather than off it.
         step = (self.below.height() + GAP) if self._stacked else 0
@@ -946,21 +1113,69 @@ class Overlay(QWidget):
         self.move(int(x), int(y))
 
     def _tick(self):
-        self._phase += 0.12
+        now = time.monotonic()
+        elapsed = max(0.0, now - self._last_tick)
+        self._last_tick = now
+        self._phase += 0.12 * elapsed / 0.033
         # The one underneath can come and go while this one is up; drop back to
         # the corner when it does rather than leaving a gap where it was. And
         # the screen under the pointer can change while it is up too.
-        moved = self.below is not None and self.below.showing != self._stacked
-        if moved or self._wandered_off():
-            self._reposition()
-        if self.choosing and self._outgrew_clicks():
-            self._take_clicks(True)
+        self._job_time += elapsed
+        if self._job_time >= 0.033:
+            steps = int(self._job_time / 0.033)
+            self._job_time -= steps * 0.033
+            moved = self.below is not None and self.below.isVisible() != self._stacked
+            if moved or self._wandered_off(steps):
+                self._reposition()
+            if self.choosing and self._outgrew_clicks():
+                self._take_clicks(True)
         if self.state in LIVE and not self.paused:
             # keep the ribbon moving even through a pause in speech
-            self.levels = self.levels[1:] + [self.levels[-1] * 0.72]
-            if self.state == "meeting":
-                self.levels2 = self.levels2[1:] + [self.levels2[-1] * 0.72]
-        self.update()
+            self._wave_offset = max(0.0, self._wave_offset - elapsed * (1 / 0.033 + 1 / 0.064))
+            self._wave_time += elapsed
+            steps = int(self._wave_time / 0.033)
+            self._wave_time -= steps * 0.033
+            for _ in range(min(steps, BARS)):
+                self._shift_levels(self.levels[-1] * 0.72,
+                                   self.levels2[-1] * 0.72 if self.state == "meeting" else None)
+            if steps > BARS:
+                decay = 0.72 ** (steps - BARS)
+                self.levels = [level * decay for level in self.levels]
+                if self.state == "meeting":
+                    self.levels2 = [level * decay for level in self.levels2]
+            if steps > 4:
+                self._wave_history = []
+                self._wave_history2 = []
+                self._wave_offset = 0.0
+        if self.state == "busy" or (self.state in LIVE and not self.paused):
+            self.update()
+
+    def _schedule_ticks(self):
+        if self._concealed:
+            self._anim.stop()
+            return
+        moving = self.state in LIVE and not self.paused
+        if (not moving and self.state != "busy" and not self.choosing
+                and not self.follow_pointer and self.below is None):
+            self._anim.stop()
+            return
+        self._anim.setInterval(33 if self._reduced_motion or not moving else 16)
+        self._last_tick = time.monotonic()
+        self._anim.start()
+
+    def _smooth_levels(self, levels):
+        if self._reduced_motion:
+            return levels
+        history = self._wave_history2 if levels is self.levels2 else self._wave_history
+        samples = history + levels
+        result = []
+        for i in range(BARS):
+            position = len(history) + i - min(self._wave_offset, len(history))
+            index = int(position)
+            fraction = position - index
+            a, b = samples[index], samples[min(index + 1, len(samples) - 1)]
+            result.append(a + (b - a) * fraction)
+        return result
 
     def _label_font(self):
         font = QFont(self.font())
@@ -1007,14 +1222,64 @@ class Overlay(QWidget):
         self.update()
 
     def paintEvent(self, _event):
-        if self.state == "hidden":
+        if self.state == "hidden" and self._last_picture is None:
             return  # translucent window, nothing drawn means nothing shown
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        transitioning = self._state_anim.state() != QAbstractAnimation.State.Stopped
+        if self.state != "hidden" and self.presence == 1.0 and not transitioning:
+            self._paint_picture(painter)
+            return
+        if self.state == "hidden":
+            picture = self._last_picture
+        else:
+            ratio = self.devicePixelRatioF()
+            picture = QPixmap(self.size() * ratio)
+            picture.setDevicePixelRatio(ratio)
+            picture.fill(Qt.GlobalColor.transparent)
+            layer = QPainter(picture)
+            layer.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self._paint_picture(layer)
+            layer.end()
+            if self._old_picture is not None and transitioning:
+                progress = min(1.0, self._state_anim.currentTime() / 140)
+                eased = self._state_anim.easingCurve().valueForProgress(progress)
+                blended = QPixmap(picture.size())
+                blended.setDevicePixelRatio(ratio)
+                blended.fill(Qt.GlobalColor.transparent)
+                layer = QPainter(blended)
+                if self._shrinking:
+                    across = self._across()
+                    clip = QPainterPath()
+                    clip.addRoundedRect(QRectF(self._paint_offset() + 0.5, 0.5, across - 1,
+                                              self.height() - 1), 12, 12)
+                    layer.setClipPath(clip)
+                layer.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+                layer.setOpacity(1.0 - eased)
+                offset = self.width() - self._old_picture.width() / self._old_picture.devicePixelRatioF()
+                layer.drawPixmap(int(offset) if "right" in self.corner else 0, 0, self._old_picture)
+                weight = QPainter(picture)
+                weight.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+                weight.fillRect(QRectF(0, 0, self.width(), self.height()),
+                                QColor(0, 0, 0, round(eased * 255)))
+                weight.end()
+                layer.setOpacity(1.0)
+                layer.drawPixmap(0, 0, picture)
+                layer.end()
+                picture = blended
+        painter.setOpacity(self.presence)
+        scale = 0.96 + 0.04 * self.presence
+        x = self.width() if "right" in self.corner else 0
+        y = self.height() if "bottom" in self.corner else 0
+        painter.translate(x, y)
+        painter.scale(scale, scale)
+        painter.translate(-x, -y)
+        painter.drawPixmap(0, 0, picture)
+
+    def _paint_picture(self, painter):
         across = self._across()
-        if "right" in self.corner:
-            painter.translate(self.width() - across, 0)   # drawing in to its corner
+        painter.translate(self._paint_offset(), 0)
         rect = QRectF(0.5, 0.5, across - 1, self.height() - 1)
 
         path = QPainterPath()
@@ -1022,6 +1287,7 @@ class Overlay(QWidget):
         painter.fillPath(path, self.colors["base"])
         painter.setPen(QPen(self.colors["border"], 1))
         painter.drawPath(path)
+        painter.setClipPath(path)
 
         accent = self.colors[STATE_ROLES.get(self.state, "muted")]
         if self._held:
@@ -1043,7 +1309,6 @@ class Overlay(QWidget):
             faded = self._fading()
             if faded:
                 painter.save()
-                painter.setClipPath(path)
                 painter.setOpacity(faded)
                 self._draw_choices(painter)
                 painter.restore()
@@ -1094,9 +1359,14 @@ class Overlay(QWidget):
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
-            painter.drawPolyline(
-                QPointF(cx - 7, cy), QPointF(cx - 2, cy + 5.5), QPointF(cx + 7.5, cy - 6)
-            )
+            start, middle, end = (QPointF(cx - 7, cy), QPointF(cx - 2, cy + 5.5),
+                                  QPointF(cx + 7.5, cy - 6))
+            progress = (self._state_anim.currentTime() / 180
+                        if self._state_anim.state() != QAbstractAnimation.State.Stopped else 1)
+            if progress < 0.4:
+                painter.drawLine(start, start + (middle - start) * (progress / 0.4))
+            else:
+                painter.drawPolyline(start, middle, middle + (end - middle) * ((progress - 0.4) / 0.6))
         else:
             # A warning or an error: the app's own glyph in a tinted circle,
             # the badge the same notice wears inside the windows.
@@ -1153,7 +1423,7 @@ class Overlay(QWidget):
         left, bar_w, step, count = self._bars()
         mid = HEIGHT / 2
         painter.setPen(Qt.PenStyle.NoPen)
-        for i, level in enumerate(self.levels[-count:]):
+        for i, level in enumerate(self._smooth_levels(self.levels)[-count:]):
             shaped = min(1.0, level ** 0.55)
             h = 3.0 + shaped * 26.0
             painter.setBrush(self._bar_colour(shaped, accent))
@@ -1170,7 +1440,8 @@ class Overlay(QWidget):
         left, bar_w, step, _count = self._bars()
         mid = HEIGHT / 2
         painter.setPen(Qt.PenStyle.NoPen)
-        for i, (mine, theirs) in enumerate(zip(self.levels, self.levels2)):
+        for i, (mine, theirs) in enumerate(zip(self._smooth_levels(self.levels),
+                                               self._smooth_levels(self.levels2))):
             x = left + i * step
             for level, accent, up in ((mine, self.colors["rec"], True), (theirs, self.colors["them"], False)):
                 shaped = min(1.0, level ** 0.55)

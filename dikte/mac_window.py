@@ -124,6 +124,17 @@ def frontmost_pid():
         return None
 
 
+def reduce_motion():
+    """Whether the user has asked AppKit to reduce motion."""
+    try:
+        api = _appkit()
+        workspace = api.shared(b"NSWorkspace", b"sharedWorkspace")
+        return bool(api.ask_bool(
+            workspace, api.selector(b"accessibilityDisplayShouldReduceMotion")))
+    except Exception:
+        return False
+
+
 def activate(pid):
     """Put the application with that process id back in front.
 

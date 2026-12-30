@@ -410,6 +410,10 @@ class MuteWhileRecording(ADictationRecording, unittest.TestCase):
         self.start()
         self.target.evdev = mock.Mock()
         self.target.pipeline = mock.Mock()
+        def while_waiting(*_args, **_kwargs):
+            self.target.overlay.dismiss.assert_called_once_with(immediate=True)
+            self.target.ask_overlay.dismiss.assert_called_once_with(immediate=True)
+        self.target.output_mute.wait.side_effect = while_waiting
         with mock.patch.object(app.ggml, "stop_all"):
             self.target.shutdown()
         self.target.output_mute.restore.assert_called_once()
