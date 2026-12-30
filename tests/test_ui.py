@@ -8,6 +8,7 @@ next time anybody presses Save. That is the failure this catches.
 
 import json
 import os
+import pathlib
 import sys
 import time
 import unittest
@@ -39,7 +40,7 @@ from dikte import theme
 from dikte import update
 from dikte import widgets
 from dikte.i18n import t
-from tests.support import DikteTest, only_these_tools
+from tests.support import DikteTest, fake_urlopen, http_error, multipart_fields, only_these_tools
 
 # The harness below replaces this method on the class so that opening a window
 # in a test never calls anybody; taken here, before any test runs, so the two
@@ -1217,6 +1218,86 @@ class Settings(DikteTest):
         offered = [window.cleanup_provider.itemData(i)
                    for i in range(window.cleanup_provider.count())]
         self.assertEqual(sorted(offered), sorted(cleanup.PROVIDERS))
+
+    def test_speech_sends_only_the_sample_to_the_edited_address(self):
+        conf = self.config(transcribe_provider="custom", custom_api_key="old-key",
+                           custom_base_url="https://old.invalid/v1")
+        window = self.window(conf)
+        rows = window._preset_widgets["transcribe"]
+        rows["key"].clear()
+        rows["url"].setText("https://new.invalid/v1")
+        window.transcribe_model.setCurrentText("new-model")
+        button, answer = window._testers["speech"]
+        with mock.patch.object(window, "_confirm", return_value=True), \
+                mock.patch.object(settings_ui.threading, "Thread") as thread, \
+                fake_urlopen({"text": "Hello, WORLD!"}) as calls:
+            button.click()
+            self.assertFalse(button.isEnabled())
+            thread.call_args.kwargs["target"]()
+        request, = calls
+        self.assertEqual(request.full_url, "https://new.invalid/v1/audio/transcriptions")
+        self.assertFalse(request.has_header("Authorization"))
+        self.assertEqual(multipart_fields(request)["model"], "new-model")
+        self.assertEqual(multipart_fields(request)["language"], "en")
+        sample = pathlib.Path(settings_ui.__file__).with_name("speech-test.wav").read_bytes()
+        self.assertTrue(sample.startswith(b"RIFF"))
+        self.assertIn(sample, request.data)
+        self.assertTrue(button.isEnabled())
+        self.assertTrue(answer.text().startswith("✓ "), answer.text())
+        self.assertRegex(answer.text(), r"\d+ ms")
+        self.assertEqual(conf["custom_base_url"], "https://old.invalid/v1")
+        self.assertEqual(conf["custom_api_key"], "old-key")
+        rows["url"].clear()
+        self.assertEqual(answer.text(), "")
+
+    def test_speech_needs_confirmation_and_ignores_a_late_answer(self):
+        window = self.window(self.config(transcribe_provider="local"))
+        self.assertFalse(window.stt_form.isRowVisible(window.speech_test_row))
+        window._select_data(window.transcribe_provider, "openai")
+        self.assertTrue(window.stt_form.isRowVisible(window.speech_test_row))
+        window.openai_key.setText("typed-key")
+        button, answer = window._testers["speech"]
+        with mock.patch.object(window, "_confirm", side_effect=[False, True]) as confirm, \
+                mock.patch.object(settings_ui.threading, "Thread") as thread, \
+                fake_urlopen({"text": "Hello world."}) as calls:
+            button.click()
+            thread.assert_not_called()
+            self.assertIn("OpenAI", confirm.call_args.args[0])
+            button.click()
+            window.transcribe_model.setCurrentText("different-model")
+            thread.call_args.kwargs["target"]()
+        request, = calls
+        self.assertEqual(request.get_header("Authorization"), "Bearer typed-key")
+        self.assertNotEqual(multipart_fields(request)["model"], "different-model")
+        self.assertEqual(answer.text(), "")
+        self.assertTrue(button.isEnabled())
+
+    def test_speech_uses_the_selected_gateway_and_its_key(self):
+        window = self.window(self.config(transcribe_provider="requesty"))
+        rows = window._preset_widgets["transcribe"]
+        window._select_data(rows["preset"], "groq")
+        rows["key"].setText("gateway-key")
+        window.transcribe_model.setCurrentText("gateway-model")
+        with mock.patch.object(window, "_confirm", return_value=True), \
+                mock.patch.object(settings_ui.threading, "Thread") as thread, \
+                fake_urlopen({"text": "Hello world"}) as calls:
+            window._test_speech()
+            thread.call_args.kwargs["target"]()
+        request, = calls
+        self.assertEqual(request.full_url, cfg.PRESETS["groq"].base_url + "/audio/transcriptions")
+        self.assertEqual(request.get_header("Authorization"), "Bearer gateway-key")
+        self.assertEqual(multipart_fields(request)["model"], "gateway-model")
+
+    def test_speech_distinguishes_a_missing_endpoint_from_a_wrong_transcript(self):
+        target = self.config(transcribe_provider="openai", openai_api_key="key").transcribe_target()
+        with fake_urlopen(http_error(404), {"text": "unrelated words"}):
+            with self.assertRaisesRegex(settings_ui.api.ApiError, "404"):
+                settings_ui.speech_check(target)
+            with self.assertRaisesRegex(settings_ui.api.ApiError, "Hello world"):
+                settings_ui.speech_check(target)
+        invalid = target._replace(provider="custom", base_url="http://[")
+        with self.assertRaisesRegex(settings_ui.api.ApiError, "API"):
+            settings_ui.speech_check(invalid)
 
     def test_the_answer_to_a_test_lands_under_the_key_it_was_asked_about(self):
         """One signal serves all three buttons, so it carries which one asked."""

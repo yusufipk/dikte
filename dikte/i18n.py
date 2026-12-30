@@ -426,6 +426,17 @@ TR = {
     "Pick a model from the list": "Listeden bir model seçin",
     "Choose a {service} model in Settings.": "Ayarlar'da bir {service} modeli seçin.",
     "Test": "Test et",
+    "Test speech": "Ses testi",
+    "Send a short synthetic “Hello world” clip to {service}? The provider may charge for this test.":
+        "{service} servisine kısa bir yapay “Hello world” ses örneği gönderilsin mi? "
+        "Sağlayıcı bu test için ücret alabilir.",
+    "Could not read the speech test sample.": "Test için gereken ses örneği okunamadı.",
+    "Check the server address and API key.": "Sunucu adresini ve API anahtarını kontrol edin.",
+    "Speech request failed (HTTP 404). Check the server address and model.":
+        "Ses isteği başarısız oldu (HTTP 404). Sunucu adresini ve modeli kontrol edin.",
+    "The transcript did not match “Hello world”.":
+        "Çözümlenen metin “Hello world” ile eşleşmedi.",
+    "“Hello world” recognized in {ms} ms.": "“Hello world” {ms} ms içinde tanındı.",
     "Trying…": "Deneniyor…",
     "Runs on OpenRouter.": "OpenRouter üzerinde çalışır.",
     "Runs on your custom server.": "Özel sunucunda çalışır.",
