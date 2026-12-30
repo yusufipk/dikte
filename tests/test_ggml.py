@@ -15,6 +15,7 @@ import pathlib
 import shutil
 import signal
 import socket
+import struct
 import sys
 import tarfile
 import textwrap
@@ -1265,6 +1266,15 @@ STAND_IN = textwrap.dedent("""
     healthy_after = float(opt("--healthy-after", "0"))
 
     class Handler(http.server.BaseHTTPRequestHandler):
+        def handle(self):
+            try:
+                super().handle()
+            except ConnectionResetError:
+                # A TCP readiness probe can reset before sending a request.
+                # Keep reporting errors once an HTTP request line arrived.
+                if hasattr(self, "raw_requestline"):
+                    raise
+
         def do_GET(self):
             ok = time.monotonic() - started >= healthy_after
             self.send_response(200 if ok else 503)
@@ -1568,6 +1578,13 @@ class Servers(ServerCase):
     def test_the_last_thing_it_printed_is_available(self):
         server = self.server()
         server.serve()
+        port = server.state()["port"]
+        # Reproduce a readiness probe that resets before sending a request.
+        with socket.create_connection((ggml.HOST, port), timeout=2) as probe:
+            fmt = "HH" if sys.platform == "win32" else "ii"
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack(fmt, 1, 0))
+        # The stand-in handles one connection at a time. Wait for it to move on.
+        self.assertTrue(ggml._healthy(port, "/health"))
         self.assertIn("listening", server.error())
 
     def test_asking_what_is_running_does_not_wait_for_a_start(self):
