@@ -506,6 +506,11 @@ DEFAULTS = {
     # Empty keeps the platform default. A user can choose an ASCII-only folder
     # when whisper.cpp cannot open a model below a non-ASCII Windows profile.
     "local_models_dir": "",
+    # The words on the indicator while they are being said, from the main model
+    # itself: only worth it on a graphics card, see draft.LiveText.
+    "local_live_preview": False,
+    "local_draft_preview": False,
+    "local_draft_model": "ggml-base-q5_1.bin",
 
     "cleanup_enabled": True,
     "cleanup_provider": "openrouter",  # a name in cleanup.PROVIDERS
@@ -934,6 +939,26 @@ class Config:
                     and self["local_llm_model"]
                     and ggml.have_model(ggml.llm_model_path(self["local_llm_model"])))
 
+    def local_live_ready(self):
+        """Whether the main model can also write the words out as they are said."""
+        return bool(self["local_live_preview"]
+                    and self["transcribe_provider"] == "local"
+                    and self["local_gpu"] and self["local_device"] != "cpu"
+                    and ggml.program_path(ggml.WHISPER, self["local_binary"])
+                    and self["local_model"]
+                    and ggml.have_model(ggml.whisper_model_path(self["local_model"])))
+
+    def local_draft_ready(self):
+        draft_model = self["local_draft_model"]
+        return bool(
+            self["local_draft_preview"]
+            and self["transcribe_provider"] == "local"
+            and draft_model
+            and draft_model != self["local_model"]
+            and ggml.program_path(ggml.WHISPER, self["local_binary"])
+            and ggml.have_model(ggml.whisper_model_path(draft_model))
+        )
+
     def apply_local(self):
         """Hand the local settings to the servers, restarting what they change."""
         if ggml.set_models_dir(self["local_models_dir"]):
@@ -941,6 +966,7 @@ class Config:
             # read from, so a server holding one from the old folder is
             # stopped here; the next use starts it from the new one.
             ggml.whisper.stop()
+            ggml.whisper_draft.stop()
             ggml.llm.stop()
         device = self["local_device"]
         if device == "auto" and not self["local_gpu"]:
@@ -955,6 +981,11 @@ class Config:
             device=device,
             binary=self["local_binary"],
         )
+        ggml.whisper_draft.configure(
+            model=self["local_draft_model"],
+            threads=threads,
+            binary=self["local_binary"],
+        )
         ggml.llm.configure(
             model=self["local_llm_model"],
             threads=int(self["local_llm_threads"]),
@@ -963,6 +994,7 @@ class Config:
             context=int(self["local_llm_context"]),
         )
         ggml.whisper.set_idle(self.idle_seconds())
+        ggml.whisper_draft.set_idle(self.idle_seconds())
         ggml.llm.set_idle(self.idle_seconds())
 
     def idle_seconds(self):

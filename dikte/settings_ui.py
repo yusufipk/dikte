@@ -2504,6 +2504,12 @@ class SettingsWindow(QDialog):
             t("A large model takes a second or two to load. Loading it up front "
               "spends that once instead of on the first dictation, at the cost of "
               "the memory it sits in."))
+        self.local_live_preview = QCheckBox(t("Show the words while they are being said"))
+        self.local_live_preview.setToolTip(
+            t("The speech model reads the recording again about once a second and "
+              "writes it under the waveform. What is pasted is still read once more "
+              "at the end. Needs a graphics card, which works for as long as you "
+              "are recording."))
         self.local_threads = QSpinBox()
         self._local_threads_changed = False
         self.local_threads.setRange(0, hardware.cpu_threads())
@@ -2530,6 +2536,7 @@ class SettingsWindow(QDialog):
         stt.subforms.append(options_form)
         options_form.addRow(t("Processing device"), self.local_device)
         options_form.addRow("", self.local_preload)
+        options_form.addRow("", self.local_live_preview)
         # The same disclosure as every other Advanced, holding the threads.
         self.local_advanced, _threads_form = self._advanced(
             stt, options_form, (t("CPU threads"), self.local_threads))
@@ -3938,6 +3945,7 @@ class SettingsWindow(QDialog):
         self._processing_device_changed()
         self.local_models_dir.setText(conf["local_models_dir"])
         self.local_preload.setChecked(conf["local_preload"])
+        self.local_live_preview.setChecked(conf["local_live_preview"])
         saved_threads = cfg._local_thread_count(conf["local_threads"])
         self.local_threads.setValue(min(saved_threads, self.local_threads.maximum()))
         self._local_threads_changed = False
@@ -4135,6 +4143,7 @@ class SettingsWindow(QDialog):
         conf["local_device"] = self.local_device.currentData() or "auto"
         conf["local_gpu"] = conf["local_device"] != "cpu"
         conf["local_preload"] = self.local_preload.isChecked()
+        conf["local_live_preview"] = self.local_live_preview.isChecked()
         if self._local_threads_changed:
             conf["local_threads"] = self.local_threads.value()
 

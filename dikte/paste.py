@@ -740,6 +740,37 @@ def paste_ready():
     return desktop().ready()
 
 
+def _types_instead():
+    """Whether text is typed out for want of a program that presses keys.
+
+    ydotool needs a service with access to /dev/uinput. On KDE, kwtype asks KWin
+    itself, with nothing to set up, but it only knows text, not Ctrl+V.
+    """
+    return (desktop() is WAYLAND and not WAYLAND.ready()
+            and "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "")
+            and shutil.which("kwtype") is not None)
+
+
+def deliver(text, shortcut="", focus=None):
+    """Put `text`, already on the clipboard, into the window in front."""
+    if not _types_instead():
+        press(shortcut, focus=focus)
+        return
+    if "\n" in text.strip():
+        # A chat box sends on Enter, half way through the text.
+        raise PasteError(t("The text has more than one line, and typing it would "
+                           "press Enter."))
+    try:
+        res = subprocess.run(["kwtype", "--", text.strip()], capture_output=True,
+                             text=True, timeout=10 + len(text) * 0.05)
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise PasteError(t("Could not run {tool}: {error}",
+                           tool="kwtype", error=exc)) from exc
+    if res.returncode != 0:
+        raise PasteError(t("{tool} failed: {error}", tool="kwtype",
+                           error=res.stderr.strip() or "unknown error"))
+
+
 def press(shortcut="", delay=0.12, focus=None):
     """Press a paste combination, e.g. 'ctrl+v', or this desktop's own.
 
