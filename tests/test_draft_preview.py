@@ -117,10 +117,10 @@ class OverlayPreviewTests(unittest.TestCase):
         # Clearing note reveals preview with matching sizing
         pill.set_note("")
         lines = pill._bottom_lines()
-        self.assertEqual(len(lines), overlay.NOTE_LINES)
+        self.assertEqual(len(lines), overlay.PREVIEW_LINES)
         self.assertTrue(lines[0].startswith("\u2026 "))
         self.assertIn("word39", lines[-1])
-        self.assertEqual(pill.height(), overlay.HEIGHT + overlay.NOTE_HEIGHT * overlay.NOTE_LINES)
+        self.assertEqual(pill.height(), overlay.HEIGHT + overlay.PREVIEW_HEIGHT * overlay.PREVIEW_LINES)
 
         # Render in recording state
         self.assertFalse(pill.grab().isNull())
@@ -128,8 +128,8 @@ class OverlayPreviewTests(unittest.TestCase):
         # Transition to busy preserves preview and renders it
         pill.show_busy("Transcribing...")
         self.assertEqual(pill.state, "busy")
-        self.assertEqual(len(pill._bottom_lines()), overlay.NOTE_LINES)
-        self.assertEqual(pill.height(), overlay.HEIGHT + overlay.NOTE_HEIGHT * overlay.NOTE_LINES)
+        self.assertEqual(len(pill._bottom_lines()), overlay.PREVIEW_LINES)
+        self.assertEqual(pill.height(), overlay.HEIGHT + overlay.PREVIEW_HEIGHT * overlay.PREVIEW_LINES)
         self.assertFalse(pill.grab().isNull())
 
         # Done clears preview

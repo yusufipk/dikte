@@ -133,6 +133,11 @@ class Recorder(QObject):
             pcm = pcm[:aligned]
         return pcm, (len(pcm) // frame_bytes) / RATE
 
+    def snapshot_since(self, block=0):
+        """(pcm, per-block RMS) of everything from capture block `block` on."""
+        with self._lock:
+            return bytes(self._buffer[block * CHUNK_BYTES:]), list(self._rms[block:])
+
     def pause(self, value=True):
         """Stop taking sound in without letting go of the microphone.
 

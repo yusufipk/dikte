@@ -1033,6 +1033,16 @@ TR = {
     "On this machine": "Bu makinede",
     "Use the graphics card": "Ekran kartını kullan",
     "Load the model when Dikte starts": "Modeli Dikte açılırken yükle",
+    "Show the words while they are being said": "Konuşurken yazıyı canlı göster",
+    "The speech model reads the recording again about once a second and "
+    "writes it under the waveform. What is pasted is still read once more "
+    "at the end. Needs a graphics card, which works for as long as you "
+    "are recording.":
+        "Konuşma modeli kaydı saniyede yaklaşık bir kez yeniden okuyup dalga "
+        "formunun altına yazar. Yapıştırılan metin yine en sonda bir kez daha "
+        "okunur. Ekran kartı gerekir ve kart kayıt boyunca çalışır.",
+    "The text has more than one line, and typing it would press Enter.":
+        "Metin birden fazla satır; yazılsaydı Enter'a basılmış olurdu.",
     "Models on this machine": "Bu makinedeki modeller",
     "Unload a model that is sitting unused": "Kullanılmayan modeli bellekten çıkar",
     "A loaded model holds its memory whether anything is using it or "

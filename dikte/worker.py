@@ -604,7 +604,7 @@ class Pipeline(QObject):
                 if wants_paste:
                     self.stage.emit(t("Pasting…"))
                     try:
-                        paste.press(conf["paste_shortcut"], focus=focus)
+                        paste.deliver(text, conf["paste_shortcut"], focus=focus)
                     except paste.PasteError as exc:
                         # The transcript is on the clipboard and in the history;
                         # a key press that would not land is a warning, not a

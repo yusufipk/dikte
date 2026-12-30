@@ -107,7 +107,8 @@ class DikteTest(unittest.TestCase):
         # tests that are about the system build patch this again themselves.
         _which = shutil.which
         self.patch_attr(shutil, "which", lambda tool, *args, **rest: (
-            None if tool in ("whisper-server", "llama-server")
+            # kwtype would type a test's text into whatever window is in front.
+            None if tool in ("whisper-server", "llama-server", "kwtype")
             else _which(tool, *args, **rest)))
         # Stable Homebrew paths are another system lookup, independent of PATH.
         # Discovery itself is exercised with controlled files in test_homebrew.

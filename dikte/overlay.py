@@ -19,6 +19,8 @@ BARS = 22
 HEIGHT = 48
 NOTE_HEIGHT = 18   # a line under a recording that says what came with it
 NOTE_LINES = 2     # how many of them a note may take before it is elided
+PREVIEW_LINES = 3  # the words being said, the latest of them
+PREVIEW_HEIGHT = 21
 MIN_WIDTH = 210
 MAX_WIDTH = 460
 BUSY_WIDTH = 560   # for a progress line that names two picks and a language
@@ -222,6 +224,7 @@ class Overlay(QWidget):
         self.state = "idle"
         self.message = ""
         self.preview = ""
+        self._moving = 0
         self.note = ""   # a line under a recording; see set_note
         self.levels = [0.0] * BARS
         self.levels2 = [0.0] * BARS   # the other side, while a meeting records
@@ -356,9 +359,12 @@ class Overlay(QWidget):
         """Whether the lengths are on the bar."""
         return self.state == "recording" and self.length is not None
 
-    def set_preview(self, text):
-        """Show live draft transcript lines below the ribbon."""
+    def set_preview(self, text, moving=0):
+        """Show live draft transcript lines below the ribbon.
+
+        The last `moving` words may still change, and are drawn fainter."""
         self.preview = text or ""
+        self._moving = moving
         if (self.state in LIVE or self.state == "busy") and not self._concealed:
             self._resize_to_content()
             self._reposition()
@@ -758,10 +764,10 @@ class Overlay(QWidget):
                 width = max(width, min(BUSY_WIDTH, room, words + extra))
         bottom = self._bottom_lines()
         if bottom:
-            note_metrics = QFontMetrics(self._note_font())
+            note_metrics = QFontMetrics(self._bottom_font())
             width = max(width, min(MAX_WIDTH, 32 + max(
                 note_metrics.horizontalAdvance(line) for line in bottom)))
-            height += NOTE_HEIGHT * len(bottom)
+            height += self._bottom_line_height() * len(bottom)
         if self.choosing:
             self._measure_choices()
             self._bare = width + LENGTH_GAP + self._lengths_width() + LENGTH_EDGE
@@ -1298,11 +1304,11 @@ class Overlay(QWidget):
         return lines
 
     def _preview_lines(self):
-        """Wrap preview text into at most NOTE_LINES trailing lines."""
+        """Wrap preview text into at most PREVIEW_LINES trailing lines."""
         text = " ".join(self.preview.split())
         if not text:
             return []
-        metrics = QFontMetrics(self._note_font())
+        metrics = QFontMetrics(self._bottom_font())
         room = MAX_WIDTH - 32
         lines, words = [], text.split(" ")
         while words:
@@ -1312,13 +1318,19 @@ class Overlay(QWidget):
             if metrics.horizontalAdvance(line) > room:
                 line = metrics.elidedText(line, Qt.TextElideMode.ElideRight, room)
             lines.append(line)
-        if len(lines) <= NOTE_LINES:
+        if len(lines) <= PREVIEW_LINES:
             return lines
-        tail = lines[-NOTE_LINES:]
+        tail = lines[-PREVIEW_LINES:]
         tail[0] = metrics.elidedText(
             f"\u2026 {tail[0]}", Qt.TextElideMode.ElideRight, room
         )
         return tail
+
+    def _bottom_font(self):
+        return self._note_font() if self.note else self._label_font()
+
+    def _bottom_line_height(self):
+        return NOTE_HEIGHT if self.note else PREVIEW_HEIGHT
 
     def _bottom_lines(self):
         if self.note and self.state in LIVE:
@@ -1331,13 +1343,24 @@ class Overlay(QWidget):
         lines = self._bottom_lines()
         if not lines:
             return
-        painter.setFont(self._note_font())
-        painter.setPen(self.colors["muted"])
+        painter.setFont(self._bottom_font())
+        height = self._bottom_line_height()
+        metrics = painter.fontMetrics()
         flags = int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        moving = 0 if self.note else self._moving
+        left = sum(len(line.split()) for line in lines) - moving
         for index, line in enumerate(lines):
-            box = QRectF(16, HEIGHT - 8 + index * NOTE_HEIGHT,
-                         self.width() - 32, NOTE_HEIGHT)
-            painter.drawText(box, flags, line)
+            top, words = HEIGHT - 8 + index * height, line.split()
+            firm = min(max(left, 0), len(words))
+            left -= len(words)
+            settled, rest = " ".join(words[:firm]), " ".join(words[firm:])
+            painter.setPen(self.colors["muted" if self.note else "text"])
+            painter.drawText(QRectF(16, top, self.width() - 32, height), flags, settled)
+            if rest:
+                shift = metrics.horizontalAdvance(settled + " ") if settled else 0
+                painter.setPen(self.colors["muted"])
+                painter.drawText(QRectF(16 + shift, top, self.width() - 32 - shift,
+                                        height), flags, rest)
 
     def _draw_note(self, painter):
         self._draw_bottom_lines(painter)

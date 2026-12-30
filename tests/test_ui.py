@@ -101,6 +101,7 @@ CHANGED = {
     "local_gpu": False,
     "local_device": "cpu",
     "local_preload": False,
+    "local_live_preview": True,
     "local_threads": 1,
     "local_llm_model": "gemma-3-4b-it-Q4_K_M.gguf",
     "local_llm_repo": "ggml-org/gemma-4-E2B-it-GGUF",
