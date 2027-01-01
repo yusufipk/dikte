@@ -1920,5 +1920,5 @@ def openai_models(api_key, base_url=OPENAI_URL, service="OpenAI"):
     except ApiError as exc:
         raise explain(exc, service) from None
     ids = [m["id"] for m in _model_catalog(data) if m.get("id")]
-    audio = [i for i in ids if "transcribe" in i or "whisper" in i]
+    audio = [i for i in ids if "transcribe" in i or "whisper" in i or "-asr" in i]
     return sorted(audio or ids)
