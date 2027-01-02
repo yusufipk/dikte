@@ -30,6 +30,9 @@ PRESETS = {
                        reasoning="deepseek"),
     "opencode": Preset("OpenCode Go", "https://opencode.ai/zen/go/v1", "opencode_api_key",
                        reasoning="router"),
+    "quicksilverpro": Preset("QuickSilver Pro", "https://api.quicksilverpro.io/v1",
+                             "quicksilverpro_api_key", transcription=True,
+                             reasoning="router", catalog="audio"),
     "other": Preset("Other", "", "custom_api_key", transcription=True,
                     reasoning="custom", catalog="custom"),
 }

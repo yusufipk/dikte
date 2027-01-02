@@ -50,11 +50,13 @@ _TR_CASES = {
         "Claude": "Claude'a", "Codex": "Codex'e", "OpenRouter": "OpenRouter'a",
         "Google AI Studio": "Google AI Studio'ya", "DeepSeek": "DeepSeek'e",
         "Antigravity": "Antigravity'ye", "OpenCode Go": "OpenCode Go'ya", "Requesty": "Requesty'ye",
+        "QuickSilver Pro": "QuickSilver Pro'ya",
     },
     "accusative": {
         "Claude": "Claude'u", "Codex": "Codex'i", "OpenRouter": "OpenRouter'ı",
         "Google AI Studio": "Google AI Studio'yu", "DeepSeek": "DeepSeek'i",
         "Antigravity": "Antigravity'yi", "OpenCode Go": "OpenCode Go'yu", "Requesty": "Requesty'yi",
+        "QuickSilver Pro": "QuickSilver Pro'yu",
     },
 }
 

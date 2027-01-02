@@ -459,6 +459,8 @@ DEFAULTS = {
     "deepseek_base_url": PRESETS["deepseek"].base_url,
     "opencode_api_key": "",
     "opencode_base_url": PRESETS["opencode"].base_url,
+    "quicksilverpro_api_key": "",
+    "quicksilverpro_base_url": PRESETS["quicksilverpro"].base_url,
     # A server of the user's own that speaks OpenAI's API: whisper or a chat
     # model behind /audio/transcriptions and /chat/completions. No address
     # ships with it, and the key is optional because a server on the same
@@ -477,6 +479,7 @@ DEFAULTS = {
     # Empty -> no second model, only the waits.
     "openrouter_backup_model": "",
     "requesty_transcribe_model": "openai/gpt-4o-transcribe",
+    "quicksilverpro_transcribe_model": "qwen3-asr",
     # Google's fastest model that takes audio. No segment times come back.
     "gemini_transcribe_model": "gemini-3.5-flash-lite",
     "custom_transcribe_model": "",  # empty -> whatever the server serves
@@ -516,6 +519,7 @@ DEFAULTS = {
     "cleanup_deepseek_model": "deepseek-flash",
     "cleanup_agy_model": "",           # empty -> whatever Antigravity is set to
     "cleanup_opencode_model": "deepseek-v4-flash",
+    "cleanup_quicksilverpro_model": "deepseek-v4.1-flash-1214",
     "cleanup_requesty_model": "google/gemini-3.5-flash-lite",
     "cleanup_custom_model": "",     # empty -> whatever the server serves
     "cleanup_reasoning": "",        # empty -> whatever the model does by default
@@ -636,6 +640,7 @@ DEFAULTS = {
     "assistant_openrouter_model": "google/gemini-3.5-flash",
     "assistant_agy_model": "",      # empty -> whatever Antigravity is set to
     "assistant_opencode_model": "deepseek-v4-flash",
+    "assistant_quicksilverpro_model": "deepseek-v4.1-flash-1214",
     "assistant_requesty_model": "google/gemini-3.5-flash",
     "assistant_gemini_model": "gemini-3.5-flash",
     "assistant_deepseek_model": "deepseek-flash",

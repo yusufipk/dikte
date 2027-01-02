@@ -179,6 +179,39 @@ class WireCompatibility(DikteTest):
                 self.assertEqual(api.preset_models(name, "key", "https://example.invalid/v1"), ["model"])
                 self.assertEqual(fetch.call_args.args[:2], ("key", "https://example.invalid/v1"))
 
+    def test_quicksilver_pro_lists_speech_and_chat_models(self):
+        catalog = {"data": [{"id": "qwen3-asr"}, {"id": "whisper-large-v3-turbo"}, {"id": "glm-5.4"}]}
+        base = cfg.PRESETS["quicksilverpro"].base_url
+        with fake_urlopen(catalog) as calls:
+            self.assertEqual(api.preset_models("quicksilverpro", "key", base, transcription=True),
+                             ["qwen3-asr", "whisper-large-v3-turbo"])
+            self.assertEqual(api.preset_models("quicksilverpro", "key", base),
+                             ["glm-5.4", "qwen3-asr", "whisper-large-v3-turbo"])
+        for call in calls:
+            self.assertEqual(call.full_url, "https://api.quicksilverpro.io/v1/models")
+            self.assertEqual(call.get_header("Authorization"), "Bearer key")
+
+    def test_quicksilver_pro_transcription_request(self):
+        conf = self.config(transcribe_provider="custom", transcribe_custom_preset="quicksilverpro",
+                           quicksilverpro_api_key="key")
+        with fake_urlopen({"text": "hi"}) as calls:
+            api.transcribe(conf.custom_target("transcribe"),
+                           make_wav(self.path("clip.wav"), speech(0.2)), language="tr", prompt="Dikte")
+        self.assertEqual(calls[0].full_url, "https://api.quicksilverpro.io/v1/audio/transcriptions")
+        fields = multipart_fields(calls[0])
+        self.assertEqual((fields["model"], fields["language"], fields["prompt"]),
+                         ("qwen3-asr", "tr", "Dikte"))
+
+    def test_quicksilver_pro_cleanup_request(self):
+        conf = self.config(cleanup_provider="custom", cleanup_custom_preset="quicksilverpro",
+                           quicksilverpro_api_key="key", cleanup_reasoning="none")
+        with fake_urlopen({"choices": [{"message": {"content": "Done."}}]}) as calls:
+            cleanup.run("done", conf, "rules")
+        self.assertEqual(calls[0].full_url, "https://api.quicksilverpro.io/v1/chat/completions")
+        sent = sent_json(calls[0])
+        self.assertEqual(sent["model"], "deepseek-v4.1-flash-1214")
+        self.assertEqual(sent["reasoning"], {"effort": "none", "exclude": True})
+
     def test_legacy_audio_catalog_and_key_checks_keep_their_filter_and_auth(self):
         conf = self.config(groq_api_key="key", requesty_api_key="key")
         catalog = {"data": [{"id": "whisper-1"}, {"id": "chat-model"}]}
